@@ -18839,7 +18839,7 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
 def _print_main_menu_options() -> None:
     print(_ansi_rgb("  1", _JACK_ICE, bold=True) + "  Start Kernel")
     print(_ansi_rgb("  2", _JACK_STEEL, bold=True) + "  Model Selection")
-    print(_ansi_rgb("  3", _JACK_STEEL, bold=True) + "  Agent Mode")
+    print(_ansi_rgb("  3", _JACK_STEEL, bold=True) + "  Agents")
     print(_ansi_rgb("  4", _JACK_STEEL, bold=True) + "  Sampling settings")
     print(_ansi_rgb("  5", _JACK_STEEL, bold=True) + "  Server / agent endpoint")
     print(_ansi_rgb("  6", _JACK_STEEL, bold=True) + "  Advanced settings")
@@ -18861,7 +18861,7 @@ def _print_compact_main_commands() -> None:
     """Return control without repainting the branded screen."""
     print()
     print(_ansi_rgb("Main:", _JACK_MUTED) +
-          " 1 Start  2 Models  3 Reasoning  4 Sampling  5 Endpoint  6 Advanced")
+          " 1 Start  2 Models  3 Agents  4 Sampling  5 Endpoint  6 Advanced")
     print("      7 Test  8 Reset  P Thinking  F Forensic  L Loop  B Budgets  C Context  K Security  S Save  M Main screen  Q Quit")
     print(_ansi_rgb("Use M only when you want the full status screen redrawn.", _JACK_MUTED))
     print()
