@@ -18201,7 +18201,7 @@ def _print_header(
     print(_status_value("Output budget", f"{int(cfg.get('output_budget_tokens', 100000)):,} estimated tokens" if cfg.get("output_budget_tokens", 100000) else "OFF"))
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
     level_profile = REASONING_PROFILES.get(level_key, REASONING_PROFILES["x-high"])
-    print(_status_value("Reasoning level", "Coder (Qwen 3.6-4.0)" if level_profile["mode"] == "agentic" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
+    print(_status_value("Reasoning level", "Coder (Experimental)" if level_profile["mode"] == "agentic" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
     if level_profile["mode"] == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() == "coder":
             print(_status_value("Architect profile", str(cfg.get("coder_planner_profile", "flash")).capitalize()))
@@ -18228,7 +18228,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print(_ansi_rgb("  2) Low (Disabled)", _JACK_MUTED))
     print("  3) Medium")
     print("  4) X-High (Default)")
-    print("  5) Coder (Qwen 3.6-4.0)")
+    print("  5) Coder (Experimental)")
     print("  6) Agentic")
     print(_ansi_rgb("  7) Translator (Coming Soon)", _JACK_MUTED))
     print("  8) Code Debugging")
@@ -18240,7 +18240,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     if current == "low" or current not in REASONING_PROFILES or REASONING_PROFILES[current].get("disabled"):
         current = "x-high"
     current_label = (
-        "Coder (Qwen 3.6-4.0)"
+        "Coder (Experimental)"
         if current == "Local Agentic (Preserve Thinking)"
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
@@ -18294,7 +18294,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         cfg["coder_planner_profile"] = planner_profile
         cfg["agentic_profile"] = "coder"
         cfg["reasoning_level"] = "Local Agentic (Preserve Thinking)"
-        print(f"Coder (Qwen 3.6-4.0) selected; Architect: {planner_profile.capitalize()}.")
+        print(f"Coder (Experimental) selected; Architect: {planner_profile.capitalize()}.")
         return
     if selected == "Local Agentic (Preserve Thinking)":
         print()
@@ -18811,7 +18811,7 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
     print(f"Virtual model  : {cfg['virtual_model']}")
     print(f"Context monitor: {'ON (separate Windows window)' if cfg.get('context_monitor_enabled', True) else 'OFF'}")
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
-    print(f"Reasoning level  : {'Coder (Qwen 3.6-4.0)' if level_key == 'Local Agentic (Preserve Thinking)' and str(cfg.get('agentic_profile', 'balanced')).lower() == 'coder' else REASONING_PROFILES.get(level_key, REASONING_PROFILES['x-high'])['label']}")
+    print(f"Reasoning level  : {'Coder (Experimental)' if level_key == 'Local Agentic (Preserve Thinking)' and str(cfg.get('agentic_profile', 'balanced')).lower() == 'coder' else REASONING_PROFILES.get(level_key, REASONING_PROFILES['x-high'])['label']}")
     if REASONING_PROFILES.get(level_key, {}).get("mode") == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() != "coder":
             print(f"Agentic profile  : {str(cfg.get('agentic_profile', 'balanced')).capitalize()}")
