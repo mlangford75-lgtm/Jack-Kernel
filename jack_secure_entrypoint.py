@@ -340,10 +340,17 @@ def main() -> None:
     # extensions are installed and before Jack enters the serving lifecycle.
     if "--serve" in sys.argv[1:]:
         import jack_source_drift_guard
+        import jack_phase9b_enforcement
 
+        # Load only required, already-supported security components before
+        # sealing. Optional model/provider dependencies are not preloaded.
+        protected_sources = jack_phase9b_enforcement.protected_source_inventory(
+            include_policy=True,
+        )
         authority = jack_source_drift_guard.install(
             jk,
             launch_entrypoint_path=Path(__file__).resolve(),
+            extra_components=protected_sources,
         )
         # Phase 8D observes lifecycle facts only after Phase 8B has established
         # the immutable baseline. Observer failure never blocks Phase 8C.
@@ -373,9 +380,7 @@ def main() -> None:
 
         jack_phase11_privacy.install(jk)
 
-        import jack_phase9b_enforcement
-
-        jack_phase9b_enforcement.install(jk)
+        jack_phase9b_enforcement.install(jk, consolidated_source=authority)
 
     # The interactive launcher spawns a fresh serving child. Keep the bundled
     # runtime-extension path active in that child rather than falling back to a

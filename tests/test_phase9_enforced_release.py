@@ -663,3 +663,34 @@ def test_full_source_inventory_preserves_declared_policy_dependencies():
     assert labels["source-jack_credential_guard"][1] == "authority"
     assert labels["source-jack_diagnostic_guard"][1] == "shared"
     assert all(path.is_file() for path, _scope in labels.values())
+
+
+def test_consolidated_source_is_checked_at_http_boundary_without_global_model_denial(tmp_path):
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    host, calls = _integrated_host(tmp_path)
+    source = phase8.RuntimeSourceAuthority(runtime_id="p9-real", lane_id="lane-one")
+    for label, path, scope in protected_source_inventory(include_policy=False):
+        source.register_component(label, path, scope=scope)
+    model = tmp_path / "model_only.py"
+    model.write_bytes(b"model")
+    source.register_component("model_only.py", model, scope="model")
+    source.seal()
+    host._JACK_SOURCE_AUTHORITY = source
+    guard = install(host, consolidated_source=source)
+    assert len(guard._sources) == len(protected_source_inventory(include_policy=False))
+
+    with TestClient(host.APP) as client:
+        assert client.post("/v1/chat/completions").status_code == 200
+        model.write_bytes(b"changed")
+        assert client.post("/v1/chat/completions").status_code == 503
+        assert client.get("/jack/tool-evidence/call-1").status_code == 503
+        assert client.get("/").status_code == 200
+        assert client.post("/jack/orchestration/tasks/cancel").status_code == 200
+        assert calls["run"] == 1
+
+
+def test_consolidated_install_refuses_missing_source_coverage(tmp_path):
+    host, _ = _integrated_host(tmp_path)
+    with pytest.raises(RuntimeCodeIntegrityUnavailable, match="lacks required coverage"):
+        install(host, consolidated_source=host._JACK_SOURCE_AUTHORITY)

@@ -341,3 +341,62 @@ kernel._JACK_AUTHORITY_LEDGER.close()
         check=False,
     )
     assert result.returncode == 0, result.stdout + "\n" + result.stderr
+
+
+def test_scoped_source_boundaries_preserve_unrelated_control_and_executor(tmp_path):
+    shared = tmp_path / "shared.py"
+    model = tmp_path / "model.py"
+    shared.write_bytes(b"shared")
+    model.write_bytes(b"model")
+    authority = source_guard.RuntimeSourceAuthority(runtime_id="runtime-a", lane_id="lane-a")
+    authority.register_component("shared.py", shared)
+    authority.register_component("model.py", model, scope="model")
+    authority.seal()
+    host = _runtime_host(authority)
+    host._project_tool_evidence_release = lambda value: value
+    host._phase4_partition_structured_tool_calls = lambda calls: calls
+    host._debugging_atomic_replace_report = lambda value: value
+    source_guard.activate_runtime_enforcement(host, authority, start_periodic=False)
+
+    assert asyncio.run(host.KERNEL.run()) == "ok"
+    assert host._project_tool_evidence_release("evidence") == "evidence"
+    model.write_bytes(b"changed")
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        asyncio.run(host.KERNEL.run())
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        host._project_tool_evidence_release("evidence")
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        host._phase4_partition_structured_tool_calls([{"id": "call-1"}])
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        host._debugging_atomic_replace_report("report")
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        asyncio.run(host._proxy_pi_control_request(None, "POST", "/v1/tasks"))
+
+    assert host._phase4_executor_admission_decision({}) == "admitted"
+    assert asyncio.run(host._proxy_pi_control_request(None, "POST", "/v1/tasks/cancel")) == (
+        "POST", "/v1/tasks/cancel",
+    )
+    assert asyncio.run(host._proxy_pi_control_request(None, "GET", "/v1/status")) == (
+        "GET", "/v1/status",
+    )
+
+
+def test_scoped_evidence_release_rechecks_before_return(tmp_path):
+    shared = tmp_path / "shared.py"
+    model = tmp_path / "model.py"
+    shared.write_bytes(b"shared")
+    model.write_bytes(b"model")
+    authority = source_guard.RuntimeSourceAuthority(runtime_id="runtime-a", lane_id="lane-a")
+    authority.register_component("shared.py", shared)
+    authority.register_component("model.py", model, scope="model")
+    authority.seal()
+    host = _runtime_host(authority)
+
+    def release(value):
+        model.write_bytes(b"changed")
+        return value
+
+    host._project_tool_evidence_release = release
+    source_guard.activate_runtime_enforcement(host, authority, start_periodic=False)
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        host._project_tool_evidence_release("evidence")

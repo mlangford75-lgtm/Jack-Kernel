@@ -756,9 +756,9 @@ def _install_kernel_release_enforcement(
 
         @wraps(original_run)
         async def source_governed_run(*args: Any, **kwargs: Any):
-            authority.verify_for_authority_boundary()
+            authority.verify_for_scopes("model", "authority")
             result = await original_run(*args, **kwargs)
-            authority.verify_for_authority_boundary()
+            authority.verify_for_scopes("model", "authority")
             return result
 
         source_governed_run._jack_phase8_source_authority = True
@@ -770,12 +770,12 @@ def _install_kernel_release_enforcement(
 
         @wraps(original_stream)
         async def source_governed_stream(*args: Any, **kwargs: Any):
-            authority.verify_for_authority_boundary()
+            authority.verify_for_scopes("model", "authority")
             source_stream = original_stream(*args, **kwargs)
             try:
                 async for chunk in source_stream:
                     try:
-                        with authority.admit():
+                        with authority.admit_scopes("model", "authority"):
                             pass
                     except SourceAuthorityUnavailable as exc:
                         # Notify the suspended transaction owner before closing.
@@ -806,7 +806,7 @@ def _install_tool_release_enforcement(
 
     @wraps(original)
     def source_governed_tool_release(*args: Any, **kwargs: Any):
-        authority.verify_for_authority_boundary()
+        authority.verify_for_scopes("model", "executor", "authority")
         return original(*args, **kwargs)
 
     source_governed_tool_release._jack_phase8_source_authority = True
@@ -827,7 +827,7 @@ def _install_executor_admission_enforcement(
 
     @wraps(original)
     def source_governed_executor_admission(*args: Any, **kwargs: Any):
-        authority.verify_for_authority_boundary()
+        authority.verify_for_scopes("executor", "authority")
         return original(*args, **kwargs)
 
     source_governed_executor_admission._jack_phase8_source_authority = True
@@ -849,7 +849,7 @@ def _install_debugging_durable_commit_enforcement(
 
         @wraps(original)
         def source_governed_commit(*args: Any, __original=original, **kwargs: Any):
-            authority.verify_for_authority_boundary()
+            authority.verify_for_scopes("model", "executor", "authority")
             return __original(*args, **kwargs)
 
         source_governed_commit._jack_phase8_source_authority = True
@@ -882,12 +882,35 @@ def _install_orchestration_enforcement(
         ):
             # This is the source-authority admission point. Once admitted, the
             # external worker action may settle; later drift cannot rewrite truth.
-            authority.verify_for_authority_boundary()
+            if str(path or "") == "/v1/tasks":
+                authority.verify_for_scopes("orchestration", "model", "executor", "authority")
+            else:
+                authority.verify_for_scopes("orchestration", "authority")
         return await original(request, method, path, *args, **kwargs)
 
     source_governed_proxy._jack_phase8_source_authority = True
     source_governed_proxy._jack_phase8_original = original
     jk._proxy_pi_control_request = source_governed_proxy
+
+
+def _install_evidence_release_enforcement(
+    jk: Any,
+    authority: RuntimeSourceAuthority,
+) -> None:
+    current = getattr(jk, "_project_tool_evidence_release", None)
+    if not callable(current) or getattr(current, "_jack_phase8_source_authority", False):
+        return
+
+    @wraps(current)
+    def source_governed_evidence(*args: Any, **kwargs: Any):
+        authority.verify_for_scopes("model", "authority")
+        result = current(*args, **kwargs)
+        authority.verify_for_scopes("model", "authority")
+        return result
+
+    source_governed_evidence._jack_phase8_source_authority = True
+    source_governed_evidence._jack_phase8_original = current
+    jk._project_tool_evidence_release = source_governed_evidence
 
 
 def _install_http_observability(
@@ -956,6 +979,7 @@ def activate_runtime_enforcement(
         _install_executor_admission_enforcement(jk, authority)
         _install_debugging_durable_commit_enforcement(jk, authority)
         _install_orchestration_enforcement(jk, authority)
+        _install_evidence_release_enforcement(jk, authority)
         _install_http_observability(jk, authority)
         jk._JACK_SOURCE_RUNTIME_ENFORCEMENT_INSTALLED = True
 

@@ -12,6 +12,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from jack_source_drift_guard import RuntimeSourceAuthority, SourceAuthorityUnavailable
+
 from jack_runtime_code_guard import (
     RuntimeCodeAuthority,
     RuntimeCodeIntegrityCompromised,
@@ -83,10 +85,12 @@ class Phase9BASGIGuard:
     authority's own terminal/suspension state decides future admissions.
     """
 
-    def __init__(self, app: Any, *, authority: RuntimeCodeAuthority, note_stream_failure: Any = None) -> None:
+    def __init__(self, app: Any, *, authority: RuntimeCodeAuthority, note_stream_failure: Any = None,
+                 consolidated_source: RuntimeSourceAuthority | None = None) -> None:
         self.app = app
         self.authority = authority
         self.note_stream_failure = note_stream_failure
+        self.consolidated_source = consolidated_source
 
     @staticmethod
     async def _denied(send: Any) -> None:
@@ -112,7 +116,9 @@ class Phase9BASGIGuard:
         scopes = _http_authority_scopes(scope)
         try:
             self.authority.verify_for(*scopes)
-        except RuntimeCodeIntegrityUnavailable:
+            if self.consolidated_source is not None:
+                self.consolidated_source.verify_for_scopes(*scopes)
+        except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable):
             await self._denied(send)
             return
 
@@ -127,6 +133,8 @@ class Phase9BASGIGuard:
                 # Verify before irreversible headers. For a violation here,
                 # raise and return a canonical 503 from the outer middleware.
                 self.authority.verify_for(*scopes)
+                if self.consolidated_source is not None:
+                    self.consolidated_source.verify_for_scopes(*scopes)
                 headers = event.get("headers") or ()
                 is_sse = any(
                     bytes(k).lower() == b"content-type"
@@ -149,7 +157,13 @@ class Phase9BASGIGuard:
 
                 try:
                     self.authority.verify_for(*scopes)
-                except RuntimeCodeIntegrityUnavailable as exc:
+                    if self.consolidated_source is not None:
+                        if not is_sse or not event.get("more_body", False):
+                            self.consolidated_source.verify_for_scopes(*scopes)
+                        else:
+                            with self.consolidated_source.admit_scopes(*scopes):
+                                pass
+                except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable) as exc:
                     if is_sse:
                         if callable(self.note_stream_failure):
                             self.note_stream_failure(exc)
@@ -169,7 +183,7 @@ class Phase9BASGIGuard:
 
         try:
             await self.app(scope, receive, guarded_send)
-        except RuntimeCodeIntegrityUnavailable:
+        except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable):
             if not started:
                 await self._denied(send)
                 return
@@ -274,7 +288,7 @@ def protected_source_inventory(*, include_policy: bool) -> tuple[tuple[str, Path
     return _source_registration_manifest(_policy_source_modules() if include_policy else ())
 
 
-def install(jk: Any) -> RuntimeCodeAuthority:
+def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = None) -> RuntimeCodeAuthority:
     """Seal selected, effective post-Phase-8 bindings before ASGI startup.
 
     Bootstrapping is strictly in the secure service, not interactive CLI.
@@ -299,6 +313,12 @@ def install(jk: Any) -> RuntimeCodeAuthority:
     import jack_source_drift_guard as source
     import jack_runtime_code_guard as code_guard
     import sys
+
+    if consolidated_source is not None and (
+        consolidated_source is not jk._JACK_SOURCE_AUTHORITY
+        or not isinstance(consolidated_source, RuntimeSourceAuthority)
+    ):
+        raise RuntimeCodeIntegrityUnavailable("consolidated source authority ownership mismatch")
 
     guard = RuntimeCodeAuthority()
     # Register the *effective* Phase-8 wrapped bindings first. These are
@@ -478,7 +498,18 @@ def install(jk: Any) -> RuntimeCodeAuthority:
     secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
     policy_modules = _policy_source_modules() if secured else ()
     for label, path, scope in _source_registration_manifest(policy_modules):
+        if consolidated_source is not None and not consolidated_source.covers_source(path, scope):
+            raise RuntimeCodeIntegrityUnavailable("consolidated source inventory lacks required coverage")
         guard.register_source(name=label, path=path, scope=scope)
+    if consolidated_source is not None:
+        for attribute in (
+            "verify_for_scopes", "admit_scopes", "_verify_scoped_locked",
+            "_selected_scopes", "_combined_state", "_suspend_unverified",
+        ):
+            guard.register(name="source-scoped-" + attribute,
+                           owner=consolidated_source, attribute=attribute, scope="shared")
+        guard.register_holder(name="consolidated-source-authority", owner=jk,
+                              attribute="_JACK_SOURCE_AUTHORITY", scope="shared")
     if secured:
         import jack_policy_integrity as static
         import jack_phase10_path_enforcement as path_gate
@@ -576,6 +607,7 @@ def install(jk: Any) -> RuntimeCodeAuthority:
     jk.APP.add_middleware(
         Phase9BASGIGuard, authority=guard,
         note_stream_failure=getattr(jk.KERNEL, "_note_outer_stream_failure", None),
+        consolidated_source=consolidated_source,
     )
     jk._JACK_RUNTIME_CODE_AUTHORITY = guard
     setattr(jk, _PHASE9B_MARKER, True)
