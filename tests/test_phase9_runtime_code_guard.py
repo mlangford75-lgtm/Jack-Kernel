@@ -563,6 +563,7 @@ def test_p1_aggregate_transcript_byte_budget_even_with_large_constants():
     memo = {}
     for fn in functions:
         assert _function_shape(fn, memo) == _function_shape(fn)
-    assert 128 < len(memo) < len(functions)
-    assert sum(len(entry[1]) for entry in memo.values()) <= 128 * 65536
-    assert id(functions[-1].__code__) not in memo
+    assert len(memo) == len(functions)
+    assert all(len(entry[1]) == 32 for entry in memo.values())
+    assert sum(len(entry[1]) for entry in memo.values()) <= 256 * 32
+    assert id(functions[-1].__code__) in memo

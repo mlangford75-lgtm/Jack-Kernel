@@ -22,7 +22,7 @@ class CacheBytePrefixProbe:
 
     def __init__(self, enabled: Optional[bool] = None, byte_cap: Optional[int] = None):
         if enabled is None:
-            enabled = os.getenv("JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS", "1").strip().lower() not in {
+            enabled = os.getenv("JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS", "0").strip().lower() not in {
                 "0", "false", "off", "no"
             }
         self.enabled = bool(enabled)

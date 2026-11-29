@@ -2529,6 +2529,7 @@ class DebuggingRunState:
     final_report_committed: bool = False
     final_report: str = ""
     pending_final_report: str = ""
+    streamed_completion_digest: str = ""
     registration_order: int = field(default_factory=time.monotonic_ns)
     active_request: Optional[object] = field(default=None, repr=False, compare=False)
 
@@ -2604,13 +2605,14 @@ def _debugging_retire_run(run: DebuggingRunState) -> None:
             with _DEBUGGING_COMPLETED_INDEX_LOCK:
                 connection = _debugging_completed_index()
                 with connection:
-                    connection.execute(
+                    connection.executemany(
                         "INSERT INTO completed_debugging VALUES (?, ?, ?, ?) "
                         "ON CONFLICT(digest) DO UPDATE SET run_id=excluded.run_id, "
                         "report_path=excluded.report_path, registration_order=excluded.registration_order "
                         "WHERE excluded.registration_order >= completed_debugging.registration_order",
-                        (_sha256_text(run.final_report.strip()), run.run_id,
-                         str(run.report_path), run.registration_order),
+                        [(digest, run.run_id, str(run.report_path), run.registration_order)
+                         for digest in dict.fromkeys((_sha256_text(run.final_report.strip()),
+                                                     run.streamed_completion_digest)) if digest],
                     )
         except sqlite3.Error:
             # The report is already durable. Never convert a secondary-index
@@ -2653,12 +2655,15 @@ def _debugging_completed_run_for_history(
         if run.final_report_committed and run.final_report.strip():
             _debugging_retire_run(run)
             if _DEBUGGING_RUNS.get(run.run_id) is run:
-                digest = _sha256_text(run.final_report.strip())
-                prior = fallback.get(digest)
-                if prior is None or run.registration_order >= prior.registration_order:
-                    fallback[digest] = CompletedDebuggingRun(
-                        run.run_id, run.report_path, run.registration_order
-                    )
+                for digest in dict.fromkeys((_sha256_text(run.final_report.strip()),
+                                             run.streamed_completion_digest)):
+                    if not digest:
+                        continue
+                    prior = fallback.get(digest)
+                    if prior is None or run.registration_order >= prior.registration_order:
+                        fallback[digest] = CompletedDebuggingRun(
+                            run.run_id, run.report_path, run.registration_order
+                        )
     if _DEBUGGING_COMPLETED_INDEX is None and not fallback:
         return None
 
@@ -11285,6 +11290,8 @@ class JackQwenKernel:
                 same_stage_resume=(same_stage_resume or (AGENTIC_MODE and stage_key == "extended_initial")),
                 tool_validation_repair_depth=tool_validation_repair_depth,
                 loop_retry_depth=1,
+                empty_stream_retry_depth=empty_stream_retry_depth,
+                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
             ):
                 yield retry_packet
             return
@@ -11339,6 +11346,7 @@ class JackQwenKernel:
                         correction_loop_detector=detector,
                         loop_retry_depth=loop_retry_depth,
                         empty_stream_retry_depth=1,
+                        tool_cycle_recovery_depth=tool_cycle_recovery_depth,
                     )) as retry_packets:
                         async for packet in retry_packets:
                             yield packet
@@ -11386,6 +11394,7 @@ class JackQwenKernel:
                     correction_loop_detector=detector,
                     loop_retry_depth=loop_retry_depth,
                     empty_stream_retry_depth=1,
+                    tool_cycle_recovery_depth=tool_cycle_recovery_depth,
                 )) as retry_packets:
                     async for packet in retry_packets:
                         yield packet
@@ -11476,6 +11485,8 @@ class JackQwenKernel:
                     append=append, same_stage_resume=True, tool_validation_repair_depth=tool_validation_repair_depth + 1,
                     correction_loop_detector=detector,
                     loop_retry_depth=loop_retry_depth,
+                    empty_stream_retry_depth=empty_stream_retry_depth,
+                    tool_cycle_recovery_depth=tool_cycle_recovery_depth,
                 ):
                     yield packet
                 return
@@ -11504,6 +11515,8 @@ class JackQwenKernel:
                     tool_validation_repair_depth=tool_validation_repair_depth,
                     correction_loop_detector=detector,
                     loop_retry_depth=loop_retry_depth,
+                    empty_stream_retry_depth=empty_stream_retry_depth,
+                    tool_cycle_recovery_depth=tool_cycle_recovery_depth,
                 )) as retry_packets:
                     async for packet in retry_packets:
                         yield packet
@@ -11614,6 +11627,8 @@ class JackQwenKernel:
                         tool_validation_repair_depth=tool_validation_repair_depth + 1,
                         correction_loop_detector=detector,
                         loop_retry_depth=loop_retry_depth,
+                        empty_stream_retry_depth=empty_stream_retry_depth,
+                        tool_cycle_recovery_depth=tool_cycle_recovery_depth,
                     ):
                         yield packet
                     return
@@ -14212,7 +14227,11 @@ class JackQwenKernel:
         response_id = f"chatcmpl-jack-{uuid.uuid4().hex}"
         created = int(time.time())
 
+        debugging_emitted_content: List[str] = []
+
         def event(delta: Dict[str, Any], finish_reason: Optional[str] = None) -> bytes:
+            if CODE_DEBUGGING_MODE and isinstance(delta.get("content"), str):
+                debugging_emitted_content.append(delta["content"])
             obj = {
                 "id": response_id,
                 "object": "chat.completion.chunk",
@@ -14432,7 +14451,7 @@ class JackQwenKernel:
             if CODE_DEBUGGING_MODE and debugging_followup_run is not None:
                 yield event({"role": "assistant"})
                 followup_result: Optional[Dict[str, Any]] = None
-                async for packet in self._run_stage_streamed(
+                async with contextlib.aclosing(self._run_stage_streamed(
                     history,
                     secondary_system,
                     "thesis",
@@ -14440,22 +14459,23 @@ class JackQwenKernel:
                     tools=None,
                     tool_choice=None,
                     append=False,
-                ):
-                    kind = packet.get("kind")
-                    if kind == "reasoning":
-                        yield event({"reasoning_content": packet["text"]})
-                    elif kind == "content":
-                        yield event({"content": packet["text"]})
-                    elif kind == "keepalive":
-                        label = str(packet.get("event") or "backend.activity")
-                        yield f": jack-keepalive {label}\n\n".encode("utf-8")
-                    elif kind == "tool_calls":
-                        raise HTTPException(
-                            status_code=502,
-                            detail="Completed Code Debugging follow-up attempted a tool call even though follow-up chat is tools-off.",
-                        )
-                    elif kind == "result":
-                        followup_result = packet["data"]
+                )) as stage_packets:
+                    async for packet in stage_packets:
+                        kind = packet.get("kind")
+                        if kind == "reasoning":
+                            yield event({"reasoning_content": packet["text"]})
+                        elif kind == "content":
+                            yield event({"content": packet["text"]})
+                        elif kind == "keepalive":
+                            label = str(packet.get("event") or "backend.activity")
+                            yield f": jack-keepalive {label}\n\n".encode("utf-8")
+                        elif kind == "tool_calls":
+                            raise HTTPException(
+                                status_code=502,
+                                detail="Completed Code Debugging follow-up attempted a tool call even though follow-up chat is tools-off.",
+                            )
+                        elif kind == "result":
+                            followup_result = packet["data"]
                 if followup_result is None:
                     raise HTTPException(status_code=502, detail="Completed Code Debugging follow-up produced no result")
                 choice = (followup_result.get("choices") or [{}])[0] or {}
@@ -14864,7 +14884,7 @@ class JackQwenKernel:
                         intake_probe = ""
                         intake_content_classified: Optional[bool] = None
                         yield event({"role": "assistant"})
-                        async for packet in self._run_stage_streamed(
+                        async with contextlib.aclosing(self._run_stage_streamed(
                             history,
                             secondary_system,
                             "debug_intake",
@@ -14873,42 +14893,43 @@ class JackQwenKernel:
                             tool_choice=None,
                             append=False,
                             same_stage_resume=(pending_debugging_intake_state is not None),
-                        ):
-                            kind = packet.get("kind")
-                            if kind == "reasoning":
-                                # Intake is a normal thinking stage. Native reasoning is
-                                # observable token-by-token just like the other Jack stages.
-                                yield event({"reasoning_content": packet["text"]})
-                            elif kind == "content":
-                                # Hold only enough leading content to hide Jack's internal
-                                # completion prefix. Once classified, public intake output
-                                # is forwarded token-by-token without EOS buffering.
-                                text = str(packet.get("text") or "")
-                                if intake_content_classified is None:
-                                    intake_probe += text
-                                    stripped = intake_probe.lstrip()
-                                    if intake_prefix.startswith(stripped) and len(stripped) < len(intake_prefix):
-                                        continue
-                                    if stripped.startswith(intake_prefix):
-                                        intake_content_classified = True
-                                        remainder = stripped[len(intake_prefix):].lstrip()
-                                        intake_probe = ""
-                                        if remainder:
-                                            yield event({"content": remainder})
-                                    else:
-                                        intake_content_classified = False
-                                        if intake_probe:
-                                            yield event({"content": intake_probe})
-                                        intake_probe = ""
-                                elif text:
-                                    yield event({"content": text})
-                            elif kind == "keepalive":
-                                label = str(packet.get("event") or "backend.activity")
-                                yield f": jack-keepalive {label}\n\n".encode("utf-8")
-                            elif kind == "tool_calls":
-                                raise HTTPException(status_code=502, detail="Code Debugging pre-pass intake attempted a tool call even though intake tools are disabled.")
-                            elif kind == "result":
-                                intake_result = packet["data"]
+                        )) as stage_packets:
+                            async for packet in stage_packets:
+                                kind = packet.get("kind")
+                                if kind == "reasoning":
+                                    # Intake is a normal thinking stage. Native reasoning is
+                                    # observable token-by-token just like the other Jack stages.
+                                    yield event({"reasoning_content": packet["text"]})
+                                elif kind == "content":
+                                    # Hold only enough leading content to hide Jack's internal
+                                    # completion prefix. Once classified, public intake output
+                                    # is forwarded token-by-token without EOS buffering.
+                                    text = str(packet.get("text") or "")
+                                    if intake_content_classified is None:
+                                        intake_probe += text
+                                        stripped = intake_probe.lstrip()
+                                        if intake_prefix.startswith(stripped) and len(stripped) < len(intake_prefix):
+                                            continue
+                                        if stripped.startswith(intake_prefix):
+                                            intake_content_classified = True
+                                            remainder = stripped[len(intake_prefix):].lstrip()
+                                            intake_probe = ""
+                                            if remainder:
+                                                yield event({"content": remainder})
+                                        else:
+                                            intake_content_classified = False
+                                            if intake_probe:
+                                                yield event({"content": intake_probe})
+                                            intake_probe = ""
+                                    elif text:
+                                        yield event({"content": text})
+                                elif kind == "keepalive":
+                                    label = str(packet.get("event") or "backend.activity")
+                                    yield f": jack-keepalive {label}\n\n".encode("utf-8")
+                                elif kind == "tool_calls":
+                                    raise HTTPException(status_code=502, detail="Code Debugging pre-pass intake attempted a tool call even though intake tools are disabled.")
+                                elif kind == "result":
+                                    intake_result = packet["data"]
                         if intake_probe:
                             yield event({"content": intake_probe})
                         if intake_result is None:
@@ -15012,7 +15033,7 @@ class JackQwenKernel:
                     pass_history = history if same_stage_resume else _debugging_fresh_pass_history(debugging_run, pass_number)
                     yield event({"reasoning_content": f"\n===== JACK CODE DEBUGGING PASS {pass_number} =====\n"})
                     stage_result: Optional[Dict[str, Any]] = None
-                    async for packet in self._run_stage_streamed(
+                    async with contextlib.aclosing(self._run_stage_streamed(
                         pass_history,
                         secondary_system,
                         stage_key,
@@ -15021,19 +15042,20 @@ class JackQwenKernel:
                         tool_choice=debug_tool_choice,
                         append=False,
                         same_stage_resume=same_stage_resume,
-                    ):
-                        kind = packet.get("kind")
-                        if kind == "reasoning":
-                            yield event({"reasoning_content": packet["text"]})
-                        elif kind == "content":
-                            yield event({"reasoning_content": packet["text"]})
-                        elif kind == "tool_calls":
-                            yield event({"tool_calls": packet["tool_calls"]})
-                        elif kind == "keepalive":
-                            label = str(packet.get("event") or "backend.activity")
-                            yield f": jack-keepalive {label}\n\n".encode("utf-8")
-                        elif kind == "result":
-                            stage_result = packet["data"]
+                    )) as stage_packets:
+                        async for packet in stage_packets:
+                            kind = packet.get("kind")
+                            if kind == "reasoning":
+                                yield event({"reasoning_content": packet["text"]})
+                            elif kind == "content":
+                                yield event({"reasoning_content": packet["text"]})
+                            elif kind == "tool_calls":
+                                yield event({"tool_calls": packet["tool_calls"]})
+                            elif kind == "keepalive":
+                                label = str(packet.get("event") or "backend.activity")
+                                yield f": jack-keepalive {label}\n\n".encode("utf-8")
+                            elif kind == "result":
+                                stage_result = packet["data"]
 
                     if stage_result is None:
                         raise HTTPException(status_code=502, detail=f"Code Debugging Pass {pass_number} produced no result")
@@ -15126,7 +15148,7 @@ class JackQwenKernel:
 
                 yield event({"reasoning_content": "\n===== JACK CODE DEBUGGING FINAL REPORT =====\n"})
                 summary_result: Optional[Dict[str, Any]] = None
-                async for packet in self._run_stage_streamed(
+                async with contextlib.aclosing(self._run_stage_streamed(
                     _debugging_final_summary_history(debugging_run),
                     secondary_system,
                     "debug_summary",
@@ -15134,21 +15156,25 @@ class JackQwenKernel:
                     tools=None,
                     tool_choice=None,
                     append=False,
-                ):
-                    kind = packet.get("kind")
-                    if kind == "reasoning":
-                        yield event({"reasoning_content": packet["text"]})
-                    elif kind == "content":
-                        yield event({"content": packet["text"]})
-                    elif kind == "keepalive":
-                        label = str(packet.get("event") or "backend.activity")
-                        yield f": jack-keepalive {label}\n\n".encode("utf-8")
-                    elif kind == "tool_calls":
-                        raise HTTPException(status_code=502, detail="Code Debugging final report attempted a tool call")
-                    elif kind == "result":
-                        summary_result = packet["data"]
+                )) as stage_packets:
+                    async for packet in stage_packets:
+                        kind = packet.get("kind")
+                        if kind == "reasoning":
+                            yield event({"reasoning_content": packet["text"]})
+                        elif kind == "content":
+                            yield event({"content": packet["text"]})
+                        elif kind == "keepalive":
+                            label = str(packet.get("event") or "backend.activity")
+                            yield f": jack-keepalive {label}\n\n".encode("utf-8")
+                        elif kind == "tool_calls":
+                            raise HTTPException(status_code=502, detail="Code Debugging final report attempted a tool call")
+                        elif kind == "result":
+                            summary_result = packet["data"]
                 if summary_result is None:
                     raise HTTPException(status_code=502, detail="Code Debugging final report produced no result")
+                debugging_run.streamed_completion_digest = _sha256_text(
+                    "".join(debugging_emitted_content).strip()
+                )
                 _debugging_commit_final_report(debugging_run, summary_result)
                 choice = (summary_result.get("choices") or [{}])[0] or {}
                 yield event({}, str(choice.get("finish_reason") or "stop"))

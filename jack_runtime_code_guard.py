@@ -20,7 +20,7 @@ SCHEMA = "jack.runtime-code-identity.v1"
 # More distinct small immutable trees may fit in the existing byte budget.
 # This is a storage bound, not a change to executable verification cadence.
 _CODE_TRANSCRIPT_MAX_ENTRIES = 256
-_CODE_TRANSCRIPT_MAX_BYTES = 128 * 65536
+_CODE_TRANSCRIPT_MAX_BYTES = _CODE_TRANSCRIPT_MAX_ENTRIES * 32
 
 
 class RuntimeCodeIntegrityUnavailable(RuntimeError):
@@ -47,25 +47,14 @@ def _function_shape(fn: types.FunctionType, code_memo: dict | None = None) -> by
     digest = hashlib.sha256()
     visited_functions: set[int] = set()
     nodes = 0
-    # Bounded memo of *immutable code trees only*. The original framed byte
-    # transcript is replayed, not a substitute digest. Function bindings,
-    # defaults, closure cells and arbitrary objects are measured live on every
-    # call. Cache hits require exact code-object identity and preserve limits.
-    capture = None
+    # Compact, domain-separated immutable code-tree digests. All mutable
+    # function bindings, closure cells and defaults are still measured live.
     capturing = False
     capture_pure = True
     capture_depth = 0
 
     def update_atom(tag: bytes, value: bytes = b"") -> None:
-        nonlocal capture
-        atom = len(tag).to_bytes(2, "big") + tag + len(value).to_bytes(8, "big") + value
-        if capture is not None:
-            if len(capture) + len(atom) <= 65536:
-                capture.extend(atom)
-                return
-            digest.update(capture)
-            capture = None
-        digest.update(atom)
+        digest.update(len(tag).to_bytes(2, "big") + tag + len(value).to_bytes(8, "big") + value)
 
     def walk_code(obj: types.CodeType, depth: int) -> None:
         update_atom(b"code-bytecode", obj.co_code)
@@ -80,7 +69,7 @@ def _function_shape(fn: types.FunctionType, code_memo: dict | None = None) -> by
             walk(getattr(obj, attribute), depth + 1)
 
     def walk(obj: Any, depth: int, *, keyword_defaults: bool = False) -> None:
-        nonlocal nodes, capture, capturing, capture_pure, capture_depth
+        nonlocal nodes, digest, capturing, capture_pure, capture_depth
         nodes += 1
         if nodes > 4096 or depth > 20:
             raise RuntimeCodeIntegrityUnavailable("executable shape exceeds measurement limits")
@@ -90,39 +79,34 @@ def _function_shape(fn: types.FunctionType, code_memo: dict | None = None) -> by
                                  bytes, float, complex, tuple, frozenset, type(Ellipsis)):
                 capture_pure = False
         if isinstance(obj, types.CodeType):
-            if code_memo is None or capturing:
+            if capturing:
                 walk_code(obj, depth)
                 return
-            saved = code_memo.get(id(obj))
+            saved = code_memo.get(id(obj)) if code_memo is not None else None
             if saved is not None and saved[0] is obj:
-                _, transcript, node_count, relative_depth = saved
+                _, subtree, node_count, relative_depth = saved
                 nodes += node_count - 1
                 if nodes > 4096 or depth + relative_depth > 20:
                     raise RuntimeCodeIntegrityUnavailable("executable shape exceeds measurement limits")
-                digest.update(transcript)
-                return
-            if len(code_memo) >= _CODE_TRANSCRIPT_MAX_ENTRIES:
-                walk_code(obj, depth)
+                update_atom(b"code-tree-sha256-v1", subtree)
                 return
             start_nodes = nodes
-            capture = bytearray()
+            parent_digest = digest
+            digest = hashlib.sha256(b"jack.immutable-code-tree.v1\x00")
             capturing = True
             capture_pure = True
             capture_depth = depth
             try:
                 walk_code(obj, depth)
-                transcript = capture
-                if transcript is not None:
-                    digest.update(transcript)
-                    if (capture_pure and len(transcript) + sum(
-                            len(entry[1]) for entry in code_memo.values()
-                        ) <= _CODE_TRANSCRIPT_MAX_BYTES):
-                        code_memo[id(obj)] = (obj, bytes(transcript),
-                                              nodes - start_nodes + 1,
-                                              capture_depth - depth)
+                subtree = digest.digest()
+                if (capture_pure and code_memo is not None
+                        and len(code_memo) < _CODE_TRANSCRIPT_MAX_ENTRIES):
+                    code_memo[id(obj)] = (obj, subtree, nodes - start_nodes + 1,
+                                          capture_depth - depth)
             finally:
-                capture = None
+                digest = parent_digest
                 capturing = False
+            update_atom(b"code-tree-sha256-v1", subtree)
         elif isinstance(obj, types.MethodType):
             update_atom(b"method-owner", str(id(obj.__self__)).encode("ascii"))
             walk(obj.__func__, depth + 1)
@@ -589,7 +573,7 @@ class RuntimeCodeAuthority:
             # Publish only after the entire original baseline is verified.
             # Strong code references prevent identity recycling; immutable
             # transcript records have a 256-entry cap and the original
-            # aggregate 8 MiB transcript-byte budget.
+            # aggregate 8 KiB compact digest budget.
             self._sealed_code_transcripts = types.MappingProxyType(code_memo)
         if scopes is not None:
             # Only previously uncertain measurements may recover. Confirmed
