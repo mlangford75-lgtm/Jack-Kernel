@@ -177,6 +177,57 @@ def _distinct_word_chunks(word_count: int, words_per_chunk: int = 1) -> Tuple[Li
 # ---------------------------------------------------------------------------
 
 
+def _mock_tool_frontier(req_id: str, tool_rounds: int, messages: List[Dict[str, Any]]) -> int:
+    """Resume from the latest authenticated-in-fixture result, not raw history length.
+
+    Jack intentionally retires consumed tool exchanges. The synthetic backend
+    must be correct with either full history or just the active frontier.
+    These identifiers are mock fixture data, not a source of runtime authority.
+    """
+    if not tool_rounds:
+        return 0
+    results = [m for m in messages if isinstance(m, dict) and m.get("role") == "tool"]
+    if not results:
+        return 0
+    prefix = f"bench_call_{req_id}_"
+    seen = set()
+    previous = -1
+    for result in results:
+        call_id = result.get("tool_call_id")
+        if not isinstance(call_id, str) or not call_id.startswith(prefix):
+            raise RuntimeError("W3 mock received an unexpected tool-result identity")
+        suffix = call_id[len(prefix):]
+        if not suffix.isdecimal():
+            raise RuntimeError("W3 mock received a malformed tool-result identity")
+        index = int(suffix)
+        if call_id != f"{prefix}{index}" or index >= tool_rounds or index in seen or index <= previous:
+            raise RuntimeError("W3 mock received an out-of-order or duplicate result")
+        if not isinstance(result.get("content"), str) or not result["content"].startswith(f"file_body_{index} "):
+            raise RuntimeError("W3 mock result does not match the corresponding fixture")
+        seen.add(index)
+        previous = index
+    return previous + 1
+
+
+def _check_mock_tool_frontier():
+    req_id = "w3_control"
+    def result(index):
+        return {"role": "tool", "tool_call_id": f"bench_call_{req_id}_{index}", "content": f"file_body_{index} " + "X" * 16}
+    for count in (3, 5):
+        assert _mock_tool_frontier(req_id, count, []) == 0
+        for index in range(count):
+            assert _mock_tool_frontier(req_id, count, [result(index)]) == index + 1
+            assert _mock_tool_frontier(req_id, count, [result(i) for i in range(index + 1)]) == index + 1
+        for invalid in ([result(0), result(0)], [result(1), result(0)], [result(count)], [{**result(0), "content": "wrong result"}]):
+            try:
+                _mock_tool_frontier(req_id, count, invalid)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("W3 frontier control accepted an invalid fixture")
+    print("W3 mock frontier controls passed (full and retired history; invalid fixtures rejected)", flush=True)
+
+
 def _run_mock_backend_worker(port: int) -> int:
     import uvicorn
 
@@ -275,12 +326,13 @@ def _run_mock_backend_worker(port: int) -> int:
             tool_rounds = int(spec.get("tool_rounds", 0))
             tool_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "tool"]
             tool_ids = {m.get("tool_call_id") for m in tool_messages if isinstance(m.get("tool_call_id"), str)}
-            completed_tools = len(tool_ids)
+            completed_tools = _mock_tool_frontier(req_id, tool_rounds, messages)
             request_trace.append({
                 "req_id": req_id, "spec_present": bool(spec), "stage2": is_stage2,
                 "message_roles": [m.get("role") for m in messages if isinstance(m, dict)],
                 "tool_message_count": len(tool_messages), "distinct_tool_ids": sorted(tool_ids),
                 "completed_tools": completed_tools, "tool_rounds": tool_rounds,
+                "projected_tool_result_bytes": sum(len(str(m.get("content") or "").encode("utf-8")) for m in tool_messages),
                 "declared_tool_count": len(body.get("tools") or []),
             })
 
@@ -1166,6 +1218,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
         checkpoint()
 
     checkpoint()
+    _check_mock_tool_frontier()
     # --- PART 1: Granular Per-Subsystem Micro-Benchmarks ---
     canary_levels = [1, 16] if args.quick else [1, 16, 64]
     iters = 30 if args.quick else 80
@@ -1348,24 +1401,31 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                 results["end_to_end"]["W2_long_reasoning_words"] = w2_results
 
                 try:
-                    # W3: 3 sequential structured tool rounds + 25 KB accumulated history
+                    # W3: 3/5 sequential structured tool rounds; 24/50 KiB submitted results.
+                    # Actual model-facing history can be smaller because Jack retires consumed protocol.
                     tools = [{"type": "function", "function": {
                         "name": "read",
                         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
                     }}]
-                    w3_spec = {"req_id": "w3_tools", "rate_tps": 0, "tool_rounds": 3, "content_tokens": 32}
+                    w3_count = 3 if args.quick else 5
+                    w3_result_size = 8192 if args.quick else 10240
+                    w3_spec = {"req_id": "w3_tools", "rate_tps": 0, "tool_rounds": w3_count, "content_tokens": 32}
                     w3_messages: List[Dict[str, Any]] = [{"role": "user", "content": f"BENCH_SPEC={json.dumps(w3_spec)}"}]
                     w3_round_ms: List[float] = []
-                    for round_idx in range(4):
+                    w3_ids = []
+                    for round_idx in range(w3_count + 1):
                         t0 = time.perf_counter()
                         res = await _stream_chat_request(sec_url, sec_key, w3_messages, tools=tools)
                         w3_round_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
-                        if round_idx == 3:
+                        if round_idx == w3_count:
                             _require_mock_output(res, content_chunks=32)
                             break
                         if len(res["tool_calls"]) != 1 or res["terminal_reason"] != "tool_calls":
                             raise RuntimeError(f"W3 missing authorized tool call in round {round_idx}: terminal={res['terminal_reason']!r}, calls={res['tool_calls']!r}, content={res['received_content'][:240]!r}")
                         call = res["tool_calls"][0]
+                        if call["id"] != f"bench_call_w3_tools_{round_idx}" or call["id"] in w3_ids:
+                            raise RuntimeError(f"W3 unexpected or reused tool identity: {call['id']!r}")
+                        w3_ids.append(call["id"])
                         if call["function"]["name"] != "read" or json.loads(call["function"]["arguments"]) != {"path": f"file_{round_idx}.txt"}:
                             raise RuntimeError(f"W3 unexpected tool call in round {round_idx}")
                         w3_messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
@@ -1373,9 +1433,19 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                             "role": "tool",
                             "tool_call_id": call["id"],
                             "name": "read",
-                            "content": f"file_body_{round_idx} " + ("X" * 8192),
+                            "content": f"file_body_{round_idx} " + ("X" * w3_result_size),
                         })
-                    results["end_to_end"]["W3_tool_rounds"] = {"round_latencies_ms": w3_round_ms, "tool_rounds_completed": 3, "final_response_verified": True}
+                    w3_trace = [item for item in (await _fetch_mock_stats(mock_port))["request_trace"] if item["req_id"] == "w3_tools"]
+                    if [item["completed_tools"] for item in w3_trace] != list(range(w3_count + 1)):
+                        raise RuntimeError(f"W3 backend frontier did not progress exactly once per round: {w3_trace!r}")
+                    results["end_to_end"]["W3_tool_rounds"] = {
+                        "round_latencies_ms": w3_round_ms,
+                        "tool_rounds_completed": len(w3_ids),
+                        "tool_call_ids": w3_ids,
+                        "submitted_tool_result_bytes": sum(len(m["content"].encode("utf-8")) for m in w3_messages if m["role"] == "tool"),
+                        "projected_tool_result_bytes_by_round": [item["projected_tool_result_bytes"] for item in w3_trace],
+                        "final_response_verified": True,
+                    }
                     print(f"  W3 [secured_jack] tool rounds ms={w3_round_ms}", flush=True)
                 except Exception as exc:
                     record_failure("W3_tool_rounds", exc)
