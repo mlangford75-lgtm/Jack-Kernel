@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterator, Optional, Tuple
 SOURCE_BASELINE_SCHEMA = "jack.source-authority.baseline.v1"
 SOURCE_BASELINE_VERSION = 1
 DEFAULT_PERIODIC_VERIFY_SECONDS = 1.0
+_SOURCE_SCOPES = frozenset({"shared", "model", "authority", "executor", "orchestration", "observation"})
 _COMPONENT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MUTATING_ORCHESTRATION_PATHS = frozenset(
     {"/v1/tasks", "/v1/tasks/cancel", "/v1/session/new"}
@@ -76,6 +77,7 @@ class SourceComponentBaseline:
     canonical_path: str
     expected_kind: str
     sha256: str
+    scope: str = "shared"
 
 
 @dataclass(frozen=True)
@@ -194,6 +196,7 @@ def _baseline_digest(
                 "canonical_path": item.canonical_path,
                 "expected_kind": item.expected_kind,
                 "sha256": item.sha256,
+                **({"scope": item.scope} if item.scope != "shared" else {}),
             }
             for item in components
         ],
@@ -229,6 +232,9 @@ class RuntimeSourceAuthority:
         self._state = SourceAuthorityState.INITIALIZING
         self._transition_sequence = 0
         self._pending_components: Dict[str, Path] = {}
+        self._pending_scopes: Dict[str, str] = {}
+        # Legacy all-shared installations retain their exact lifecycle semantics.
+        self._scope_states: Optional[Dict[str, SourceAuthorityState]] = None
         self._baseline: Optional[RuntimeSourceBaseline] = None
         self._periodic_stop = threading.Event()
         self._periodic_thread: Optional[threading.Thread] = None
@@ -268,18 +274,23 @@ class RuntimeSourceAuthority:
                     baseline.aggregate_sha256 if baseline is not None else None
                 ),
                 "component_count": len(baseline.components) if baseline is not None else 0,
+                **({"scope_states": {scope: self._effective_scope_state(scope).value
+                                     for scope in sorted(_SOURCE_SCOPES)}}
+                   if self._scope_states is not None else {}),
                 "periodic_verification_running": bool(
                     thread is not None and thread.is_alive()
                 ),
                 "verification_interval_seconds": self._periodic_interval_seconds,
             }
 
-    def register_component(self, component_id: str, path: Path) -> None:
+    def register_component(self, component_id: str, path: Path, *, scope: str = "shared") -> None:
         """Register authority source only while INITIALIZING."""
 
         cid = str(component_id or "").strip()
         if _COMPONENT_ID_RE.fullmatch(cid) is None:
             raise ValueError("invalid Source Drift Protection source component_id")
+        if scope not in _SOURCE_SCOPES:
+            raise ValueError("unknown protected source scope")
         candidate = Path(path).expanduser()
 
         with self._lock:
@@ -289,12 +300,13 @@ class RuntimeSourceAuthority:
                 )
             prior = self._pending_components.get(cid)
             if prior is not None:
-                if prior != candidate:
+                if prior != candidate or self._pending_scopes[cid] != scope:
                     raise SourceBaselineCreationError(
                         f"source component {cid!r} cannot be rebound"
                     )
                 return
             self._pending_components[cid] = candidate
+            self._pending_scopes[cid] = scope
 
     def seal(self) -> RuntimeSourceBaseline:
         with self._lock:
@@ -323,6 +335,7 @@ class RuntimeSourceAuthority:
                             canonical_path=current.canonical_path,
                             expected_kind="regular_file",
                             sha256=current.sha256,
+                            scope=self._pending_scopes[component_id],
                         )
                     )
             except (_SourceComponentMissing, _SourceComponentKindChanged) as exc:
@@ -349,7 +362,10 @@ class RuntimeSourceAuthority:
                 ),
             )
             self._baseline = baseline
+            if any(item.scope != "shared" for item in components):
+                self._scope_states = {scope: SourceAuthorityState.ACTIVE for scope in _SOURCE_SCOPES}
             self._pending_components.clear()
+            self._pending_scopes.clear()
             self._state = SourceAuthorityState.ACTIVE
             return baseline
 
@@ -373,9 +389,113 @@ class RuntimeSourceAuthority:
         finally:
             self._lock.release()
 
+    @staticmethod
+    def _selected_scopes(scopes: Tuple[str, ...]) -> frozenset[str]:
+        if not scopes or any(not isinstance(scope, str) or scope not in _SOURCE_SCOPES for scope in scopes):
+            raise ValueError("explicit known source authority scopes required")
+        return frozenset((*scopes, "shared"))
+
+    @staticmethod
+    def _combined_state(states: Iterator[SourceAuthorityState]) -> SourceAuthorityState:
+        values = tuple(states)
+        for candidate in (SourceAuthorityState.INVALIDATED,
+                          SourceAuthorityState.SUSPENDED_UNVERIFIED,
+                          SourceAuthorityState.INITIALIZING):
+            if candidate in values:
+                return candidate
+        return SourceAuthorityState.ACTIVE
+
+    def _effective_scope_state(self, scope: str) -> SourceAuthorityState:
+        # Called under the source lock. Shared authority is always a dependency.
+        if self._scope_states is None:
+            return self._state
+        return self._combined_state(iter((self._scope_states["shared"], self._scope_states[scope])))
+
+    @contextmanager
+    def admit_scopes(self, *scopes: str) -> Iterator[RuntimeSourceBaseline]:
+        """Check live sealed scope state, without performing disk I/O."""
+        selected = self._selected_scopes(scopes)
+        with self._lock:
+            if self._scope_states is None:
+                with self.admit() as baseline:
+                    yield baseline
+                return
+            state = self._combined_state(self._scope_states[scope] for scope in selected)
+            if state is SourceAuthorityState.INVALIDATED:
+                raise SourceAuthorityInvalidated("Affected source authority is terminally invalidated")
+            if state is not SourceAuthorityState.ACTIVE or self._baseline is None:
+                raise SourceAuthorityUnavailable("Affected source authority is not currently verified")
+            yield self._baseline
+
+    def verify_for_scopes(self, *scopes: str) -> None:
+        """Exactly remeasure selected dependencies at a consequential boundary."""
+        self._selected_scopes(scopes)
+        if self._scope_states is None:
+            self.verify_for_authority_boundary()
+            return
+        try:
+            self.verify_now(*scopes)
+        except Exception as exc:
+            # Unknown verifier failure cannot safely be attributed to one scope.
+            self._suspend_unverified()
+            raise SourceAuthorityUnavailable("Source authority verification unavailable") from exc
+        with self.admit_scopes(*scopes):
+            pass
+
+    def _verify_scoped_locked(self, scopes: Tuple[str, ...]) -> SourceVerificationResult:
+        baseline = self._baseline
+        states = self._scope_states
+        if baseline is None or states is None:
+            raise SourceBaselineCreationError("scoped source baseline is not sealed")
+        selected = self._selected_scopes(scopes) if scopes else _SOURCE_SCOPES
+        prior_state = self._state
+        mismatched = []
+        unavailable = []
+        mismatch_scopes = set()
+        unavailable_scopes = set()
+        for expected in baseline.components:
+            if expected.scope not in selected or states[expected.scope] is SourceAuthorityState.INVALIDATED:
+                continue
+            try:
+                observed = _measure_regular_file(Path(expected.canonical_path))
+            except (_SourceComponentMissing, _SourceComponentKindChanged):
+                mismatched.append(expected.component_id)
+                mismatch_scopes.add(expected.scope)
+                continue
+            except SourceMeasurementUnavailable:
+                unavailable.append(expected.component_id)
+                unavailable_scopes.add(expected.scope)
+                continue
+            if observed.canonical_path != expected.canonical_path or observed.sha256 != expected.sha256:
+                mismatched.append(expected.component_id)
+                mismatch_scopes.add(expected.scope)
+        for scope in selected:
+            if states[scope] is SourceAuthorityState.INVALIDATED:
+                continue
+            states[scope] = (
+                SourceAuthorityState.INVALIDATED if scope in mismatch_scopes else
+                SourceAuthorityState.SUSPENDED_UNVERIFIED if scope in unavailable_scopes else
+                SourceAuthorityState.ACTIVE
+            )
+        self._state = self._combined_state(iter(states.values()))
+        if self._state is not prior_state:
+            self._transition_sequence += 1
+        return SourceVerificationResult(
+            prior_state=prior_state, state=self._state,
+            transition_sequence=self._transition_sequence,
+            baseline_instance_id=baseline.baseline_instance_id,
+            verified=self._state is SourceAuthorityState.ACTIVE,
+            mismatched_component_ids=tuple(sorted(mismatched)),
+            unavailable_component_ids=tuple(sorted(unavailable)),
+        )
+
     def _suspend_unverified(self) -> SourceStateTransition:
         with self._lock:
             prior_state = self._state
+            if self._scope_states is not None:
+                for scope, state in self._scope_states.items():
+                    if state is not SourceAuthorityState.INVALIDATED:
+                        self._scope_states[scope] = SourceAuthorityState.SUSPENDED_UNVERIFIED
             if self._state is not SourceAuthorityState.INVALIDATED:
                 self._state = SourceAuthorityState.SUSPENDED_UNVERIFIED
             changed = prior_state is not self._state
@@ -388,7 +508,7 @@ class RuntimeSourceAuthority:
                 changed=changed,
             )
 
-    def verify_now(self) -> SourceVerificationResult:
+    def verify_now(self, *scopes: str) -> SourceVerificationResult:
         """Perform one bounded deterministic verification against the baseline.
 
         This does not claim continuous historical attestation. A mismatch found
@@ -403,6 +523,10 @@ class RuntimeSourceAuthority:
             baseline = self._baseline
             if baseline is None:
                 raise SourceBaselineCreationError("source baseline is not sealed")
+            if scopes:
+                self._selected_scopes(scopes)
+            if self._scope_states is not None:
+                return self._verify_scoped_locked(scopes)
             prior_state = self._state
             if self._state is SourceAuthorityState.INVALIDATED:
                 return SourceVerificationResult(
@@ -494,7 +618,12 @@ class RuntimeSourceAuthority:
                         self._suspend_unverified()
                         continue
                     if result.state is SourceAuthorityState.INVALIDATED:
-                        return
+                        with self._lock:
+                            # A local scope failure must not stop supervision of
+                            # independent scopes. Shared failure is terminal for all.
+                            if (self._scope_states is None or
+                                    self._scope_states["shared"] is SourceAuthorityState.INVALIDATED):
+                                return
 
             self._periodic_thread = threading.Thread(
                 target=worker,
