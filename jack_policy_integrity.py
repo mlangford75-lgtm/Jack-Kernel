@@ -262,6 +262,12 @@ class RuntimePolicyAuthority:
     def _check_locked(self, labels: tuple[str, ...]) -> None:
         newly_invalid: set[str] = set()
         newly_uncertain: set[str] = set()
+        # Read every actual binding before measuring any shared object. This
+        # preserves per-consumer identity checks, even when the same policy is
+        # captured by multiple cells/holders. The authority lock spans both
+        # passes; the cache is local to this verification and retains no
+        # secret material beyond the existing keyed digest.
+        bound: list[_PolicyEntry] = []
         for label in labels:
             entry = self._entries[label]
             try:
@@ -275,13 +281,25 @@ class RuntimePolicyAuthority:
             if policy is not entry.policy:
                 newly_invalid.add(label)
                 continue
-            try:
-                current_digest = _digest(entry.kind, policy, self._key)
-            except PolicyIntegrityUnavailable:
-                newly_uncertain.add(label)
+            bound.append(entry)
+
+        # Registered entries retain strong references. Use object identity,
+        # not dataclass equality, and separate policy kinds. Compare each
+        # measurement to every consumer's own sealed expectation.
+        measured: dict[tuple[PolicyKind, int], bytes | None] = {}
+        for entry in bound:
+            key = (entry.kind, id(entry.policy))
+            if key not in measured:
+                try:
+                    measured[key] = _digest(entry.kind, entry.policy, self._key)
+                except PolicyIntegrityUnavailable:
+                    measured[key] = None
+            current_digest = measured[key]
+            if current_digest is None:
+                newly_uncertain.add(entry.label)
                 continue
             if not hmac.compare_digest(current_digest, entry.digest):
-                newly_invalid.add(label)
+                newly_invalid.add(entry.label)
         if newly_invalid:
             self._invalid.update(newly_invalid)
             raise PolicyIntegrityCompromised("active security policy identity changed")

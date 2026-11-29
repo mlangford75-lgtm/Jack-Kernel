@@ -22,7 +22,7 @@ def test_secure_entrypoint_launcher_uses_predecessor_extensions_without_source_a
     monkeypatch.setattr(
         source_guard,
         "install",
-        lambda jk, *, launch_entrypoint_path=None: events.append("source-baseline"),
+        lambda jk, *, launch_entrypoint_path=None, extra_components=(): events.append("source-baseline"),
     )
     monkeypatch.setattr(
         entrypoint,
@@ -56,7 +56,15 @@ def test_secure_entrypoint_serving_process_seals_observes_then_activates_before_
         lambda: events.append("bundled"),
     )
 
-    def install(jk, *, launch_entrypoint_path=None):
+    inventory = (("protected-test", entrypoint.Path(__file__), "shared"),)
+    def prepare_inventory(*, include_policy):
+        assert include_policy is True
+        events.append("source-inventory")
+        return inventory
+    monkeypatch.setattr(runtime_guard, "protected_source_inventory", prepare_inventory)
+
+    def install(jk, *, launch_entrypoint_path=None, extra_components=()):
+        assert extra_components is inventory
         events.append("source-baseline")
         return authority
 
@@ -72,10 +80,15 @@ def test_secure_entrypoint_serving_process_seals_observes_then_activates_before_
 
     monkeypatch.setattr(source_guard, "install", install)
     monkeypatch.setattr(entrypoint, "_install_phase8_ledger_observer", observe)
+    def protect_loading(jk, received):
+        assert received is authority
+        events.append("source-loading-guard")
+    monkeypatch.setattr(source_guard, "install_protected_source_loading", protect_loading)
     monkeypatch.setattr(source_guard, "activate_runtime_enforcement", activate)
 
-    def phase9b_install(received):
+    def phase9b_install(received, *, consolidated_source):
         assert received is entrypoint.jk
+        assert consolidated_source is authority
         # Phase 9B is mandatory and cannot precede a successfully activated
         # Phase 8. This mock isolates ordering only; separate serving-child
         # tests prove the real manifest and HTTP release behavior.
@@ -98,8 +111,10 @@ def test_secure_entrypoint_serving_process_seals_observes_then_activates_before_
 
     assert events == [
         "bundled",
+        "source-inventory",
         "source-baseline",
         "source-ledger-observer",
+        "source-loading-guard",
         "source-enforcement",
         "path-policy-enforcement",
         "canary-policy-enforcement",
@@ -122,7 +137,7 @@ def test_secure_serving_child_aborts_before_kernel_main_when_phase9b_cannot_seal
     monkeypatch.setattr(
         source_guard,
         "install",
-        lambda jk, *, launch_entrypoint_path=None: authority,
+        lambda jk, *, launch_entrypoint_path=None, extra_components=(): authority,
     )
     monkeypatch.setattr(
         entrypoint,
@@ -135,7 +150,12 @@ def test_secure_serving_child_aborts_before_kernel_main_when_phase9b_cannot_seal
         lambda jk, received: events.append("source-enforcement"),
     )
 
-    def reject_seal(jk):
+    monkeypatch.setattr(runtime_guard, "protected_source_inventory", lambda *, include_policy: ())
+    monkeypatch.setattr(source_guard, "install_protected_source_loading",
+                        lambda jk, received: events.append("source-loading-guard"))
+
+    def reject_seal(jk, *, consolidated_source):
+        assert consolidated_source is authority
         events.append("runtime-code-enforcement")
         raise RuntimeCodeIntegrityUnavailable("test: unable to seal P0 manifest")
 
@@ -153,6 +173,7 @@ def test_secure_serving_child_aborts_before_kernel_main_when_phase9b_cannot_seal
     assert events == [
         "bundled",
         "source-ledger-observer",
+        "source-loading-guard",
         "source-enforcement",
         "path-policy-enforcement",
         "canary-policy-enforcement",
