@@ -637,3 +637,29 @@ def test_diagnostic_route_binding_remains_sealed(tmp_path, path, method):
     route.endpoint = lambda: {"untrusted": True}
     with TestClient(host.APP) as client:
         assert client.request(method, path).status_code == 503
+
+
+def test_preseal_source_inventory_matches_standalone_executable_registrations(tmp_path):
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    host, _calls = _integrated_host(tmp_path)
+    expected = protected_source_inventory(include_policy=False)
+    authority = install(host)
+    assert {entry.label for entry in authority._sources} == {
+        label for label, _path, _scope in expected
+    }
+    assert all(path.is_file() and scope == "shared" for _label, path, scope in expected)
+
+
+def test_full_source_inventory_preserves_declared_policy_dependencies():
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    standalone = protected_source_inventory(include_policy=False)
+    full = protected_source_inventory(include_policy=True)
+    assert full[:len(standalone)] == standalone
+    labels = {label: (path, scope) for label, path, scope in full}
+    assert len(labels) == len(full)
+    assert labels["source-jack_tool_recovery"][1] == "model"
+    assert labels["source-jack_credential_guard"][1] == "authority"
+    assert labels["source-jack_diagnostic_guard"][1] == "shared"
+    assert all(path.is_file() for path, _scope in labels.values())

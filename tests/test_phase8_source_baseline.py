@@ -308,3 +308,110 @@ def test_source_authority_interruption_closes_without_draining(tmp_path):
         assert trace == ["closed"]
 
     asyncio.run(exercise())
+
+
+def _inventory_host(monkeypatch, tmp_path):
+    base = tmp_path / "shared.py"
+    base.write_bytes(b"shared")
+    host = SimpleNamespace(RUNTIME_ID="runtime-a", LANE_ID="lane-a")
+    for marker in source_guard._REQUIRED_PREDECESSOR_MARKERS:
+        setattr(host, marker, True)
+    monkeypatch.setattr(
+        source_guard, "_default_component_paths",
+        lambda _jk, *, launch_entrypoint_path=None: (("shared.py", base),),
+    )
+    return host, base
+
+
+def test_extended_inventory_preserves_shared_coverage_and_rejects_alias_rebinding(
+    monkeypatch, tmp_path,
+):
+    host, base = _inventory_host(monkeypatch, tmp_path)
+    model = tmp_path / "model.py"
+    model.write_bytes(b"model")
+    extras = (
+        ("alias-shared", base, "model"),
+        ("model.py", model, "model"),
+    )
+    authority = source_guard.install(host, extra_components=extras)
+    assert len(authority.baseline.components) == 2
+    assert authority.covers_source(base, "executor")
+    assert authority.covers_source(model, "model")
+    assert not authority.covers_source(model, "executor")
+    assert not authority.covers_source(model, "unknown")
+    assert source_guard.install(host, extra_components=extras) is authority
+
+    fresh, _ = _inventory_host(monkeypatch, tmp_path)
+    with pytest.raises(source_guard.SourceBaselineCreationError):
+        source_guard.install(fresh, extra_components=(
+            ("alias-shared", base, "model"),
+            ("alias-shared", model, "model"),
+        ))
+    assert not getattr(fresh, "_JACK_SOURCE_AUTHORITY_INSTALLED", False)
+
+
+def test_extended_inventory_merges_different_scopes_conservatively(monkeypatch, tmp_path):
+    host, _ = _inventory_host(monkeypatch, tmp_path)
+    file = tmp_path / "overlap.py"
+    file.write_bytes(b"overlap")
+    authority = source_guard.install(host, extra_components=(
+        ("model-alias", file, "model"),
+        ("executor-alias", file, "executor"),
+    ))
+    assert len(authority.baseline.components) == 2
+    assert authority.covers_source(file, "shared")
+    assert authority.covers_source(file, "observation")
+
+
+@pytest.mark.parametrize("scope", ["model", "executor", "orchestration", "authority", "observation"])
+def test_scoped_source_drift_is_terminal_but_preserves_independent_authority(tmp_path, scope):
+    authority = source_guard.RuntimeSourceAuthority(runtime_id="runtime-a", lane_id="lane-a")
+    shared = tmp_path / "shared.py"
+    shared.write_bytes(b"shared")
+    target = tmp_path / "scoped.py"
+    target.write_bytes(b"original")
+    authority.register_component("shared.py", shared)
+    authority.register_component("scoped.py", target, scope=scope)
+    authority.seal()
+    independent = "model" if scope == "observation" else "observation"
+    authority.verify_for_scopes(scope, independent)
+    target.write_bytes(b"changed")
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        authority.verify_for_scopes(scope)
+    authority.verify_for_scopes(independent)
+    with authority.admit_scopes(independent):
+        pass
+    target.write_bytes(b"original")
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        authority.verify_for_scopes(scope)
+    shared.write_bytes(b"changed")
+    with pytest.raises(source_guard.SourceAuthorityInvalidated):
+        authority.verify_for_scopes(independent)
+
+
+def test_scoped_measurement_unavailability_preserves_unaffected_work_and_recovers(
+    monkeypatch, tmp_path,
+):
+    authority = source_guard.RuntimeSourceAuthority(runtime_id="runtime-a", lane_id="lane-a")
+    shared = tmp_path / "shared.py"
+    model = tmp_path / "model.py"
+    shared.write_bytes(b"shared")
+    model.write_bytes(b"model")
+    authority.register_component("shared.py", shared)
+    authority.register_component("model.py", model, scope="model")
+    baseline = authority.seal()
+    original = source_guard._measure_regular_file
+
+    def unavailable(path):
+        if path == model.resolve():
+            raise source_guard.SourceMeasurementUnavailable("temporary sharing violation")
+        return original(path)
+
+    monkeypatch.setattr(source_guard, "_measure_regular_file", unavailable)
+    with pytest.raises(source_guard.SourceAuthorityUnavailable) as blocked:
+        authority.verify_for_scopes("model")
+    assert not isinstance(blocked.value, source_guard.SourceAuthorityInvalidated)
+    authority.verify_for_scopes("observation", "orchestration", "authority")
+    monkeypatch.setattr(source_guard, "_measure_regular_file", original)
+    authority.verify_for_scopes("model")
+    assert authority.baseline is baseline

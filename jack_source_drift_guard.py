@@ -988,13 +988,19 @@ def install(
     # the explicit extra inventory; an ambiguous original manifest still fails.
     requested_scoped = [(label, path, "shared") for label, path in requested]
     canonical_indices: Dict[str, int] = {}
-    for index, (_label, path, _scope) in enumerate(requested_scoped):
+    # Keep all declared labels, including aliases removed from the inventory.
+    # Otherwise a later declaration can silently rebind a deduplicated alias.
+    declared_labels: Dict[str, str] = {}
+    for index, (label, path, _scope) in enumerate(requested_scoped):
         try:
             canonical = os.path.normcase(str(Path(path).resolve(strict=True)))
         except (OSError, RuntimeError) as exc:
             raise SourceBaselineCreationError("required source path unavailable") from exc
         if canonical in canonical_indices:
             raise SourceBaselineCreationError("multiple source component identities resolve to one canonical path")
+        if label in declared_labels and declared_labels[label] != canonical:
+            raise SourceBaselineCreationError("source component label cannot be rebound")
+        declared_labels[label] = canonical
         canonical_indices[canonical] = index
     for label, path, scope in extra_components:
         if scope not in _SOURCE_SCOPES or _COMPONENT_ID_RE.fullmatch(label) is None:
@@ -1003,9 +1009,10 @@ def install(
             canonical = os.path.normcase(str(Path(path).resolve(strict=True)))
         except (OSError, RuntimeError) as exc:
             raise SourceBaselineCreationError("extended source path unavailable") from exc
-        matching_label = next((entry for entry in requested_scoped if entry[0] == label), None)
-        if matching_label is not None and os.path.normcase(str(Path(matching_label[1]).resolve(strict=True))) != canonical:
+        prior_canonical = declared_labels.get(label)
+        if prior_canonical is not None and prior_canonical != canonical:
             raise SourceBaselineCreationError("extended source component label cannot be rebound")
+        declared_labels[label] = canonical
         index = canonical_indices.get(canonical)
         if index is not None:
             prior_label, prior_path, prior_scope = requested_scoped[index]

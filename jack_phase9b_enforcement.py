@@ -222,6 +222,58 @@ def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
     return tuple((label, found[label]) for label in required.values())
 
 
+def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
+    """Required security modules of the secured host, not optional providers.
+
+    Keep their source and executable module registrations on one declaration.
+    Call only for the full secured host; minimal/standalone hosts retain the
+    original two source registrations.
+    """
+    import jack_policy_integrity as static
+    import jack_phase10_path_enforcement as path_gate
+    import jack_phase10_canary_enforcement as canary_gate
+    import jack_phase10_credential_enforcement as credential_gate
+    import jack_phase10_dynamic_authority as dynamic
+    import jack_phase11_privacy as privacy
+    import jack_credential_guard as credential
+    import jack_credential_resource_guard as resource
+    import jack_diagnostic_guard as diagnostic
+    import jack_tool_recovery as recovery
+    import jack_tool_outcomes as outcomes
+    import jack_agentic_forensics as forensics
+
+    return (
+        (static, "shared"), (path_gate, "shared"),
+        (canary_gate, "model"), (credential_gate, "authority"),
+        (dynamic, "authority"), (privacy, "shared"),
+        (credential, "authority"), (resource, "authority"),
+        (diagnostic, "shared"),
+        (recovery, "model"), (outcomes, "model"), (forensics, "model"),
+    )
+
+
+def _source_registration_manifest(
+    policy_modules: tuple[tuple[Any, str], ...],
+) -> tuple[tuple[str, Path, str], ...]:
+    import jack_runtime_code_guard as code_guard
+
+    return (
+        ("source-phase9-code-guard", Path(code_guard.__file__).resolve(), "shared"),
+        ("source-phase9-enforcement", Path(__file__).resolve(), "shared"),
+        *(("source-" + module.__name__, Path(module.__file__).resolve(), scope)
+          for module, scope in policy_modules),
+    )
+
+
+def protected_source_inventory(*, include_policy: bool) -> tuple[tuple[str, Path, str], ...]:
+    """Return the same source inventory used by the executable verifier.
+
+    This pre-seal startup preparation does not authorize source substitution,
+    rebaselining, or reduced measurement cadence.
+    """
+    return _source_registration_manifest(_policy_source_modules() if include_policy else ())
+
+
 def install(jk: Any) -> RuntimeCodeAuthority:
     """Seal selected, effective post-Phase-8 bindings before ASGI startup.
 
@@ -420,37 +472,25 @@ def install(jk: Any) -> RuntimeCodeAuthority:
         guard.register(name="lifecycle-observe", owner=observer,
                        attribute="observe", scope="observation")
 
-    guard.register_source(name="source-phase9-code-guard",
-                          path=Path(code_guard.__file__).resolve(), scope="shared")
-    guard.register_source(name="source-phase9-enforcement",
-                          path=Path(__file__).resolve(), scope="shared")
-    # The experimental policy gates are composed before sealing. Keep the
-    # historical Phase 8 manifest frozen and extend this selected manifest.
-    if getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None:
+    # The source manifest is also available to the source authority before
+    # sealing. Keep existing exact executable-verifier disk measurements
+    # until the replacement boundary and loading safeguards are qualified.
+    secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
+    policy_modules = _policy_source_modules() if secured else ()
+    for label, path, scope in _source_registration_manifest(policy_modules):
+        guard.register_source(name=label, path=path, scope=scope)
+    if secured:
         import jack_policy_integrity as static
         import jack_phase10_path_enforcement as path_gate
-        import jack_phase10_canary_enforcement as canary_gate
-        import jack_phase10_credential_enforcement as credential_gate
         import jack_phase10_dynamic_authority as dynamic
         import jack_phase11_privacy as privacy
         import jack_credential_guard as credential
         import jack_credential_resource_guard as resource
         import jack_diagnostic_guard as diagnostic
         import jack_tool_recovery as recovery
-        import jack_tool_outcomes as outcomes
-        import jack_agentic_forensics as forensics
-        for module, scope in (
-            (static, "shared"), (path_gate, "shared"),
-            (canary_gate, "model"), (credential_gate, "authority"),
-            (dynamic, "authority"), (privacy, "shared"),
-            (credential, "authority"), (resource, "authority"),
-            (diagnostic, "shared"),
-            (recovery, "model"), (outcomes, "model"), (forensics, "model"),
-        ):
+        for module, scope in policy_modules:
             guard.register_module(name="module-" + module.__name__,
                                   module_name=module.__name__, scope=scope)
-            guard.register_source(name="source-" + module.__name__,
-                                  path=Path(module.__file__).resolve(), scope=scope)
         for name, owner, attr, scope in (
             ("pending-authority-holder", jk.KERNEL, "_pending_authority", "authority"),
             ("pending-live-map-holder", jk.KERNEL, "_pending_tool_resumes", "authority"),
