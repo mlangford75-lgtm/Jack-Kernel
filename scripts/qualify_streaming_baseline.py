@@ -181,6 +181,7 @@ def _run_mock_backend_worker(port: int) -> int:
     import uvicorn
 
     stats: Dict[str, Dict[str, Any]] = {}
+    request_trace: List[Dict[str, Any]] = []
     spec_re = re.compile(r"BENCH_SPEC=(\{[^\n]+\})")
 
     def extract_spec(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -244,7 +245,7 @@ def _run_mock_backend_worker(port: int) -> int:
             return
 
         if method == "GET" and path == "/bench/stats":
-            await send_json(send, 200, {"requests": stats})
+            await send_json(send, 200, {"requests": stats, "request_trace": request_trace})
             return
 
         if method == "POST" and path == "/v1/chat/completions":
@@ -272,7 +273,16 @@ def _run_mock_backend_worker(port: int) -> int:
                 }
 
             tool_rounds = int(spec.get("tool_rounds", 0))
-            completed_tools = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "tool")
+            tool_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "tool"]
+            tool_ids = {m.get("tool_call_id") for m in tool_messages if isinstance(m.get("tool_call_id"), str)}
+            completed_tools = len(tool_ids)
+            request_trace.append({
+                "req_id": req_id, "spec_present": bool(spec), "stage2": is_stage2,
+                "message_roles": [m.get("role") for m in messages if isinstance(m, dict)],
+                "tool_message_count": len(tool_messages), "distinct_tool_ids": sorted(tool_ids),
+                "completed_tools": completed_tools, "tool_rounds": tool_rounds,
+                "declared_tool_count": len(body.get("tools") or []),
+            })
 
             if tool_rounds > 0 and completed_tools < tool_rounds:
                 call_id = f"bench_call_{req_id}_{completed_tools}"
@@ -1110,7 +1120,7 @@ async def _fetch_mock_stats(mock_port: int) -> Dict[str, Any]:
     import httpx
     async with httpx.AsyncClient(timeout=5.0) as client:
         r = await client.get(f"http://127.0.0.1:{mock_port}/bench/stats")
-        return r.json().get("requests", {})
+        return r.json()
 
 
 async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
@@ -1132,7 +1142,9 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
             )
 
     results: Dict[str, Any] = {
-        "schema": "jack.step0.streaming_qualification.v2",
+        "schema": "jack.step0.streaming_qualification.v3",
+        "complete": False,
+        "workload_errors": {},
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "git": git_info,
         "python_version": sys.version,
@@ -1144,6 +1156,16 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
         "end_to_end": {},
     }
 
+    def checkpoint():
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+
+    def record_failure(label, exc):
+        results["workload_errors"][label] = f"{type(exc).__name__}: {exc}"
+        print(f"  FAILED {label}: {type(exc).__name__}: {exc}", flush=True)
+        checkpoint()
+
+    checkpoint()
     # --- PART 1: Granular Per-Subsystem Micro-Benchmarks ---
     canary_levels = [1, 16] if args.quick else [1, 16, 64]
     iters = 30 if args.quick else 80
@@ -1156,6 +1178,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
         )
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         results["microbenchmarks"][f"canaries_{count}"] = data
+        checkpoint()
         t_us = data["timings_us"]
         t_ms = data["timings_ms"]
         inv = data["phase9b_inventory"]
@@ -1237,9 +1260,11 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
             rates = [100, 300, 0] if args.quick else [50, 100, 200, 300, 500, 0]
             w1_tokens = 300 if args.quick else 1000
             w1_results: Dict[str, Any] = {}
+            results["end_to_end"]["W1_throughput"] = w1_results
 
             async def run_w1_on(label: str, url: str, api_key: Optional[str], pid: Optional[int]) -> Dict[str, Any]:
                 out = {}
+                w1_results[label] = out
                 for rate in rates:
                     req_id = f"w1_{label}_{rate}"
                     spec = {"req_id": req_id, "rate_tps": rate, "reasoning_words": 0, "content_tokens": w1_tokens}
@@ -1261,6 +1286,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                         "inter_chunk_ms": res["inter_chunk_ms"],
                         "server_counters": deltas,
                     }
+                    checkpoint()
                     print(
                         f"  W1 [{label:14s}] target={key:7s} -> achieved={tps:7.1f} tok/s | "
                         f"TTFT={res['ttft_ms']:7.1f} ms | p95_chunk={res['inter_chunk_ms']['p95']:6.2f} ms | "
@@ -1283,6 +1309,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
 
                 # W2a (10,000 verified completed words) and W2b (36,000 verified completed words)
                 w2_results = {}
+                results["end_to_end"]["W2_long_reasoning_words"] = w2_results
                 for tag, word_target in (("W2a_10k_words", 10000), ("W2b_36k_words", 36000)):
                     req_id = f"{tag}_secured"
                     spec = {
@@ -1311,6 +1338,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                         "inter_chunk_ms": res["inter_chunk_ms"],
                         "server_counters": deltas,
                     }
+                    checkpoint()
                     print(
                         f"  {tag:14s} [secured_jack] words={res['reasoning_words']:6d} | "
                         f"elapsed={res['stream_elapsed_s']:6.2f}s | {w2_results[tag]['words_per_sec']:8.1f} words/s | "
@@ -1319,62 +1347,75 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                     )
                 results["end_to_end"]["W2_long_reasoning_words"] = w2_results
 
-                # W3: 3 sequential structured tool rounds + 25 KB accumulated history
-                tools = [{"type": "function", "function": {
-                    "name": "read",
-                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
-                }}]
-                w3_spec = {"req_id": "w3_tools", "rate_tps": 0, "tool_rounds": 3, "content_tokens": 32}
-                w3_messages: List[Dict[str, Any]] = [{"role": "user", "content": f"BENCH_SPEC={json.dumps(w3_spec)}"}]
-                w3_round_ms: List[float] = []
-                for round_idx in range(4):
-                    t0 = time.perf_counter()
-                    res = await _stream_chat_request(sec_url, sec_key, w3_messages, tools=tools)
-                    w3_round_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
-                    if round_idx == 3:
-                        _require_mock_output(res, content_chunks=32)
-                        break
-                    if len(res["tool_calls"]) != 1 or res["terminal_reason"] != "tool_calls":
-                        raise RuntimeError(f"W3 missing authorized tool call in round {round_idx}")
-                    call = res["tool_calls"][0]
-                    if call["function"]["name"] != "read" or json.loads(call["function"]["arguments"]) != {"path": f"file_{round_idx}.txt"}:
-                        raise RuntimeError(f"W3 unexpected tool call in round {round_idx}")
-                    w3_messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
-                    w3_messages.append({
-                        "role": "tool",
-                        "tool_call_id": call["id"],
+                try:
+                    # W3: 3 sequential structured tool rounds + 25 KB accumulated history
+                    tools = [{"type": "function", "function": {
                         "name": "read",
-                        "content": f"file_body_{round_idx} " + ("X" * 8192),
-                    })
-                results["end_to_end"]["W3_tool_rounds"] = {"round_latencies_ms": w3_round_ms, "rounds_completed": len(w3_round_ms)}
-                print(f"  W3 [secured_jack] tool rounds ms={w3_round_ms}", flush=True)
+                        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+                    }}]
+                    w3_spec = {"req_id": "w3_tools", "rate_tps": 0, "tool_rounds": 3, "content_tokens": 32}
+                    w3_messages: List[Dict[str, Any]] = [{"role": "user", "content": f"BENCH_SPEC={json.dumps(w3_spec)}"}]
+                    w3_round_ms: List[float] = []
+                    for round_idx in range(4):
+                        t0 = time.perf_counter()
+                        res = await _stream_chat_request(sec_url, sec_key, w3_messages, tools=tools)
+                        w3_round_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
+                        if round_idx == 3:
+                            _require_mock_output(res, content_chunks=32)
+                            break
+                        if len(res["tool_calls"]) != 1 or res["terminal_reason"] != "tool_calls":
+                            raise RuntimeError(f"W3 missing authorized tool call in round {round_idx}: terminal={res['terminal_reason']!r}, calls={res['tool_calls']!r}, content={res['received_content'][:240]!r}")
+                        call = res["tool_calls"][0]
+                        if call["function"]["name"] != "read" or json.loads(call["function"]["arguments"]) != {"path": f"file_{round_idx}.txt"}:
+                            raise RuntimeError(f"W3 unexpected tool call in round {round_idx}")
+                        w3_messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
+                        w3_messages.append({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "name": "read",
+                            "content": f"file_body_{round_idx} " + ("X" * 8192),
+                        })
+                    results["end_to_end"]["W3_tool_rounds"] = {"round_latencies_ms": w3_round_ms, "tool_rounds_completed": 3, "final_response_verified": True}
+                    print(f"  W3 [secured_jack] tool rounds ms={w3_round_ms}", flush=True)
+                except Exception as exc:
+                    record_failure("W3_tool_rounds", exc)
+                finally:
+                    results["mock_backend_stats"] = await _fetch_mock_stats(mock_port)
+                    checkpoint()
 
-                # W6: /v1/responses reasoning stream amplification
-                w6_chunks = 200 if args.quick else 500
-                w6_spec = {"req_id": "w6_responses", "rate_tps": 0, "reasoning_words": w6_chunks, "content_tokens": 20, "words_per_chunk": 1}
-                before = _proc_counters(sec_proc.pid)
-                w6_res = await _stream_chat_request(
-                    sec_url, sec_key,
-                    [{"role": "user", "content": f"BENCH_SPEC={json.dumps(w6_spec)}"}],
-                    endpoint="/v1/responses",
-                )
-                after = _proc_counters(sec_proc.pid)
-                w6_deltas = _counter_delta(before, after)
-                _require_mock_output(w6_res, content_chunks=20, reasoning_words=w6_chunks)
-                w6_tps = round((w6_chunks + 20) / max(1e-6, w6_res["stream_elapsed_s"]), 1)
-                results["end_to_end"]["W6_responses_endpoint"] = {
-                    "achieved_tps": w6_tps,
-                    "ttft_ms": w6_res["ttft_ms"],
-                    "stream_elapsed_s": w6_res["stream_elapsed_s"],
-                    "sse_frames": w6_res["sse_frames"],
-                    "inter_chunk_ms": w6_res["inter_chunk_ms"],
-                    "server_counters": w6_deltas,
-                }
-                print(
-                    f"  W6 [/v1/responses] achieved={w6_tps:7.1f} tok/s | frames={w6_res['sse_frames']} | "
-                    f"p95_chunk={w6_res['inter_chunk_ms']['p95']:6.2f} ms | read_ops={w6_deltas.get('read_ops')}",
-                    flush=True,
-                )
+                try:
+                    # W6: /v1/responses reasoning stream amplification
+                    w6_chunks = 200 if args.quick else 500
+                    w6_spec = {"req_id": "w6_responses", "rate_tps": 0, "reasoning_words": w6_chunks, "content_tokens": 20, "words_per_chunk": 1}
+                    before = _proc_counters(sec_proc.pid)
+                    w6_res = await _stream_chat_request(
+                        sec_url, sec_key,
+                        [{"role": "user", "content": f"BENCH_SPEC={json.dumps(w6_spec)}"}],
+                        endpoint="/v1/responses",
+                    )
+                    after = _proc_counters(sec_proc.pid)
+                    w6_deltas = _counter_delta(before, after)
+                    _require_mock_output(w6_res, content_chunks=20, reasoning_words=w6_chunks)
+                    w6_tps = round((w6_chunks + 20) / max(1e-6, w6_res["stream_elapsed_s"]), 1)
+                    results["end_to_end"]["W6_responses_endpoint"] = {
+                        "achieved_tps": w6_tps,
+                        "ttft_ms": w6_res["ttft_ms"],
+                        "stream_elapsed_s": w6_res["stream_elapsed_s"],
+                        "sse_frames": w6_res["sse_frames"],
+                        "inter_chunk_ms": w6_res["inter_chunk_ms"],
+                        "server_counters": w6_deltas,
+                    }
+                    print(
+                        f"  W6 [/v1/responses] achieved={w6_tps:7.1f} tok/s | frames={w6_res['sse_frames']} | "
+                        f"p95_chunk={w6_res['inter_chunk_ms']['p95']:6.2f} ms | read_ops={w6_deltas.get('read_ops')}",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    record_failure("W6_responses_endpoint", exc)
+                finally:
+                    results["mock_backend_stats"] = await _fetch_mock_stats(mock_port)
+                    checkpoint()
+
             finally:
                 sec_proc.terminate()
                 sec_proc.wait(timeout=10)
@@ -1394,37 +1435,43 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
 
             results["end_to_end"]["W1_throughput"] = w1_results
 
-            # W4: Agentic Balanced 64 KB prefix TTFT (CacheBytePrefixProbe ON vs OFF)
-            w4_results = {}
-            for diag_flag in ("1", "0"):
-                ag_port = _free_port()
-                ag_proc, ag_key = _spawn_jack_server(
-                    jack_port=ag_port, mock_port=mock_port, tmp_dir=tmp_dir,
-                    secured=True, reasoning_level="Local Agentic (Preserve Thinking)",
-                    agentic_profile="balanced", canary_count=1, cache_byte_diag=diag_flag,
-                )
-                try:
-                    await _wait_http_ready(f"http://127.0.0.1:{ag_port}/health", headers={"Authorization": f"Bearer {ag_key}"})
-                    spec = {"req_id": f"w4_diag_{diag_flag}", "rate_tps": 0, "reasoning_words": 20, "content_tokens": 20}
-                    big_user = f"BENCH_SPEC={json.dumps(spec)}\n" + ("context-block " * 4600)
-                    res = await _stream_chat_request(
-                        f"http://127.0.0.1:{ag_port}", ag_key,
-                        [{"role": "system", "content": "S" * 32768}, {"role": "user", "content": big_user}],
+            try:
+                # W4: Agentic Balanced 64 KB prefix TTFT (CacheBytePrefixProbe ON vs OFF)
+                w4_results = {}
+                for diag_flag in ("1", "0"):
+                    ag_port = _free_port()
+                    ag_proc, ag_key = _spawn_jack_server(
+                        jack_port=ag_port, mock_port=mock_port, tmp_dir=tmp_dir,
+                        secured=True, reasoning_level="Local Agentic (Preserve Thinking)",
+                        agentic_profile="balanced", canary_count=1, cache_byte_diag=diag_flag,
                     )
-                    label = "byte_probe_on" if diag_flag == "1" else "byte_probe_off"
-                    w4_results[label] = {
-                        "ttft_ms": res["ttft_ms"],
-                        "total_elapsed_s": res["total_elapsed_s"],
-                    }
-                    print(
-                        f"  W4 [Agentic 64KB {label:14s}] TTFT={res['ttft_ms']:7.1f} ms | "
-                        f"total_turn={res['total_elapsed_s']:.3f}s",
-                        flush=True,
-                    )
-                finally:
-                    ag_proc.terminate()
-                    ag_proc.wait(timeout=10)
-            results["end_to_end"]["W4_agentic_ttft"] = w4_results
+                    try:
+                        await _wait_http_ready(f"http://127.0.0.1:{ag_port}/health", headers={"Authorization": f"Bearer {ag_key}"})
+                        spec = {"req_id": f"w4_diag_{diag_flag}", "rate_tps": 0, "reasoning_words": 20, "content_tokens": 20}
+                        big_user = f"BENCH_SPEC={json.dumps(spec)}\n" + ("context-block " * 4600)
+                        res = await _stream_chat_request(
+                            f"http://127.0.0.1:{ag_port}", ag_key,
+                            [{"role": "system", "content": "S" * 32768}, {"role": "user", "content": big_user}],
+                        )
+                        label = "byte_probe_on" if diag_flag == "1" else "byte_probe_off"
+                        w4_results[label] = {
+                            "ttft_ms": res["ttft_ms"],
+                            "total_elapsed_s": res["total_elapsed_s"],
+                        }
+                        print(
+                            f"  W4 [Agentic 64KB {label:14s}] TTFT={res['ttft_ms']:7.1f} ms | "
+                            f"total_turn={res['total_elapsed_s']:.3f}s",
+                            flush=True,
+                        )
+                    finally:
+                        ag_proc.terminate()
+                        ag_proc.wait(timeout=10)
+                results["end_to_end"]["W4_agentic_ttft"] = w4_results
+            except Exception as exc:
+                record_failure("W4_agentic_ttft", exc)
+            finally:
+                results["mock_backend_stats"] = await _fetch_mock_stats(mock_port)
+                checkpoint()
 
             # W5: Multi-canary stress (16 vs 64 canaries on W1 burst)
             w5_results = {}
@@ -1514,10 +1561,13 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                 w7_proc.wait(timeout=10)
 
             results["mock_backend_stats"] = await _fetch_mock_stats(mock_port)
+            checkpoint()
         finally:
             mock_proc.terminate()
             mock_proc.wait(timeout=10)
 
+    results["complete"] = not results["workload_errors"]
+    checkpoint()
     return results
 
 
@@ -1540,7 +1590,6 @@ def main() -> int:
     if args.worker == "microbench":
         return _run_microbench_worker(args.canary_count, args.iterations)
 
-    report = asyncio.run(_run_suite(args))
     out_path = args.output
     if out_path is None:
         out_dir = REPO_ROOT / "bench_results"
@@ -1549,9 +1598,11 @@ def main() -> int:
         out_path = out_dir / f"step0_baseline_{stamp}.json"
     else:
         out_path.parent.mkdir(parents=True, exist_ok=True)
+    args.output = out_path
+    report = asyncio.run(_run_suite(args))
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"\nSaved Step 0 qualification report to: {out_path}", flush=True)
-    return 0
+    return 0 if report["complete"] else 1
 
 
 if __name__ == "__main__":
