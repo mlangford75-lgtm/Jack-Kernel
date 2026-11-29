@@ -165,7 +165,7 @@ def test_r1_streamed_completion_matches_authenticated_run(monkeypatch, tmp_path:
         control_match = jk._debugging_completed_run_for_history(control_followup)
         assert control_match is not None, "Control failed: raw final_report_text did not match completed index"
 
-        # Confirmed R1 defect: replaying the actual streamed assistant.content misses the index
+        # The actual streamed assistant content must match the same completed run.
         streamed_followup = [
             {"role": "user", "content": "Audit app.py for concurrency bugs."},
             {"role": "assistant", "content": assembled},
@@ -275,7 +275,7 @@ def test_r2_control_empty_stream_recovery_blocks_duplicate_mutation(monkeypatch)
 
 
 def test_r2_schema_repair_preserves_empty_stream_retry_depth(monkeypatch):
-    """Confirmed R2 defect: schema-rejection recursion omits empty_stream_retry_depth, bypassing guard."""
+    """A schema-repair continuation retains the completed-mutation replay guard."""
     monkeypatch.setattr(jk, "CODE_DEBUGGING_MODE", False)
     monkeypatch.setattr(jk, "AGENTIC_MODE", False)
     monkeypatch.setattr(jk, "ULTRA_MODE", False)
@@ -311,7 +311,7 @@ def test_r2_schema_repair_preserves_empty_stream_retry_depth(monkeypatch):
         for m in history
     ), "Precondition failed: Gen 2 schema rejection notice not recorded in history"
 
-    # Confirmed R2 defect: duplicate completed mutation call_dup_mutation escaped guard
+    # The duplicate completed mutation must not reach the executor.
     released_calls = result["choices"][0]["message"].get("tool_calls") or []
     assert not released_calls
     assert result["choices"][0]["message"]["content"] == "Already created foo.txt."
@@ -367,7 +367,7 @@ def test_r3_control_native_mode_closes_backend_stream_immediately(monkeypatch):
 
 
 def test_r3_code_debugging_closes_backend_stream(monkeypatch, tmp_path: Path):
-    """Confirmed R3 defect: Code Debugging omits contextlib.aclosing(), leaving backend_stream open on aclose()."""
+    """Debugging closes its backend iterator synchronously on early exit."""
     reports_root = tmp_path / "Reports"
     reports_root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(jk, "DEBUGGING_REPORTS_ROOT", reports_root)
@@ -484,7 +484,7 @@ def test_r4_companion_ordinary_disconnect_preserves_deep_reasoning_work():
 
 
 def test_r4_deep_reasoning_hard_security_interrupt_settles_run_task():
-    """Confirmed R4 defect: StreamingIRQCanaryInterrupt leaves run_task executing & holding _semaphore."""
+    """A confirmed Canary interrupt settles the exact running task."""
     canaries = ev.DeterministicCanarySet(
         [ev.CanaryPattern("test-canary", ev.CanaryTier.A, "CANARY_SECRET_XYZ_9876543210", sensitivity_percent=100)],
         max_window=64,
@@ -520,6 +520,53 @@ def test_r4_deep_reasoning_hard_security_interrupt_settles_run_task():
     matched_id, sem_locked, cancelled, finished = asyncio.run(run())
     # Strict precondition: exact canary hard interrupt fired
     assert matched_id == "test-canary", f"Unexpected canary match: {matched_id!r}"
-    # Confirmed R4 defect: run_task was NOT cancelled, kept holding _semaphore, and finished in background
+    # The security interruption must release the semaphore without continuing the task.
     assert sem_locked is False
     assert cancelled is True and finished is False
+
+def test_r4_interrupt_isolated_to_exact_stream_and_safe_prefix_settled():
+    canaries = ev.DeterministicCanarySet(
+        [ev.CanaryPattern("synthetic-test", ev.CanaryTier.A, "SYNTHETIC_PROTECTED_VALUE_123456", sensitivity_percent=100)],
+        max_window=64,
+    )
+
+    async def exercise():
+        bad = _DeepReasoningFakeKernel("Safe prefix. SYNTHETIC_PROTECTED_VALUE_123456")
+        good = _DeepReasoningFakeKernel("Legitimate independent work.")
+        ready = asyncio.Event()
+        release = asyncio.Event()
+
+        async def independent():
+            stream = dr_stream.deep_reasoning_pi_stream(good, {}, jk)
+            try:
+                await stream.__anext__()
+                await stream.__anext__()
+                ready.set()
+                await release.wait()
+            finally:
+                await stream.aclose()
+
+        other = asyncio.create_task(independent())
+        source = dr_stream.deep_reasoning_pi_stream(bad, {}, jk)
+        guarded = ev._guarded_stream(lambda _b: source, {}, canaries=canaries)
+        try:
+            await asyncio.wait_for(ready.wait(), 2)
+            await guarded.__anext__()
+            safe = await guarded.__anext__()
+            assert "Safe prefix." in _extract_sse_reasoning([safe])
+            assert "SYNTHETIC_PROTECTED_VALUE_123456" not in safe.decode()
+            # The producer is already settled before yielding the safe prefix.
+            assert bad.cancelled and not bad._semaphore.locked()
+            assert not good.cancelled and good._semaphore.locked()
+            with pytest.raises(ev.StreamingIRQCanaryInterrupt):
+                await guarded.__anext__()
+        finally:
+            await guarded.aclose()
+            await source.aclose()
+            release.set()
+            await other
+            good.proceed.set()
+            await asyncio.sleep(0.05)
+        assert good.finished_after_yield and not good.cancelled
+
+    asyncio.run(exercise())

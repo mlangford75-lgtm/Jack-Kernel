@@ -418,6 +418,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         ("executor-admission", jk, "_phase4_executor_admission_decision", "executor"),
         ("pi-control", jk, "_proxy_pi_control_request", "orchestration"),
         ("source-measure", source, "_measure_regular_file", "shared"),
+        ("source-sha256-stream", source, "_sha256_stream", "shared"),
         ("source-verify", jk._JACK_SOURCE_AUTHORITY, "verify_for_authority_boundary", "shared"),
         ("source-observe", jk._JACK_SOURCE_AUTHORITY, "verify_now", "shared"),
         ("path-represented", path_policy, "authorize_represented_path", "shared"),
@@ -451,6 +452,30 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         ("module-responses", responses, "model"),
     ):
         guard.register_module(name=label, module_name=module.__name__, scope=scope)
+
+    # These are actual global/class delegates called by the release filter,
+    # rather than inferred dependencies based on a model's syntax. Protect
+    # their identities before either streaming boundary releases output.
+    for label, owner, attr in (
+        ("evidence-marker-feed", evidence.ReservedEvidenceMarkerFilter, "feed"),
+        ("evidence-marker-flush", evidence.ReservedEvidenceMarkerFilter, "flush"),
+        ("evidence-marker-classify", evidence.ReservedEvidenceMarkerFilter, "_classify_candidate"),
+        ("evidence-marker-whitespace", evidence.ReservedEvidenceMarkerFilter, "_skip_whitespace"),
+        ("text-quarantine-feed", evidence.StreamingIRQTextQuarantine, "feed"),
+        ("text-quarantine-flush", evidence.StreamingIRQTextQuarantine, "flush"),
+        ("sse-parse", evidence, "_parse_sse_object"),
+        ("sse-encode", evidence, "_encode_sse_object"),
+        ("sse-flush", evidence, "_flush_event"),
+        ("sse-template", evidence, "_chat_chunk_template"),
+        ("stream-tool-fragment-index", evidence, "resolve_tool_fragment_index"),
+        ("stream-reasoning-delta", evidence, "native_reasoning_delta"),
+    ):
+        guard.register(name=label, owner=owner, attribute=attr, scope="model")
+    for label, attr in (
+        ("evidence-marker-class", "ReservedEvidenceMarkerFilter"),
+        ("text-quarantine-class", "StreamingIRQTextQuarantine"),
+    ):
+        guard.register_holder(name=label, owner=evidence, attribute=attr, scope="model")
 
     for label, route in _selected_required_routes(jk):
         scope = ("model" if label in ("chat", "responses", "tool-evidence",

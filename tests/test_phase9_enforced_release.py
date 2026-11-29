@@ -696,3 +696,38 @@ def test_consolidated_install_refuses_missing_source_coverage(tmp_path):
     host, _ = _integrated_host(tmp_path)
     with pytest.raises(RuntimeCodeIntegrityUnavailable, match="lacks required coverage"):
         install(host, consolidated_source=host._JACK_SOURCE_AUTHORITY)
+
+@pytest.mark.parametrize("delegate", [
+    "_parse_sse_object", "_encode_sse_object", "_flush_event",
+    "resolve_tool_fragment_index", "native_reasoning_delta",
+])
+def test_stream_global_dependency_rebinding_is_scoped(tmp_path, monkeypatch, delegate):
+    import jack_evidence_guard as evidence
+
+    host, calls = _integrated_host(tmp_path)
+    authority = install(host)
+    monkeypatch.setattr(evidence, delegate, lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        authority.verify_for("model", "authority")
+    authority.verify_for("observation")
+    with TestClient(host.APP) as client:
+        assert client.post("/v1/chat/completions").status_code == 503
+        assert client.get("/").status_code == 200
+        assert client.post("/jack/orchestration/tasks/cancel").status_code == 200
+        assert calls["run"] == 0
+
+
+@pytest.mark.parametrize("cls,attribute", [
+    ("ReservedEvidenceMarkerFilter", "feed"),
+    ("ReservedEvidenceMarkerFilter", "_classify_candidate"),
+    ("StreamingIRQTextQuarantine", "flush"),
+])
+def test_stream_filter_and_quarantine_dependency_rebinding(tmp_path, monkeypatch, cls, attribute):
+    import jack_evidence_guard as evidence
+
+    host, _ = _integrated_host(tmp_path)
+    authority = install(host)
+    monkeypatch.setattr(getattr(evidence, cls), attribute, lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        authority.verify_for("model")
+    authority.verify_for("observation")
