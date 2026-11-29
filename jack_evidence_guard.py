@@ -1564,25 +1564,6 @@ async def _guarded_stream(
                             {},
                         )[field] = released
 
-                if by_choice:
-                    safe_choices = [
-                        {
-                            "index": index,
-                            "delta": delta,
-                            "finish_reason": None,
-                        }
-                        for index, delta in sorted(
-                            by_choice.items()
-                        )
-                    ]
-
-                    yield _encode_sse_object(
-                        {
-                            **last_template,
-                            "choices": safe_choices,
-                        }
-                    )
-
                 if detections:
                     primary = sorted(
                         detections,
@@ -1604,9 +1585,30 @@ async def _guarded_stream(
                         ),
                     )[0][4]
 
-                raise StreamingIRQCanaryInterrupt(
-                    primary.match
-                )
+                failure = StreamingIRQCanaryInterrupt(primary.match)
+                from deep_reasoning_pi_stream import settle_interrupted_reasoning_stream
+                await settle_interrupted_reasoning_stream(failure)
+
+                if by_choice:
+                    safe_choices = [
+                        {
+                            "index": index,
+                            "delta": delta,
+                            "finish_reason": None,
+                        }
+                        for index, delta in sorted(
+                            by_choice.items()
+                        )
+                    ]
+
+                    yield _encode_sse_object(
+                        {
+                            **last_template,
+                            "choices": safe_choices,
+                        }
+                    )
+
+                raise failure
 
             # ------------------------------------------------
             # NORMAL SAFE RELEASE

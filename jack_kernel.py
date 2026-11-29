@@ -13777,6 +13777,9 @@ class JackQwenKernel:
         Only the task and kernel that acquired the checkpoint can alter its
         settlement. A queued or unrelated request has no cleanup authority.
         """
+        if DEEP_REASONING_MODE and checkpoint_retiring_failure(failure) and public_security_failure(failure) is not None:
+            from deep_reasoning_pi_stream import interrupt_current_reasoning_stream
+            interrupt_current_reasoning_stream(failure)
         owner = _REQUEST_RESUME_OWNER.get()
         if (
             owner is not None
@@ -13803,6 +13806,9 @@ class JackQwenKernel:
             "debugging_token": object(), "debugging_run": None,
         }
         token = _REQUEST_RESUME_OWNER.set(owner)
+        if DEEP_REASONING_MODE:
+            from deep_reasoning_pi_stream import bind_reasoning_resume_owner
+            bind_reasoning_resume_owner(owner)
         scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
         if scope is not None:
             scope["entered"] = True
@@ -14213,8 +14219,9 @@ class JackQwenKernel:
             # Pi uses SSE. Run the tested host-authoritative nonstream TAS
             # transaction and package only its committed result / released calls.
             # Heartbeats keep the connection alive; stage output stays private.
-            async for wire in self._deep_reasoning_pi_stream(request_body):
-                yield wire
+            async with contextlib.aclosing(self._deep_reasoning_pi_stream(request_body)) as source:
+                async for wire in source:
+                    yield wire
             return
         """Stream the active Jack reasoning program.
 

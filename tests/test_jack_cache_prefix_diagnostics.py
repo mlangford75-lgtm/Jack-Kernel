@@ -207,3 +207,12 @@ def test_exact_prefix_trajectory_matches_original_algorithm():
             assert actual["prefix_hashes"] == expected
             assert actual["sha256"] == hashlib.sha256(wire).hexdigest()
             assert actual["byte_length"] == len(wire)
+
+
+def test_exact_byte_diagnostics_default_off_and_explicit_opt_in(monkeypatch):
+    monkeypatch.delenv("JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS", raising=False)
+    assert CacheBytePrefixProbe().enabled is False
+    monkeypatch.setenv("JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS", "1")
+    assert CacheBytePrefixProbe().enabled is True
+    monkeypatch.setenv("JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS", "0")
+    assert CacheBytePrefixProbe().enabled is False

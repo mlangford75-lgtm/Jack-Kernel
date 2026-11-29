@@ -255,6 +255,7 @@ def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
     import jack_tool_recovery as recovery
     import jack_tool_outcomes as outcomes
     import jack_agentic_forensics as forensics
+    import deep_reasoning_pi_stream as reasoning_stream
 
     return (
         (static, "shared"), (path_gate, "shared"),
@@ -263,6 +264,7 @@ def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
         (credential, "authority"), (resource, "authority"),
         (diagnostic, "shared"),
         (recovery, "model"), (outcomes, "model"), (forensics, "model"),
+        (reasoning_stream, "model"),
     )
 
 
@@ -533,6 +535,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         import jack_credential_resource_guard as resource
         import jack_diagnostic_guard as diagnostic
         import jack_tool_recovery as recovery
+        import deep_reasoning_pi_stream as reasoning_stream
         for module, scope in policy_modules:
             guard.register_module(name="module-" + module.__name__,
                                   module_name=module.__name__, scope=scope)
@@ -563,6 +566,9 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
             ("canary-stream-detect", evidence.StreamingCanaryDetector, "feed_detection", "model"),
             ("canary-stream-flush", evidence.StreamingCanaryDetector, "flush_safe", "model"),
             ("canary-stream-guard", evidence, "_guarded_stream", "model"),
+            ("reasoning-stream-interrupt", reasoning_stream, "interrupt_current_reasoning_stream", "model"),
+            ("reasoning-stream-settle", reasoning_stream, "settle_interrupted_reasoning_stream", "model"),
+            ("reasoning-stream-owner", reasoning_stream, "bind_reasoning_resume_owner", "model"),
             ("canary-release-value", evidence, "_find_canary_in_release_value", "model"),
             ("canary-nonstream-result", evidence, "_find_canary_in_nonstream_result", "model"),
             ("policy-verify", static.RuntimePolicyAuthority, "verify_for", "shared"),
