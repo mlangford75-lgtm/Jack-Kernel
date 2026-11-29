@@ -18228,11 +18228,10 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print(_ansi_rgb("  2) Low (Disabled)", _JACK_MUTED))
     print("  3) Medium")
     print("  4) X-High (Default)")
-    print("  5) Coder (Experimental)")
-    print("  6) Agentic")
-    print(_ansi_rgb("  7) Translator (Coming Soon)", _JACK_MUTED))
-    print("  8) Code Debugging")
-    print("  9) Code Debugging (Deep)")
+    print("  5) Agentic")
+    print("  6) Coder (Experimental)")
+    print("  7) Code Debugging")
+    print("  8) Code Debugging (Deep)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -18245,23 +18244,20 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-9] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-8] [{current_label}]: ").strip().lower()
     if not choice:
         return
     if choice in {"2", "low"}:
         print(_ansi_rgb("Low is disabled in Jack Kernel v0.1.1 and cannot be selected.", _JACK_MUTED))
         return
-    if choice in {"7", "translator", "translate", "translation"}:
-        print(_ansi_rgb("Translator (Coming Soon) cannot be selected.", _JACK_MUTED))
-        return
     mapping = {
         "1": "off", "off": "off", "flash": "off",
         "3": "medium", "medium": "medium", "standard": "medium",
         "4": "x-high", "x-high": "x-high", "xhigh": "x-high", "high": "x-high", "default": "x-high", "recommended": "x-high",
-        "5": "coder", "coder": "coder",
-        "6": "Local Agentic (Preserve Thinking)", "agentic": "Local Agentic (Preserve Thinking)",
-        "8": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
-        "9": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
+        "5": "Local Agentic (Preserve Thinking)", "agentic": "Local Agentic (Preserve Thinking)",
+        "6": "coder", "coder": "coder",
+        "7": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
+        "8": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
     selected = mapping.get(choice)
     if selected is None:
