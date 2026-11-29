@@ -218,6 +218,7 @@ def child(mode):
                     # passed to digest.update, not guessed stat sizes.
                     from collections import Counter
                     measured = Counter()
+                    fallback_roots = Counter()
                     def observer(frame, event, arg):
                         name = frame.f_code.co_name
                         module = frame.f_globals.get("__name__", "")
@@ -230,6 +231,10 @@ def child(mode):
                                 measured["source:" + name] += 1
                         elif event == "call" and module == "jack_runtime_code_guard" and name in {"verify_for", "_check_locked"}:
                             measured["executable:" + name] += 1
+                        elif event == "call" and module == "jack_runtime_code_guard" and name == "_function_shape":
+                            fn = frame.f_locals.get("fn")
+                            if fn is not None:
+                                fallback_roots[fn.__module__ + "." + fn.__qualname__] += 1
                         elif (event == "c_call" and module == "jack_source_drift_guard"
                               and name == "_sha256_stream" and getattr(arg, "__name__", "") == "update"):
                             chunk = frame.f_locals.get("chunk")
@@ -243,6 +248,7 @@ def child(mode):
                         sys.setprofile(None)
                     assert counted_size == sizes[0]
                     counts = dict(measured)
+                    counts["full_fingerprint_roots"] = dict(fallback_roots)
                 attribution = None
                 if mode == "secured":
                     # Separate profiling request: do not contaminate wall-clock

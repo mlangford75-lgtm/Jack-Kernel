@@ -639,3 +639,70 @@ def test_compiled_plan_detects_live_keyword_default_and_dict_delegate_changes():
             guard.verify()
         target.__kwdefaults__["flag"] = True
         delegates["action"] = delegate
+
+def test_slice_code_constants_use_bounded_memo_with_original_shape_equivalence():
+    from jack_runtime_code_guard import _function_shape, _live_shape
+    from types import SimpleNamespace
+
+    def target():
+        return None
+    constant = slice(1, 5)
+    target.__code__ = target.__code__.replace(co_consts=(None, constant, NotImplemented))
+    memo = {}
+    shape = _function_shape(target, memo)
+    assert id(target.__code__) in memo
+    assert _function_shape(target, memo) == _function_shape(target) == shape
+    owner = SimpleNamespace(target=target)
+    guard = RuntimeCodeAuthority()
+    guard.register(name="target", owner=owner, attribute="target")
+    guard.seal()
+    assert id(target) in guard._sealed_shape_plans
+    assert _live_shape(target, dict(guard._sealed_code_transcripts),
+                       guard._sealed_shape_plans) == shape
+    target.__code__ = target.__code__.replace(co_consts=(None, slice(1, 5), NotImplemented))
+    assert _function_shape(target) != shape
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify()
+
+
+def test_leaf_plan_live_default_and_keyword_default_fallback():
+    from jack_runtime_code_guard import _function_shape, _live_shape
+    from types import SimpleNamespace
+    def target(value="first"):
+        return value
+    guard = RuntimeCodeAuthority()
+    owner = SimpleNamespace(target=target)
+    guard.register(name="target", owner=owner, attribute="target")
+    guard.seal()
+    plans = guard._sealed_shape_plans
+    memo = dict(guard._sealed_code_transcripts)
+    assert plans[id(target)][2][0] == 8
+    original = _function_shape(target)
+    target.__defaults__ = ("".join(("fir", "st")),)
+    assert _live_shape(target, memo, plans) == _function_shape(target) == original
+    guard.verify()
+    target.__defaults__ = ("second",)
+    assert _live_shape(target, memo, plans) == _function_shape(target) != original
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify()
+
+
+def test_mutable_code_constant_is_not_admitted_as_immutable_plan():
+    from jack_runtime_code_guard import _function_shape
+    from types import SimpleNamespace
+    def delegate():
+        return "before"
+    def target():
+        return None
+    target.__code__ = target.__code__.replace(co_consts=(None, delegate))
+    owner = SimpleNamespace(target=target)
+    guard = RuntimeCodeAuthority()
+    guard.register(name="target", owner=owner, attribute="target")
+    guard.seal()
+    assert id(target) not in guard._sealed_shape_plans
+    assert id(target.__code__) not in guard._sealed_code_transcripts
+    old = _function_shape(target)
+    delegate.__code__ = (lambda: "after").__code__
+    assert _function_shape(target) != old
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify()

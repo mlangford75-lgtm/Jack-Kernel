@@ -49,6 +49,10 @@ def _function_shape(fn: types.FunctionType, code_memo: dict | None = None) -> by
     nodes = 0
     # Compact, domain-separated immutable code-tree digests. All mutable
     # function bindings, closure cells and defaults are still measured live.
+    # Exact slice and NotImplemented constants are opaque identities in this
+    # grammar; their built-in type metadata and identity cannot change. A
+    # retained CodeType holds these objects strongly. No mutable slice payload
+    # is newly treated as an executable dependency or a cached value.
     capturing = False
     capture_pure = True
     capture_depth = 0
@@ -76,7 +80,8 @@ def _function_shape(fn: types.FunctionType, code_memo: dict | None = None) -> by
         if capturing:
             capture_depth = max(capture_depth, depth)
             if type(obj) not in (types.CodeType, type(None), bool, int, str,
-                                 bytes, float, complex, tuple, frozenset, type(Ellipsis)):
+                                 bytes, float, complex, tuple, frozenset, type(Ellipsis),
+                                 slice, type(NotImplemented)):
                 capture_pure = False
         if isinstance(obj, types.CodeType):
             if capturing:
@@ -220,6 +225,17 @@ def _compile_shape_plan(fn: types.FunctionType, memo: dict) -> tuple | None:
                 return (1, obj, capture(obj.__code__, depth + 1))
             seen.add(id(obj))
             closure = obj.__closure__
+            code = capture(obj.__code__, depth + 1)
+            defaults = obj.__defaults__
+            kwdefaults = obj.__kwdefaults__
+            # The common leaf is a function with no captured mutable edges.
+            # Exact primitive default values are immutable; changed identity
+            # (including equivalent replacements) uses full measurement.
+            if (closure is None and kwdefaults is None and
+                    (defaults is None or (type(defaults) is tuple and
+                     all(type(value) in (type(None), bool, int, str, bytes, float,
+                                         complex, type(Ellipsis)) for value in defaults)))):
+                return (8, obj, obj.__code__, defaults)
             cells = []
             if closure is not None:
                 for cell in closure:
@@ -229,9 +245,9 @@ def _compile_shape_plan(fn: types.FunctionType, memo: dict) -> tuple | None:
                         cells.append(None)
                     else:
                         cells.append(capture(value, depth + 1))
-            return (2, obj, capture(obj.__code__, depth + 1),
-                    capture(obj.__defaults__, depth + 1),
-                    capture(obj.__kwdefaults__, depth + 1, True),
+            return (2, obj, code,
+                    capture(defaults, depth + 1),
+                    capture(kwdefaults, depth + 1, True),
                     None if closure is None else tuple(cells))
         if kind is types.MethodType:
             return (3, obj.__self__, capture(obj.__func__, depth + 1))
@@ -246,7 +262,7 @@ def _compile_shape_plan(fn: types.FunctionType, memo: dict) -> tuple | None:
                 raise ValueError("nonstandard dictionary")
             entries = []
             for key, value in sorted(obj.items()):
-                if not kw and type(value) not in (types.FunctionType, types.MethodType):
+                if not kw and not isinstance(value, (types.FunctionType, types.MethodType)):
                     continue
                 if kw and type(value) not in (bool, int, str, bytes, float, type(None),
                                               tuple, types.FunctionType, types.MethodType):
@@ -255,6 +271,10 @@ def _compile_shape_plan(fn: types.FunctionType, memo: dict) -> tuple | None:
                     plan = capture(value, depth + 1)
                 entries.append((key, plan))
             return (5, obj, kw, tuple(entries))
+        # If isinstance would dispatch a nonstandard object through the full
+        # executable grammar, do not compile its opaque representation.
+        if isinstance(obj, (types.CodeType, types.FunctionType, types.MethodType)):
+            raise ValueError("nonstandard executable object")
         # The full shape represents opaque state by object identity and the
         # live type's module/qualname, not by its mutable application data.
         module, qualname = kind.__module__, kind.__qualname__
@@ -271,12 +291,18 @@ def _compile_shape_plan(fn: types.FunctionType, memo: dict) -> tuple | None:
 def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
     """True proves shape equivalence; False is only a request for full measurement."""
     tag = plan[0]
+    if tag == 8:
+        return (obj is plan[1] and obj.__code__ is plan[2]
+                and obj.__defaults__ is plan[3] and obj.__kwdefaults__ is None
+                and obj.__closure__ is None)
     if tag == 0:
         return obj is plan[1]
     if tag == 1:
         return obj is plan[1] and _matches_shape_plan(obj.__code__, plan[2])
     if tag == 2:
-        if obj is not plan[1] or not _matches_shape_plan(obj.__code__, plan[2]):
+        # Code edges are proven immutable in this plan; no recursive
+        # dispatch is needed for the common identical code reference.
+        if obj is not plan[1] or obj.__code__ is not plan[2][1]:
             return False
         if not _matches_shape_plan(obj.__defaults__, plan[3]) or not _matches_shape_plan(obj.__kwdefaults__, plan[4]):
             return False
@@ -310,14 +336,15 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
         for key, value in obj.items():
             if type(key) is not str:
                 return False
-            if kw or type(value) in (types.FunctionType, types.MethodType):
+            if kw or isinstance(value, (types.FunctionType, types.MethodType)):
                 current.append((key, value))
         if len(current) != len(entries):
             return False
         return all(key == expected and _matches_shape_plan(value, edge)
                    for (key, value), (expected, edge) in zip(sorted(current), entries))
     if tag == 6:
-        if obj is not plan[1] or type(obj) is not plan[2]:
+        if (obj is not plan[1] or type(obj) is not plan[2]
+                or isinstance(obj, (types.CodeType, types.FunctionType, types.MethodType))):
             return False
         kind = plan[2]
         module, qualname = kind.__module__, kind.__qualname__

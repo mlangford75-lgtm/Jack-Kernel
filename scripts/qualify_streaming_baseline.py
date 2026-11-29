@@ -579,12 +579,18 @@ def _run_microbench_worker(canary_count: int, iterations: int) -> int:
         def p9b_slots_only():
             memo = dict(code_guard._sealed_code_transcripts)
             for slot in selected_slots:
-                p9_core._resolve(slot.owner, slot.attribute, memo)
+                if candidate:
+                    p9_core._resolve(slot.owner, slot.attribute, memo, code_guard._sealed_shape_plans)
+                else:
+                    p9_core._resolve(slot.owner, slot.attribute, memo)
 
         def p9b_handlers_only():
             memo = dict(code_guard._sealed_code_transcripts)
             for hdr in selected_handlers:
-                p9_core._exception_handler_snapshot(hdr.app, memo)
+                if candidate:
+                    p9_core._exception_handler_snapshot(hdr.app, memo, code_guard._sealed_shape_plans)
+                else:
+                    p9_core._exception_handler_snapshot(hdr.app, memo)
 
         def p9b_routes_only():
             for tbl in selected_routes:
@@ -825,6 +831,7 @@ def _run_microbench_worker(canary_count: int, iterations: int) -> int:
                 "phase8_sources": len(source_auth.baseline.components),
                 "phase8_sources_bytes": p8_sources_total_bytes,
                 "selected_slots": len(selected_slots),
+                "compiled_shape_plan_entries": len(code_guard._sealed_shape_plans) if candidate else None,
                 "selected_modules": len(selected_modules),
                 "selected_holders": len(selected_holders),
                 "selected_routes": len(selected_routes),
