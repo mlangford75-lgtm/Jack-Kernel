@@ -51,3 +51,7 @@ BENCH_SPEC={"req_id":"pi_baseline_300","rate_tps":300,"reasoning_words":0,"conte
 Expected output: 1,000 ordered synthetic text fragments, tok0000 through tok0999. Distinguish network receipt, Pi application receipt and visible rendering; manual terminal timing is only an end-to-end observation, not an isolated renderer measurement. The mock backend's /bench/stats contains synthetic request timings and trace, not authoritative Pi render timing.
 
 Owner approval and the live comparison gate remain recorded in the governing paper. Source scope changes require particular qualification of dynamic loading and consequential boundary checks. Preserve both streaming boundaries. Continue only on PR #179; no Main merge authorization.
+
+## T1 owner decision — 2026-11-29
+
+Owner directed continuation after the specific authorization request and explanation of the T1 detection-cadence trade-off. The experimental secured composition uses one exact source inventory, periodic verification targeting one second (not a maximum detection guarantee), synchronous consequential verification and scoped state admission on ordinary streaming fragments. Both live executable release checks remain mandatory. Standalone executable source registration is unchanged. Qualification and measured throughput remain pending; this decision is not a claim of completed qualification.

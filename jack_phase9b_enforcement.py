@@ -158,7 +158,8 @@ class Phase9BASGIGuard:
                 try:
                     self.authority.verify_for(*scopes)
                     if self.consolidated_source is not None:
-                        if not is_sse or not event.get("more_body", False):
+                        if (not is_sse or not event.get("more_body", False)
+                                or _consequential_stream_frame(event.get("body", b""))):
                             self.consolidated_source.verify_for_scopes(*scopes)
                         else:
                             with self.consolidated_source.admit_scopes(*scopes):
@@ -190,6 +191,51 @@ class Phase9BASGIGuard:
             # For non-stream content whose headers are already sent, fail by
             # truncating/aborting rather than releasing an untrusted payload.
             raise
+
+
+def _consequential_stream_frame(chunk: Any) -> bool:
+    """Identify host transport completion/tool release, not a model qualifier.
+
+    Unknown/ordinary fragments still receive the same executable and scoped
+    state checks. No fragment is rejected on the basis of this classification.
+    The host-owned tool, persistence and nonstream gates independently
+    remeasure source before consequential operations.
+    """
+    if isinstance(chunk, str):
+        raw = chunk
+    elif isinstance(chunk, (bytes, bytearray)):
+        raw = chunk.decode("utf-8", "replace")
+    else:
+        return False
+    stripped = raw.strip()
+    if stripped == "data: [DONE]":
+        return True
+    if stripped.startswith((
+        "event: response.completed\n", "event: response.failed\n",
+        "event: response.output_item.done\n",
+        "event: response.function_call_arguments.done\n",
+    )):
+        return True
+    # Avoid parsing ordinary token fragments. Only these fields can carry
+    # a Chat Completions finish or structured tool proposal.
+    if '"tool_calls"' not in raw and '"finish_reason"' not in raw:
+        return False
+    from jack_evidence_guard import _parse_sse_object
+    event = _parse_sse_object(raw)
+    if event is None:
+        return False
+    choices = event.get("choices")
+    if not isinstance(choices, list):
+        return False
+    return any(
+        isinstance(choice, dict) and (
+            choice.get("finish_reason") is not None or (
+                isinstance(choice.get("delta"), dict)
+                and bool(choice["delta"].get("tool_calls"))
+            )
+        )
+        for choice in choices
+    )
 
 
 def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
@@ -323,6 +369,11 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         raise RuntimeCodeIntegrityUnavailable("consolidated source authority ownership mismatch")
 
     guard = RuntimeCodeAuthority()
+
+    def verify_source(*scopes: str) -> None:
+        if consolidated_source is not None:
+            consolidated_source.verify_for_scopes(*scopes)
+
     # Register the *effective* Phase-8 wrapped bindings first. These are
     # replaced below with Phase-9 wrappers; the final manifest is captured
     # only after the complete wrapping composition.
@@ -340,13 +391,16 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
     @wraps(original_run)
     async def guarded_run(*args: Any, **kwargs: Any) -> Any:
         guard.verify_for("model", "authority")
+        verify_source("model", "authority")
         result = await original_run(*args, **kwargs)
         guard.verify_for("model", "authority")
+        verify_source("model", "authority")
         return result
 
     @wraps(original_stream)
     async def guarded_stream(*args: Any, **kwargs: Any):
         guard.verify_for("model", "authority")
+        verify_source("model", "authority")
         # A confirmed code-integrity violation can also affect hidden
         # inference-stage tool actions. Merely draining the predecessor would
         # keep executing code whose authority cannot be trusted. Preserve the
@@ -355,8 +409,15 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         try:
             async for chunk in source_stream:
                 guard.verify_for("model", "authority")
+                if consolidated_source is not None:
+                    if _consequential_stream_frame(chunk):
+                        verify_source("model", "authority")
+                    else:
+                        with consolidated_source.admit_scopes("model", "authority"):
+                            pass
                 yield chunk
-        except RuntimeCodeIntegrityUnavailable as exc:
+            verify_source("model", "authority")
+        except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable) as exc:
             note = getattr(jk.KERNEL, "_note_outer_stream_failure", None)
             if callable(note):
                 note(exc)
@@ -371,28 +432,36 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         # A model tool-call proposal is a future executor consequence; never
         # release it while the executor admission code cannot be trusted.
         guard.verify_for("model", "executor", "authority")
+        verify_source("model", "executor", "authority")
         result = original_tools(*args, **kwargs)
         guard.verify_for("model", "executor", "authority")
+        verify_source("model", "executor", "authority")
         return result
 
     @wraps(original_executor)
     def guarded_executor(*args: Any, **kwargs: Any) -> Any:
         guard.verify_for("executor", "authority")
+        verify_source("executor", "authority")
         result = original_executor(*args, **kwargs)
         guard.verify_for("executor", "authority")
+        verify_source("executor", "authority")
         return result
 
     @wraps(original_proxy)
     async def guarded_proxy(request: Any, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
         # The Pi proxy is an actual shared delegate for both status reads and
         # mutating operations. A GET is not independent of a mutated proxy.
-        if str(method).upper() == "POST" and str(path) == "/v1/tasks":
-            guard.verify_for("orchestration", "model", "executor", "authority")
-        else:
-            guard.verify_for("orchestration", "authority")
-        # Worker settlements already admitted before this call remain outside
-        # Jack's ability to revoke. Do not claim retroactive cancellation.
-        return await original_proxy(request, method, path, *args, **kwargs)
+        scopes = (("orchestration", "model", "executor", "authority")
+                  if str(method).upper() == "POST" and str(path) == "/v1/tasks"
+                  else ("orchestration", "authority"))
+        guard.verify_for(*scopes)
+        verify_source(*scopes)
+        result = await original_proxy(request, method, path, *args, **kwargs)
+        # A physical worker settlement is not rolled back by a release
+        # denial. Verify authority to publish it, never reissue the action.
+        guard.verify_for(*scopes)
+        verify_source(*scopes)
+        return result
 
     jk.KERNEL.run = guarded_run
     jk.KERNEL.stream = guarded_stream
@@ -436,6 +505,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         ("p9-route-snapshot", code_guard, "_route_snapshot", "shared"),
         ("p9-handler-snapshot", code_guard, "_exception_handler_snapshot", "shared"),
         ("p9-route-classifier", sys.modules[__name__], "_http_authority_scopes", "shared"),
+        ("source-consequence-frame", sys.modules[__name__], "_consequential_stream_frame", "shared"),
         ("p9-asgi", Phase9BASGIGuard, "__call__", "shared"),
     ):
         guard.register(name=label, owner=owner, attribute=attr, scope=scope)
@@ -519,15 +589,17 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         guard.register(name="lifecycle-observe", owner=observer,
                        attribute="observe", scope="observation")
 
-    # The source manifest is also available to the source authority before
-    # sealing. Keep existing exact executable-verifier disk measurements
-    # until the replacement boundary and loading safeguards are qualified.
+    # In secured composition the exact source inventory has one owner.
+    # Standalone executable authority retains its original source checks.
+    # Consolidation requires actual equal-or-stronger sealed coverage;
+    # do not silently skip a missing or differently scoped source.
     secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
     policy_modules = _policy_source_modules() if secured else ()
     for label, path, scope in _source_registration_manifest(policy_modules):
-        if consolidated_source is not None and not consolidated_source.covers_source(path, scope):
+        if consolidated_source is None:
+            guard.register_source(name=label, path=path, scope=scope)
+        elif not consolidated_source.covers_source(path, scope):
             raise RuntimeCodeIntegrityUnavailable("consolidated source inventory lacks required coverage")
-        guard.register_source(name=label, path=path, scope=scope)
     if consolidated_source is not None:
         for attribute in (
             "verify_for_scopes", "admit_scopes", "_verify_scoped_locked",
@@ -645,6 +717,8 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
     guard.register_route_table(name="all-http-routes", app=jk.APP)
     guard.register_exception_handlers(name="http-exception-handlers", app=jk.APP)
     guard.seal()
+    if consolidated_source is not None:
+        consolidated_source.verify_for_authority_boundary()
 
     # The *outer* HTTP guard makes it impossible to defeat request/response
     # checks just by swapping jk.KERNEL.run in an otherwise unchanged APP.

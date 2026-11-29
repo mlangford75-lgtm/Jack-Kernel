@@ -913,6 +913,22 @@ def _install_tool_release_enforcement(
     jk._phase4_partition_structured_tool_calls = source_governed_tool_release
 
 
+def _install_tool_checkpoint_enforcement(jk: Any, authority: RuntimeSourceAuthority) -> None:
+    kernel = getattr(jk, "KERNEL", None)
+    current = getattr(kernel, "_register_stage_tool_resume", None)
+    if not callable(current) or getattr(current, "_jack_phase8_source_authority", False):
+        return
+
+    @wraps(current)
+    async def source_governed_checkpoint(*args: Any, **kwargs: Any):
+        authority.verify_for_scopes("model", "executor", "authority")
+        return await current(*args, **kwargs)
+
+    source_governed_checkpoint._jack_phase8_source_authority = True
+    source_governed_checkpoint._jack_phase8_original = current
+    kernel._register_stage_tool_resume = source_governed_checkpoint
+
+
 def _install_executor_admission_enforcement(
     jk: Any,
     authority: RuntimeSourceAuthority,
@@ -1075,6 +1091,7 @@ def activate_runtime_enforcement(
     if not getattr(jk, "_JACK_SOURCE_RUNTIME_ENFORCEMENT_INSTALLED", False):
         _install_kernel_release_enforcement(jk, authority)
         _install_tool_release_enforcement(jk, authority)
+        _install_tool_checkpoint_enforcement(jk, authority)
         _install_executor_admission_enforcement(jk, authority)
         _install_debugging_durable_commit_enforcement(jk, authority)
         _install_orchestration_enforcement(jk, authority)

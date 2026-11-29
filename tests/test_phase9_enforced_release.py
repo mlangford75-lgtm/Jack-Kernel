@@ -680,7 +680,9 @@ def test_consolidated_source_is_checked_at_http_boundary_without_global_model_de
     source.seal()
     host._JACK_SOURCE_AUTHORITY = source
     guard = install(host, consolidated_source=source)
-    assert len(guard._sources) == len(protected_source_inventory(include_policy=False))
+    assert not guard._sources
+    assert all(source.covers_source(path, scope)
+               for _label, path, scope in protected_source_inventory(include_policy=False))
 
     with TestClient(host.APP) as client:
         assert client.post("/v1/chat/completions").status_code == 200
@@ -731,3 +733,100 @@ def test_stream_filter_and_quarantine_dependency_rebinding(tmp_path, monkeypatch
     with pytest.raises(RuntimeCodeIntegrityCompromised):
         authority.verify_for("model")
     authority.verify_for("observation")
+
+def test_consolidated_stream_measures_boundaries_not_ordinary_fragments(tmp_path, monkeypatch):
+    from jack_phase9b_enforcement import protected_source_inventory
+    host, _ = _integrated_host(tmp_path)
+    source = phase8.RuntimeSourceAuthority(runtime_id="p9-real", lane_id="lane-one")
+    for label, path, scope in protected_source_inventory(include_policy=False):
+        source.register_component(label, path, scope=scope)
+    model = tmp_path / "model.py"
+    model.write_bytes(b"original")
+    source.register_component("model.py", model, scope="model")
+    source.seal()
+    host._JACK_SOURCE_AUTHORITY = source
+
+    ordinary = b'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}\n\n'
+    done = b'data: [DONE]\n\n'
+    async def stream(_body):
+        yield ordinary
+        yield ordinary
+        yield done
+
+    host.KERNEL.stream = stream
+    guard = install(host, consolidated_source=source)
+    assert not guard._sources
+    # Observe exact source reads without replacing a sealed executable slot.
+    reads = []
+
+    # Count via the actual file open rather than tampering with a verifier.
+    import pathlib
+    original_open = pathlib.Path.open
+    def tracked_open(path, *args, **kwargs):
+        if path == model.resolve():
+            reads.append(path)
+        return original_open(path, *args, **kwargs)
+    monkeypatch.setattr(pathlib.Path, "open", tracked_open)
+
+    async def exercise():
+        stream = host.KERNEL.stream({})
+        try:
+            assert await stream.__anext__() == ordinary
+            entry_reads = len(reads)
+            assert entry_reads > 0
+            assert await stream.__anext__() == ordinary
+            assert len(reads) == entry_reads
+            assert await stream.__anext__() == done
+            assert len(reads) > entry_reads
+        finally:
+            await stream.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_consolidated_stream_detects_drift_at_terminal_before_periodic_sweep(tmp_path):
+    from jack_phase9b_enforcement import protected_source_inventory
+    host, _ = _integrated_host(tmp_path)
+    source = phase8.RuntimeSourceAuthority(runtime_id="p9-real", lane_id="lane-one")
+    for label, path, scope in protected_source_inventory(include_policy=False):
+        source.register_component(label, path, scope=scope)
+    model = tmp_path / "model.py"
+    model.write_bytes(b"original")
+    source.register_component("model.py", model, scope="model")
+    source.seal()
+    host._JACK_SOURCE_AUTHORITY = source
+
+    async def stream(_body):
+        yield b"data: ordinary-prefix\n\n"
+        model.write_bytes(b"changed")
+        yield b"data: [DONE]\n\n"
+
+    host.KERNEL.stream = stream
+    install(host, consolidated_source=source)
+
+    async def exercise():
+        stream = host.KERNEL.stream({})
+        try:
+            assert await stream.__anext__() == b"data: ordinary-prefix\n\n"
+            with pytest.raises(phase8.SourceAuthorityInvalidated):
+                await stream.__anext__()
+        finally:
+            await stream.aclose()
+
+    asyncio.run(exercise())
+    source.verify_for_scopes("observation")
+    source.verify_for_scopes("orchestration", "authority")
+
+
+@pytest.mark.parametrize("chunk,expected", [
+    (b"data: [DONE]\n\n", True),
+    (b'event: response.completed\ndata: {}\n\n', True),
+    (b'data: {"choices":[{"delta":{"tool_calls":[{"id":"x"}]},"finish_reason":null}]}\n\n', True),
+    (b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n', True),
+    (b'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}\n\n', False),
+    (b"data: unfamiliar provider frame\n\n", False),
+    (b": heartbeat\n\n", False),
+])
+def test_consequence_frame_detection_does_not_qualify_model_output(chunk, expected):
+    from jack_phase9b_enforcement import _consequential_stream_frame
+    assert _consequential_stream_frame(chunk) is expected
