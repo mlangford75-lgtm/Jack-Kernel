@@ -415,3 +415,78 @@ def test_scoped_measurement_unavailability_preserves_unaffected_work_and_recover
     monkeypatch.setattr(source_guard, "_measure_regular_file", original)
     authority.verify_for_scopes("model")
     assert authority.baseline is baseline
+
+
+def test_protected_source_loading_is_narrow_and_prevents_reexecution(tmp_path):
+    # Audit hooks are process-local and cannot be removed. Exercise the real
+    # import machinery in a fresh child, never install into pytest itself.
+    code = r'''
+import importlib
+import importlib.util
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace
+
+import jack_source_drift_guard as source
+
+root = Path(sys.argv[1])
+root.mkdir(exist_ok=True)
+sys.path.insert(0, str(root))
+target = root / "audit4_protected_fixture.py"
+target.write_text("VALUE = 'trusted'\n", encoding="utf-8")
+module = importlib.import_module("audit4_protected_fixture")
+authority = source.RuntimeSourceAuthority(runtime_id="test", lane_id="test")
+authority.register_component("fixture.py", target)
+authority.seal()
+host = SimpleNamespace(_JACK_SOURCE_AUTHORITY=authority)
+guard = source.install_protected_source_loading(host, authority)
+assert ("audit4_protected_fixture", "shared") in guard.module_scopes
+assert importlib.import_module(module.__name__) is module
+
+def denied(operation):
+    try:
+        operation()
+    except source.ProtectedSourceReloadDenied:
+        return
+    raise AssertionError("protected code execution was not denied")
+
+denied(lambda: importlib.reload(module))
+marker = root / "unexpected_effect.txt"
+target.write_text(
+    "from pathlib import Path\nPath(" + repr(str(marker)) + ").write_text('unsafe')\n",
+    encoding="utf-8",
+)
+denied(lambda: runpy.run_path(str(target)))
+spec = importlib.util.spec_from_file_location("other_name", target)
+alias = importlib.util.module_from_spec(spec)
+denied(lambda: spec.loader.exec_module(alias))
+denied(lambda: exec(compile(target.read_bytes(), str(target), "exec"), {}))
+del sys.modules[module.__name__]
+denied(lambda: importlib.import_module(module.__name__))
+assert not marker.exists()
+assert authority.verify_now().state is source.SourceAuthorityState.INVALIDATED
+
+# No broad import lock, Python execution prohibition, or provider whitelist.
+other = root / "audit4_optional_fixture.py"
+other.write_text("VALUE = 7\n", encoding="utf-8")
+optional = importlib.import_module("audit4_optional_fixture")
+assert optional.VALUE == 7
+assert importlib.reload(optional) is optional
+assert runpy.run_path(str(other))["VALUE"] == 7
+namespace = {}
+exec("answer = 42", namespace)
+assert namespace["answer"] == 42
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_loading_guard_does_not_accept_unloaded_authority_source(tmp_path):
+    authority, _baseline, _target = _authority_for(tmp_path)
+    with pytest.raises(source_guard.SourceBaselineCreationError, match="not preloaded"):
+        source_guard.ProtectedSourceLoadGuard(authority)

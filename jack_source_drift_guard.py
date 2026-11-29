@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 import threading
+import types
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,6 +58,10 @@ class SourceAuthorityUnavailable(SourceAuthorityError):
 
 class SourceAuthorityInvalidated(SourceAuthorityUnavailable):
     """Confirmed source drift terminally invalidated this runtime's authority."""
+
+
+class ProtectedSourceReloadDenied(SourceAuthorityError):
+    """A sealed authority module must not be executed again in this runtime."""
 
 
 class SourceMeasurementUnavailable(SourceAuthorityError):
@@ -682,6 +687,100 @@ _REQUIRED_PREDECESSOR_MARKERS = (
     "_JACK_CREDENTIAL_RESOURCE_GUARD_INSTALLED",
     "_JACK_PHASE7_LEDGER_INSTALLED",
 )
+
+
+def _canonical_execution_path(filename: str) -> Optional[str]:
+    """Resolve a represented Python source filename, not a command or tool path."""
+    if not filename or filename.startswith("<"):
+        return None
+    try:
+        return os.path.normcase(str(Path(filename).resolve(strict=False)))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+class ProtectedSourceLoadGuard:
+    """Prevent standard Python loading/re-execution of sealed authority source.
+
+    Only installed in the secured serving process. Cached imports remain
+    usable; unrelated imports and ordinary dynamic Python execution are not
+    restricted. A protected module is loaded once; replacement requires a
+    fresh secured process, not in-place resealing. This is not an interpreter
+    sandbox or provenance proof for arbitrary code with a fabricated filename.
+    """
+
+    def __init__(self, authority: RuntimeSourceAuthority) -> None:
+        protected = {
+            os.path.normcase(item.canonical_path): item.scope
+            for item in authority.baseline.components
+        }
+        modules = []
+        covered = set()
+        # Capture actual loaded module names, including the serving entrypoint
+        # when it runs as __main__. Do not require any optional provider.
+        for name, module in tuple(sys.modules.items()):
+            if not isinstance(module, types.ModuleType):
+                continue
+            filename = vars(module).get("__file__")
+            if not isinstance(filename, str):
+                continue
+            canonical = _canonical_execution_path(filename)
+            if canonical in protected:
+                modules.append((name, protected[canonical]))
+                covered.add(canonical)
+        if covered != set(protected):
+            raise SourceBaselineCreationError(
+                "required source module was not preloaded before loading guard activation"
+            )
+        self.module_scopes = tuple(sorted(modules))
+        self._names = frozenset(name for name, _scope in modules)
+        self._paths = frozenset(protected)
+        self._probe = object()
+        self._audit_observed = False
+
+    def find_spec(self, fullname, path=None, target=None):
+        # Cached normal imports never call the finder. A missing/reloaded
+        # protected name may not silently select a new loader or source path.
+        if fullname in self._names:
+            raise ProtectedSourceReloadDenied(
+                "protected authority module replacement requires a fresh secured process"
+            )
+        return None
+
+    def audit(self, event, args):
+        if event == "jack.source_loading.probe" and args and args[0] is self._probe:
+            self._audit_observed = True
+        elif event == "exec" and args and isinstance(args[0], types.CodeType):
+            # Standard SourceFileLoader, cached bytecode, direct file specs,
+            # runpy and explicit exec of code attributed to protected source
+            # all cross this event before execution. No source parsing.
+            filename = args[0].co_filename
+            if _canonical_execution_path(filename) in self._paths:
+                raise ProtectedSourceReloadDenied(
+                    "protected authority source re-execution requires a fresh secured process"
+                )
+
+    def activate(self) -> None:
+        # Python can suppress an addaudithook RuntimeError from an existing
+        # hook. Check delivery rather than assume registration succeeded.
+        sys.addaudithook(self.audit)
+        sys.audit("jack.source_loading.probe", self._probe)
+        if not self._audit_observed:
+            raise SourceBaselineCreationError("protected source execution guard unavailable")
+        sys.meta_path.insert(0, self)
+
+
+def install_protected_source_loading(jk: Any, authority: RuntimeSourceAuthority) -> ProtectedSourceLoadGuard:
+    """Activate once after sealing and before secured runtime composition."""
+    if authority is not getattr(jk, "_JACK_SOURCE_AUTHORITY", None):
+        raise SourceBaselineCreationError("source loading authority ownership mismatch")
+    if getattr(jk, "_JACK_PROTECTED_SOURCE_LOADER", None) is not None:
+        raise SourceComponentSetSealed("protected source loading is already sealed")
+    authority.verify_for_authority_boundary()
+    guard = ProtectedSourceLoadGuard(authority)
+    guard.activate()
+    jk._JACK_PROTECTED_SOURCE_LOADER = guard
+    return guard
 
 
 def _loaded_module_source(module_name: str) -> Path:

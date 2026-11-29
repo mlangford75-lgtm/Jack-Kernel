@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 import jack_source_drift_guard as phase8
-from jack_runtime_code_guard import RuntimeCodeAuthority, RuntimeCodeIntegrityCompromised
+from jack_runtime_code_guard import (
+    RuntimeCodeAuthority, RuntimeCodeIntegrityCompromised, RuntimeCodeIntegrityUnavailable,
+)
 from jack_phase9b_enforcement import Phase9BASGIGuard, install, DENIAL_BODY
 
 

@@ -355,6 +355,7 @@ def main() -> None:
         # Phase 8D observes lifecycle facts only after Phase 8B has established
         # the immutable baseline. Observer failure never blocks Phase 8C.
         _install_phase8_ledger_observer(jk, authority)
+        jack_source_drift_guard.install_protected_source_loading(jk, authority)
         # Phase 8C is a distinct activation step. This preserves the accepted
         # Phase-8B install contract while wiring live enforcement only in the
         # actual serving child.

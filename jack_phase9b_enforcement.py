@@ -510,6 +510,20 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
                            owner=consolidated_source, attribute=attribute, scope="shared")
         guard.register_holder(name="consolidated-source-authority", owner=jk,
                               attribute="_JACK_SOURCE_AUTHORITY", scope="shared")
+        loader_guard = getattr(jk, "_JACK_PROTECTED_SOURCE_LOADER", None)
+        if secured and not isinstance(loader_guard, source.ProtectedSourceLoadGuard):
+            raise RuntimeCodeIntegrityUnavailable("protected source loading guard unavailable")
+        if loader_guard is not None:
+            guard.register_holder(name="protected-source-loader", owner=jk,
+                                  attribute="_JACK_PROTECTED_SOURCE_LOADER", scope="shared")
+            for attr in ("find_spec", "audit"):
+                guard.register(name="protected-source-loader-" + attr,
+                               owner=loader_guard, attribute=attr, scope="shared")
+            guard.register(name="protected-source-execution-path", owner=source,
+                           attribute="_canonical_execution_path", scope="shared")
+            for module_name, module_scope in loader_guard.module_scopes:
+                guard.register_module(name="source-loaded-" + module_name,
+                                      module_name=module_name, scope=module_scope)
     if secured:
         import jack_policy_integrity as static
         import jack_phase10_path_enforcement as path_gate
