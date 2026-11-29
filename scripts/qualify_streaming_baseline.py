@@ -334,6 +334,8 @@ def _run_mock_backend_worker(port: int) -> int:
                 "completed_tools": completed_tools, "tool_rounds": tool_rounds,
                 "projected_tool_result_bytes": sum(len(str(m.get("content") or "").encode("utf-8")) for m in tool_messages),
                 "declared_tool_count": len(body.get("tools") or []),
+                "projected_messages_json_bytes": len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
+                "stream": stream,
             })
 
             if tool_rounds > 0 and completed_tools < tool_rounds:
@@ -386,7 +388,8 @@ def _run_mock_backend_worker(port: int) -> int:
                 _distinct_word_chunks(reasoning_words, words_per_chunk=words_per_chunk)
                 if reasoning_words > 0 else ([], 0)
             )
-            content_chunks = [f"tok{i:04d} " for i in range(content_tokens)]
+            content_prefix = f"mem_{req_id}_" if is_stage2 else str(spec.get("content_prefix", "tok"))
+            content_chunks = [f"{content_prefix}{i:04d} " for i in range(content_tokens)]
 
             if not stream:
                 await send_json(send, 200, {
@@ -1202,7 +1205,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
         "python_version": sys.version,
         "platform": sys.platform,
         "throughput_units": "Synthetic backend text deltas per second (not tokenizer-measured tokens); W2 uses words/sec",
-        "limitations": ["Pi rendering not measured", "Jack internal event-loop lag not measured", "W4 total turn time, not independently validated stage-2 commit timing", "Windows process read counters include non-disk reads"],
+        "limitations": ["Pi rendering not measured", "Jack internal event-loop lag not measured", "W4 verifies public memory and A1 plus backend stage sequence; does not independently measure durable journal commit latency", "Windows process read counters include non-disk reads"],
         "quick_mode": bool(args.quick),
         "microbenchmarks": {},
         "end_to_end": {},
@@ -1506,37 +1509,87 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
             results["end_to_end"]["W1_throughput"] = w1_results
 
             try:
-                # W4: Agentic Balanced 64 KB prefix TTFT (CacheBytePrefixProbe ON vs OFF)
+                # W4: matched diagnostics ON/OFF, fresh server per configuration.
+                # Size is submitted ASCII system+initial user text, not model token count.
+                # Full runs replay three turns, including one genuine read-tool resume.
                 w4_results = {}
-                for diag_flag in ("1", "0"):
-                    ag_port = _free_port()
-                    ag_proc, ag_key = _spawn_jack_server(
-                        jack_port=ag_port, mock_port=mock_port, tmp_dir=tmp_dir,
-                        secured=True, reasoning_level="Local Agentic (Preserve Thinking)",
-                        agentic_profile="balanced", canary_count=1, cache_byte_diag=diag_flag,
-                    )
-                    try:
-                        await _wait_http_ready(f"http://127.0.0.1:{ag_port}/health", headers={"Authorization": f"Bearer {ag_key}"})
-                        spec = {"req_id": f"w4_diag_{diag_flag}", "rate_tps": 0, "reasoning_words": 20, "content_tokens": 20}
-                        big_user = f"BENCH_SPEC={json.dumps(spec)}\n" + ("context-block " * 4600)
-                        res = await _stream_chat_request(
-                            f"http://127.0.0.1:{ag_port}", ag_key,
-                            [{"role": "system", "content": "S" * 32768}, {"role": "user", "content": big_user}],
-                        )
-                        label = "byte_probe_on" if diag_flag == "1" else "byte_probe_off"
-                        w4_results[label] = {
-                            "ttft_ms": res["ttft_ms"],
-                            "total_elapsed_s": res["total_elapsed_s"],
-                        }
-                        print(
-                            f"  W4 [Agentic 64KB {label:14s}] TTFT={res['ttft_ms']:7.1f} ms | "
-                            f"total_turn={res['total_elapsed_s']:.3f}s",
-                            flush=True,
-                        )
-                    finally:
-                        ag_proc.terminate()
-                        ag_proc.wait(timeout=10)
                 results["end_to_end"]["W4_agentic_ttft"] = w4_results
+                for prefix_kib in ([64] if args.quick else [64, 128]):
+                    for diag_flag in (("1", "0") if prefix_kib == 64 else ("0", "1")):
+                        ag_port = _free_port()
+                        ag_proc, ag_key = _spawn_jack_server(
+                            jack_port=ag_port, mock_port=mock_port, tmp_dir=tmp_dir,
+                            secured=True, reasoning_level="Local Agentic (Preserve Thinking)",
+                            agentic_profile="balanced", canary_count=1, cache_byte_diag=diag_flag,
+                        )
+                        try:
+                            ag_url = f"http://127.0.0.1:{ag_port}"
+                            await _wait_http_ready(f"{ag_url}/health", headers={"Authorization": f"Bearer {ag_key}"})
+                            label = f"{prefix_kib}KiB_byte_probe_{'on' if diag_flag == '1' else 'off'}"
+                            turns = []
+                            w4_results[label] = {"submitted_initial_prefix_bytes": prefix_kib * 1024, "turns": turns}
+                            system_text = "S" * 4096
+                            history = [{"role": "system", "content": system_text}]
+                            for turn_index in range(1 if args.quick else 3):
+                                req_id = f"w4_{prefix_kib}_{diag_flag}_{turn_index}"
+                                answer_prefix = f"a4_{req_id}_"
+                                tool_rounds = int(turn_index == 1)
+                                spec = {"req_id": req_id, "rate_tps": 0, "reasoning_words": 20,
+                                        "content_tokens": 20, "content_prefix": answer_prefix,
+                                        "tool_rounds": tool_rounds}
+                                user_text = f"BENCH_SPEC={json.dumps(spec)}\n"
+                                if turn_index == 0:
+                                    target = prefix_kib * 1024 - len(system_text) - len(user_text)
+                                    user_text += ("context-block " * (target // 14 + 1))[:target]
+                                    assert len(system_text.encode()) + len(user_text.encode()) == prefix_kib * 1024
+                                else:
+                                    user_text += "Continue the synthetic benchmark with the retained history."
+                                history.append({"role": "user", "content": user_text})
+                                tools = [{"type": "function", "function": {
+                                    "name": "read",
+                                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+                                }}] if tool_rounds else None
+                                trace_start = len((await _fetch_mock_stats(mock_port))["request_trace"])
+                                before = time.perf_counter()
+                                first = await _stream_chat_request(ag_url, ag_key, history, tools=tools)
+                                res = first
+                                if tool_rounds:
+                                    if first["terminal_reason"] != "tool_calls" or len(first["tool_calls"]) != 1:
+                                        raise RuntimeError(f"W4 did not release the required read call: {first['received_content'][:240]!r}")
+                                    call = first["tool_calls"][0]
+                                    if call["id"] != f"bench_call_{req_id}_0" or call["function"]["name"] != "read" or json.loads(call["function"]["arguments"]) != {"path": "file_0.txt"}:
+                                        raise RuntimeError("W4 released an unexpected tool call")
+                                    history.append({"role": "assistant", "content": first["received_content"], "tool_calls": [call]})
+                                    history.append({"role": "tool", "tool_call_id": call["id"], "name": "read", "content": "file_body_0 " + "X" * 10240})
+                                    res = await _stream_chat_request(ag_url, ag_key, history, tools=tools)
+                                trace = (await _fetch_mock_stats(mock_port))["request_trace"][trace_start:]
+                                stage1 = [item for item in trace if not item["stage2"]]
+                                stage2 = [item for item in trace if item["stage2"]]
+                                if len(stage1) != tool_rounds + 1 or any(item["req_id"] != req_id for item in stage1) or len(stage2) != 1 or trace[-1] != stage2[0]:
+                                    raise RuntimeError(f"W4 unexpected stage sequence: {trace!r}")
+                                if [item["completed_tools"] for item in stage1] != list(range(tool_rounds + 1)):
+                                    raise RuntimeError("W4 did not progress through the expected read frontier")
+                                if stage2[0]["declared_tool_count"]:
+                                    raise RuntimeError("W4 memory stage unexpectedly received tools")
+                                expected_a1 = "".join(f"{answer_prefix}{i:04d} " for i in range(20)).strip()
+                                expected_memory = "".join(f"mem_{stage2[0]['req_id']}_{i:04d} " for i in range(8)).strip()
+                                wire = res["received_content"]
+                                if res["terminal_reason"] != "stop" or res["tool_calls"] or expected_memory not in wire or expected_a1 not in wire or wire.index(expected_memory) >= wire.index(expected_a1) or "DEGRADED COMMIT" in res["received_reasoning"]:
+                                    raise RuntimeError(f"W4 missing verified memory/A1 commit: {wire[:320]!r}")
+                                history.append({"role": "assistant", "content": wire})
+                                turn = {
+                                    "turn": turn_index + 1, "tool_rounds": tool_rounds,
+                                    "first_request_ttft_ms": first["ttft_ms"], "final_request_ttft_ms": res["ttft_ms"],
+                                    "total_turn_s": round(time.perf_counter() - before, 4),
+                                    "model_facing_message_bytes": [item["projected_messages_json_bytes"] for item in trace],
+                                    "memory_and_answer_verified": True,
+                                }
+                                turns.append(turn)
+                                checkpoint()
+                                print(f"  W4 [{label} turn={turn_index+1} tools={tool_rounds}] TTFT={first['ttft_ms']:.1f} ms | total_turn={turn['total_turn_s']:.3f}s | memory/A1 verified", flush=True)
+                        finally:
+                            ag_proc.terminate()
+                            ag_proc.wait(timeout=10)
             except Exception as exc:
                 record_failure("W4_agentic_ttft", exc)
             finally:
