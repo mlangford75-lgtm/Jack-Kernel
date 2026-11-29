@@ -324,11 +324,12 @@ class RuntimeSourceAuthority:
                     current = _measure_regular_file(
                         self._pending_components[component_id]
                     )
-                    if current.canonical_path in seen_paths:
+                    canonical_key = os.path.normcase(current.canonical_path)
+                    if canonical_key in seen_paths:
                         raise SourceBaselineCreationError(
                             "multiple source component identities resolve to one canonical path"
                         )
-                    seen_paths.add(current.canonical_path)
+                    seen_paths.add(canonical_key)
                     measured.append(
                         SourceComponentBaseline(
                             component_id=component_id,
@@ -410,6 +411,25 @@ class RuntimeSourceAuthority:
         if self._scope_states is None:
             return self._state
         return self._combined_state(iter((self._scope_states["shared"], self._scope_states[scope])))
+
+    def covers_source(self, path: Path, scope: str) -> bool:
+        """True only for an exactly registered path at equal-or-stronger scope.
+
+        Startup-only inventory query. Never treats an unsealed authority,
+        unknown scope, or unresolvable path as coverage.
+        """
+        if scope not in _SOURCE_SCOPES:
+            return False
+        try:
+            canonical = os.path.normcase(str(Path(path).resolve(strict=True)))
+        except (OSError, RuntimeError):
+            return False
+        with self._lock:
+            if self._baseline is None:
+                return False
+            return any(os.path.normcase(item.canonical_path) == canonical
+                       and item.scope in ("shared", scope)
+                       for item in self._baseline.components)
 
     @contextmanager
     def admit_scopes(self, *scopes: str) -> Iterator[RuntimeSourceBaseline]:
@@ -954,13 +974,47 @@ def install(
     jk: Any,
     *,
     launch_entrypoint_path: Optional[Path] = None,
+    extra_components: Tuple[Tuple[str, Path, str], ...] = (),
 ) -> RuntimeSourceAuthority:
-    """Seal one process-local Phase-8B active-source baseline exactly once."""
+    """Seal one process-local active-source baseline exactly once."""
 
     requested = _default_component_paths(
         jk,
         launch_entrypoint_path=launch_entrypoint_path,
     )
+
+    # The original standalone inventory and component labels remain unchanged.
+    # The secured host may extend it before sealing. Deduplicate only across
+    # the explicit extra inventory; an ambiguous original manifest still fails.
+    requested_scoped = [(label, path, "shared") for label, path in requested]
+    canonical_indices: Dict[str, int] = {}
+    for index, (_label, path, _scope) in enumerate(requested_scoped):
+        try:
+            canonical = os.path.normcase(str(Path(path).resolve(strict=True)))
+        except (OSError, RuntimeError) as exc:
+            raise SourceBaselineCreationError("required source path unavailable") from exc
+        if canonical in canonical_indices:
+            raise SourceBaselineCreationError("multiple source component identities resolve to one canonical path")
+        canonical_indices[canonical] = index
+    for label, path, scope in extra_components:
+        if scope not in _SOURCE_SCOPES or _COMPONENT_ID_RE.fullmatch(label) is None:
+            raise SourceBaselineCreationError("invalid extended source registration")
+        try:
+            canonical = os.path.normcase(str(Path(path).resolve(strict=True)))
+        except (OSError, RuntimeError) as exc:
+            raise SourceBaselineCreationError("extended source path unavailable") from exc
+        matching_label = next((entry for entry in requested_scoped if entry[0] == label), None)
+        if matching_label is not None and os.path.normcase(str(Path(matching_label[1]).resolve(strict=True))) != canonical:
+            raise SourceBaselineCreationError("extended source component label cannot be rebound")
+        index = canonical_indices.get(canonical)
+        if index is not None:
+            prior_label, prior_path, prior_scope = requested_scoped[index]
+            # Different non-shared scopes form a conservative shared dependency.
+            if prior_scope != scope:
+                requested_scoped[index] = (prior_label, prior_path, "shared")
+        else:
+            canonical_indices[canonical] = len(requested_scoped)
+            requested_scoped.append((label, Path(path), scope))
 
     existing = getattr(jk, "_JACK_SOURCE_AUTHORITY", None)
     if getattr(jk, "_JACK_SOURCE_AUTHORITY_INSTALLED", False):
@@ -968,11 +1022,15 @@ def install(
             raise RuntimeError("Source Drift Protection source-authority marker exists without valid state")
 
         sealed_identity = {
-            item.component_id: os.path.normcase(item.canonical_path)
+            item.component_id: (os.path.normcase(item.canonical_path), item.scope)
             for item in existing.baseline.components
         }
-        requested_identity = _canonical_requested_identity(requested)
-        if sealed_identity != requested_identity:
+        requested_identity = _canonical_requested_identity(tuple(
+            (label, path) for label, path, _scope in requested_scoped
+        ))
+        scoped_identity = {label: (requested_identity[label], scope)
+                           for label, _path, scope in requested_scoped}
+        if sealed_identity != scoped_identity:
             raise SourceComponentSetSealed(
                 "Source Drift Protection protected source set is sealed; restart is required"
             )
@@ -992,8 +1050,8 @@ def install(
     lane_id = str(getattr(jk, "LANE_ID", "") or "").strip()
     authority = RuntimeSourceAuthority(runtime_id=runtime_id, lane_id=lane_id)
 
-    for component_id, path in requested:
-        authority.register_component(component_id, path)
+    for component_id, path, scope in requested_scoped:
+        authority.register_component(component_id, path, scope=scope)
 
     baseline = authority.seal()
 
