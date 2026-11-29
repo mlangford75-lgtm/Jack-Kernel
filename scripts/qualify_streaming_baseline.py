@@ -1103,6 +1103,8 @@ async def _stream_chat_request(
     total_elapsed = t_end - t_start
     stream_elapsed = (t_end - t_first_token) if t_first_token is not None else total_elapsed
     return {
+        "client_start_monotonic": t_start,
+        "client_end_monotonic": t_end,
         "ttft_ms": round(((t_first_token or t_end) - t_start) * 1000.0, 2),
         "total_elapsed_s": round(total_elapsed, 4),
         "stream_elapsed_s": round(stream_elapsed, 4),
@@ -1128,6 +1130,75 @@ def _require_mock_output(result, *, content_chunks, reasoning_words=0):
         raise RuntimeError("Unexpected tool call in mock text workload")
 
 
+# Test-only observation of the actual Uvicorn event loop. No Jack source,
+# registered route, guard, policy, or release boundary is replaced.
+_LAG_PERIOD_S = 0.010
+_LAG_CAPACITY = 120000
+
+
+def _run_lag_server(report_path: Path) -> int:
+    import mmap
+    import runpy
+    import struct
+    import uvicorn
+
+    original_serve = uvicorn.Server.serve
+    with report_path.open("w+b") as backing:
+        backing.truncate(8 + 16 * _LAG_CAPACITY)
+        with mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_WRITE) as samples:
+            async def measured_serve(server, *args, **kwargs):
+                loop = asyncio.get_running_loop()
+                count = 0
+                handle = None
+
+                def sample(deadline):
+                    nonlocal count, handle
+                    if count >= _LAG_CAPACITY:
+                        return
+                    now = loop.time()
+                    struct.pack_into("<dd", samples, 8 + 16 * count,
+                                     time.perf_counter(), max(0.0, now - deadline) * 1000.0)
+                    count += 1
+                    struct.pack_into("<Q", samples, 0, count)
+                    # No catch-up burst and no synchronous disk writes in the callback.
+                    next_deadline = now + _LAG_PERIOD_S
+                    handle = loop.call_at(next_deadline, sample, next_deadline)
+
+                deadline = loop.time() + _LAG_PERIOD_S
+                handle = loop.call_at(deadline, sample, deadline)
+                try:
+                    return await original_serve(server, *args, **kwargs)
+                finally:
+                    if handle is not None:
+                        handle.cancel()
+
+            uvicorn.Server.serve = measured_serve
+            try:
+                entrypoint = REPO_ROOT / "jack_secure_entrypoint.py"
+                sys.argv = [str(entrypoint), "--serve"]
+                runpy.run_path(str(entrypoint), run_name="__main__")
+            finally:
+                uvicorn.Server.serve = original_serve
+    return 0
+
+
+def _read_lag_samples(report_path: Path, start: float, end: float) -> Dict[str, Any]:
+    import struct
+
+    raw = report_path.read_bytes()
+    count, = struct.unpack_from("<Q", raw, 0)
+    if not 0 < count < _LAG_CAPACITY or 8 + 16 * count > len(raw):
+        raise RuntimeError("Event-loop probe has missing, invalid or saturated samples")
+    selected = []
+    for index in range(count):
+        timestamp, delay = struct.unpack_from("<dd", raw, 8 + 16 * index)
+        if start <= timestamp <= end:
+            selected.append(delay)
+    if not selected:
+        raise RuntimeError("No server event-loop timer samples in measured request interval")
+    return _percentiles(selected)
+
+
 def _spawn_jack_server(
     *,
     jack_port: int,
@@ -1139,6 +1210,7 @@ def _spawn_jack_server(
     canary_count: int = 1,
     cache_byte_diag: str = "1",
     max_concurrent: int = 1,
+    lag_report: Optional[Path] = None,
 ) -> Tuple[subprocess.Popen, str]:
     api_key = "bench-jack-api-key-0123456789abcdef"
     env = os.environ.copy()
@@ -1162,7 +1234,11 @@ def _spawn_jack_server(
         "JACK_AUTHORITY_LEDGER_DIR": str(tmp_dir / f"ledger_{jack_port}"),
         "JACK_AGENTIC_FORENSIC_DB": str(tmp_dir / f"forensic_{jack_port}.sqlite3"),
     })
-    if secured:
+    if lag_report is not None:
+        if not secured:
+            raise ValueError("Event-loop instrumentation requires secured Jack")
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", "lag-server", "--lag-report", str(lag_report)]
+    elif secured:
         cmd = [sys.executable, str(REPO_ROOT / "jack_secure_entrypoint.py"), "--serve"]
     else:
         cmd = [sys.executable, str(REPO_ROOT / "jack_kernel.py"), "--serve", "--unsecured-test-serve"]
@@ -1205,7 +1281,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
         "python_version": sys.version,
         "platform": sys.platform,
         "throughput_units": "Synthetic backend text deltas per second (not tokenizer-measured tokens); W2 uses words/sec",
-        "limitations": ["Pi rendering not measured", "Jack internal event-loop lag not measured", "W4 verifies public memory and A1 plus backend stage sequence; does not independently measure durable journal commit latency", "Windows process read counters include non-disk reads"],
+        "limitations": ["Pi rendering not measured", "Event-loop timer drift uses separate test-only Uvicorn serve instrumentation; compare matched uninstrumented control, not production telemetry", "W4 verifies public memory and A1 plus backend stage sequence; does not independently measure durable journal commit latency", "Windows process read counters include non-disk reads"],
         "quick_mode": bool(args.quick),
         "microbenchmarks": {},
         "end_to_end": {},
@@ -1683,6 +1759,58 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                 w7_proc.terminate()
                 w7_proc.wait(timeout=10)
 
+            # Dedicated same-process event-loop probe with matched uninstrumented
+            # controls. Leave the normal W1-W7 measurements uninstrumented.
+            try:
+                lag_results = []
+                results["end_to_end"]["W8_event_loop_lag"] = lag_results
+                for concurrency in ([1] if args.quick else [1, 2]):
+                    for instrumented in ((False, True) if concurrency == 1 else (True, False)):
+                        port = _free_port()
+                        lag_path = tmp_dir / f"lag_{port}.bin" if instrumented else None
+                        proc, key = _spawn_jack_server(
+                            jack_port=port, mock_port=mock_port, tmp_dir=tmp_dir,
+                            secured=True, max_concurrent=concurrency, lag_report=lag_path,
+                        )
+                        try:
+                            url = f"http://127.0.0.1:{port}"
+                            await _wait_http_ready(f"{url}/health", headers={"Authorization": f"Bearer {key}"})
+                            idle_start = time.perf_counter()
+                            await asyncio.sleep(1.0)
+                            idle_end = time.perf_counter()
+                            count = 300 if args.quick else 500
+                            requests = [
+                                _stream_chat_request(url, key, [{"role": "user", "content": "BENCH_SPEC=" + json.dumps({
+                                    "req_id": f"w8_{concurrency}_{int(instrumented)}_{index}",
+                                    "rate_tps": 0, "reasoning_words": 0, "content_tokens": count,
+                                })}])
+                                for index in range(concurrency)
+                            ]
+                            outputs = await asyncio.gather(*requests)
+                            for output in outputs:
+                                _require_mock_output(output, content_chunks=count)
+                            start = min(output["client_start_monotonic"] for output in outputs)
+                            end = max(output["client_end_monotonic"] for output in outputs)
+                            # Give the server timer one idle interval to settle.
+                            await asyncio.sleep(0.1)
+                            item = {
+                                "concurrency": concurrency, "instrumented": instrumented,
+                                "timer_period_ms": _LAG_PERIOD_S * 1000,
+                                "aggregate_fragments_per_sec": round(count * concurrency / max(end - start, 1e-6), 2),
+                                "client_inter_chunk_ms": [output["inter_chunk_ms"] for output in outputs],
+                            }
+                            if lag_path is not None:
+                                item["idle_timer_drift_ms"] = _read_lag_samples(lag_path, idle_start, idle_end)
+                                item["active_timer_drift_ms"] = _read_lag_samples(lag_path, start, end)
+                            lag_results.append(item)
+                            checkpoint()
+                            print(f"  W8 [concurrency={concurrency}, probe={instrumented}] {item}", flush=True)
+                        finally:
+                            proc.terminate()
+                            proc.wait(timeout=10)
+            except Exception as exc:
+                record_failure("W8_event_loop_lag", exc)
+
             results["mock_backend_stats"] = await _fetch_mock_stats(mock_port)
             checkpoint()
         finally:
@@ -1696,7 +1824,8 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Jack Kernel Step 0 Streaming Performance Qualification")
-    parser.add_argument("--worker", choices=("mock-backend", "microbench"), default=None)
+    parser.add_argument("--worker", choices=("mock-backend", "microbench", "lag-server"), default=None)
+    parser.add_argument("--lag-report", type=Path, default=None)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--canary-count", type=int, default=1)
     parser.add_argument("--iterations", type=int, default=60)
@@ -1708,6 +1837,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=None, help="Path to write JSON report")
     args = parser.parse_args()
 
+    if args.worker == "lag-server":
+        if args.lag_report is None:
+            parser.error("--worker lag-server requires --lag-report")
+        return _run_lag_server(args.lag_report)
     if args.worker == "mock-backend":
         return _run_mock_backend_worker(args.port)
     if args.worker == "microbench":
