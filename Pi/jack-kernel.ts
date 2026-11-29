@@ -264,6 +264,8 @@ async function fetchJackModels(url, token, health) {
 
 export default async function (pi) {
   let activeRuntimeBinding = null;
+  let coderInspectionEnabled = false;
+  const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
   let tasSessionCapability = null;
@@ -288,6 +290,7 @@ export default async function (pi) {
         activeRuntimeBinding = null;
       }
       const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
+      coderInspectionEnabled = health?.runtime_identity?.stage_controls?.coder_planner?.allow_tools === true;
       const runtimeId = String(health?.runtime_id || "");
       const laneId = String(health?.lane_id || "");
       if (!laneId) {
@@ -308,7 +311,10 @@ export default async function (pi) {
       };
       pi.registerProvider(PROVIDER_NAME, provider);
     } catch (error) {
-      if (!verifiedSameBinding) activeRuntimeBinding = null;
+      if (!verifiedSameBinding) {
+        activeRuntimeBinding = null;
+        coderInspectionEnabled = false;
+      }
       console.error("[jack-kernel] Context/model sync skipped:", error);
     }
   }
@@ -731,12 +737,47 @@ export default async function (pi) {
     }
   });
 
+  // Use Pi's registered native inspection tools, not fabricated schemas.
+  // The Kernel selects the read-only subset for Architect and retains the
+  // existing admission policy for every invocation.
+  function reconcileCoderInspectionTools(ctx) {
+    if (typeof pi.getAllTools !== "function" ||
+        typeof pi.getActiveTools !== "function" ||
+        typeof pi.setActiveTools !== "function") return;
+    const provider = String(ctx?.model?.provider || "");
+    if (!provider) return;
+    const active = pi.getActiveTools();
+    const registered = pi.getAllTools();
+    if (!Array.isArray(active) || !Array.isArray(registered)) return;
+    const next = new Set(active);
+    if (provider === PROVIDER_NAME && coderInspectionEnabled) {
+      for (const name of ["read", "ls", "find", "grep"]) {
+        const matches = registered.filter((entry) => entry?.name === name);
+        if (matches.length !== 1) continue;
+        const info = matches[0]?.sourceInfo;
+        if (info?.source !== "builtin" ||
+            String(info?.path || "").replace(/^<|>$/g, "") !== "builtin:" + name) continue;
+        if (!next.has(name)) {
+          next.add(name);
+          activatedInspectionTools.add(name);
+        }
+      }
+    } else {
+      for (const name of activatedInspectionTools) next.delete(name);
+      activatedInspectionTools.clear();
+    }
+    if (next.size !== active.length || active.some((name) => !next.has(name))) {
+      pi.setActiveTools([...next]);
+    }
+  }
+
   let refreshedThisTurn = false;
   pi.on("before_agent_start", async (event, ctx) => {
     reconcileEditToolAvailability(ctx);
     const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
     refreshedThisTurn = false;
     await syncProvider();
+    reconcileCoderInspectionTools(ctx);
     return nativeEditPrompt;
   });
   pi.on("message_end", async (event) => {
