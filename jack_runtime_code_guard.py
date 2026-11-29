@@ -194,7 +194,153 @@ def _function_shape(fn: types.FunctionType, code_memo: dict | None = None) -> by
     return digest.digest()
 
 
-def _resolve(owner: Any, name: str, code_memo: dict | None = None) -> tuple[Any, Any, bytes]:
+def _compile_shape_plan(fn: types.FunctionType, memo: dict) -> tuple | None:
+    """Conservative proof of the already-measured shape, not a new baseline.
+
+    Immutable references permit cheap identity checks. Every represented
+    mutable edge is read anew. An unsupported or changed edge falls back to
+    the complete fingerprint, preserving its value equivalence and limits.
+    """
+    seen = set()
+    nodes = 0
+
+    def capture(obj, depth, kw=False):
+        nonlocal nodes
+        nodes += 1
+        if nodes > 4096 or depth > 20:
+            raise ValueError("plan exceeds existing measurement bounds")
+        kind = type(obj)
+        if kind is types.CodeType:
+            entry = memo.get(id(obj))
+            if entry is None or entry[0] is not obj:
+                raise ValueError("code tree not proven immutable")
+            return (0, obj)
+        if kind is types.FunctionType:
+            if id(obj) in seen:
+                return (1, obj, capture(obj.__code__, depth + 1))
+            seen.add(id(obj))
+            closure = obj.__closure__
+            cells = []
+            if closure is not None:
+                for cell in closure:
+                    try:
+                        value = cell.cell_contents
+                    except ValueError:
+                        cells.append(None)
+                    else:
+                        cells.append(capture(value, depth + 1))
+            return (2, obj, capture(obj.__code__, depth + 1),
+                    capture(obj.__defaults__, depth + 1),
+                    capture(obj.__kwdefaults__, depth + 1, True),
+                    None if closure is None else tuple(cells))
+        if kind is types.MethodType:
+            return (3, obj.__self__, capture(obj.__func__, depth + 1))
+        if kind in (type(None), bool, int, str, bytes, float, complex, type(Ellipsis), frozenset):
+            return (0, obj)
+        if kind is tuple:
+            return (4, tuple(capture(value, depth + 1) for value in obj))
+        if kind is dict:
+            # Avoid arbitrary key equality in the fast path. The original
+            # fingerprint handles unusual dictionaries without changed rules.
+            if any(type(key) is not str for key in obj):
+                raise ValueError("nonstandard dictionary")
+            entries = []
+            for key, value in sorted(obj.items()):
+                if not kw and type(value) not in (types.FunctionType, types.MethodType):
+                    continue
+                if kw and type(value) not in (bool, int, str, bytes, float, type(None),
+                                              tuple, types.FunctionType, types.MethodType):
+                    plan = (0, value)
+                else:
+                    plan = capture(value, depth + 1)
+                entries.append((key, plan))
+            return (5, obj, kw, tuple(entries))
+        # The full shape represents opaque state by object identity and the
+        # live type's module/qualname, not by its mutable application data.
+        module, qualname = kind.__module__, kind.__qualname__
+        if type(module) is not str or type(qualname) is not str:
+            raise ValueError("nonstandard type metadata")
+        return (6, obj, kind, module, qualname)
+
+    try:
+        return capture(fn, 0)
+    except Exception:
+        return None
+
+
+def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
+    """True proves shape equivalence; False is only a request for full measurement."""
+    tag = plan[0]
+    if tag == 0:
+        return obj is plan[1]
+    if tag == 1:
+        return obj is plan[1] and _matches_shape_plan(obj.__code__, plan[2])
+    if tag == 2:
+        if obj is not plan[1] or not _matches_shape_plan(obj.__code__, plan[2]):
+            return False
+        if not _matches_shape_plan(obj.__defaults__, plan[3]) or not _matches_shape_plan(obj.__kwdefaults__, plan[4]):
+            return False
+        closure, expected = obj.__closure__, plan[5]
+        if closure is None or expected is None:
+            return closure is None and expected is None
+        if len(closure) != len(expected):
+            return False
+        for cell, edge in zip(closure, expected):
+            try:
+                value = cell.cell_contents
+            except ValueError:
+                if edge is not None:
+                    return False
+            else:
+                if edge is None or not _matches_shape_plan(value, edge):
+                    return False
+        return True
+    if tag == 3:
+        return (type(obj) is types.MethodType and obj.__self__ is plan[1]
+                and _matches_shape_plan(obj.__func__, plan[2]))
+    if tag == 4:
+        edges = plan[1]
+        return (type(obj) is tuple and len(obj) == len(edges)
+                and all(_matches_shape_plan(value, edge) for value, edge in zip(obj, edges)))
+    if tag == 5:
+        if obj is not plan[1]:
+            return False
+        kw, entries = plan[2], plan[3]
+        current = []
+        for key, value in obj.items():
+            if type(key) is not str:
+                return False
+            if kw or type(value) in (types.FunctionType, types.MethodType):
+                current.append((key, value))
+        if len(current) != len(entries):
+            return False
+        return all(key == expected and _matches_shape_plan(value, edge)
+                   for (key, value), (expected, edge) in zip(sorted(current), entries))
+    if tag == 6:
+        if obj is not plan[1] or type(obj) is not plan[2]:
+            return False
+        kind = plan[2]
+        module, qualname = kind.__module__, kind.__qualname__
+        return (type(module) is str and type(qualname) is str
+                and module == plan[3] and qualname == plan[4])
+    return False
+
+
+def _live_shape(fn: types.FunctionType, code_memo: dict | None, plans: Any = None) -> bytes:
+    if plans is not None:
+        entry = plans.get(id(fn))
+        if entry is not None and entry[0] is fn:
+            try:
+                if _matches_shape_plan(fn, entry[2]):
+                    return entry[1]
+            except Exception:
+                # Preserve the full verifier's unavailable/mismatch semantics.
+                pass
+    return _function_shape(fn, code_memo)
+
+
+def _resolve(owner: Any, name: str, code_memo: dict | None = None,
+             plans: Any = None) -> tuple[Any, Any, bytes]:
     """Read the effective ordinary attribute; avoid invoking target itself."""
     try:
         value = getattr(owner, name)
@@ -211,7 +357,7 @@ def _resolve(owner: Any, name: str, code_memo: dict | None = None) -> tuple[Any,
     else:
         raise _ProtectedSlotMissing("protected executable is no longer a Python function/method")
     try:
-        shape = _function_shape(fn, code_memo)
+        shape = _live_shape(fn, code_memo, plans)
     except RuntimeCodeIntegrityUnavailable:
         raise
     except Exception as exc:
@@ -280,9 +426,9 @@ class _ExceptionHandlersIdentity:
     scope: str = "shared"
 
 
-def _exception_handler_snapshot(app: Any, code_memo: dict | None = None) -> tuple:
+def _exception_handler_snapshot(app: Any, code_memo: dict | None = None, plans: Any = None) -> tuple:
     try:
-        return tuple((key, value, _function_shape(value, code_memo))
+        return tuple((key, value, _live_shape(value, code_memo, plans))
                      for key, value in app.exception_handlers.items()
                      if isinstance(value, types.FunctionType))
     except Exception as exc:
@@ -323,6 +469,8 @@ class RuntimeCodeAuthority:
         self._exception_handlers: list[_ExceptionHandlersIdentity] = []
         self._state = "INITIALIZING"
         self._sealed_code_transcripts = types.MappingProxyType({})
+        self._sealed_shape_plans = types.MappingProxyType({})
+        self._plan_identity = self._sealed_shape_plans
         # Pin the method that performs actual measurement. Checking it before
         # dispatch prevents straightforward descriptor rebinding from making
         # every subsequent verify() report a fabricated success. This is not
@@ -438,6 +586,21 @@ class RuntimeCodeAuthority:
                 raise RuntimeCodeIntegrityUnavailable("nonempty manifest required before sealing")
             # Current identities must still match their registration captures.
             self._check_method(self)
+            # Compile only the registered startup function/handler identities,
+            # never learn plans from later runtime replacements.
+            plans = {}
+            memo = dict(self._sealed_code_transcripts)
+            roots = [(slot.function, slot.shape) for slot in self._slots]
+            roots.extend((fn, shape) for item in self._exception_handlers
+                         for _key, fn, shape in item.handlers)
+            for fn, shape in roots:
+                if id(fn) in plans:
+                    continue
+                plan = _compile_shape_plan(fn, memo)
+                if plan is not None and _function_shape(fn, memo) == shape and _matches_shape_plan(fn, plan):
+                    plans[id(fn)] = (fn, shape, plan)
+            self._sealed_shape_plans = types.MappingProxyType(plans)
+            self._plan_identity = self._sealed_shape_plans
             self._state = "ACTIVE"
 
     def _check_locked(self, *, scopes: frozenset[str] | None = None) -> None:
@@ -451,6 +614,7 @@ class RuntimeCodeAuthority:
         # unfamiliar code is measured in full, never enrolled into the baseline.
         # All mutable executable dependencies and source bytes remain live.
         code_memo: dict = dict(self._sealed_code_transcripts)
+        plans = self._sealed_shape_plans
 
         def selected(scope: str) -> bool:
             return scopes is None or scope == "shared" or scope in scopes
@@ -464,7 +628,7 @@ class RuntimeCodeAuthority:
             if not selected(slot.scope):
                 continue
             try:
-                receiver, fn, shape = _resolve(slot.owner, slot.attribute, code_memo)
+                receiver, fn, shape = _resolve(slot.owner, slot.attribute, code_memo, plans)
             except _ProtectedSlotMissing:
                 mismatches.append(slot.name)
                 mismatch_scopes.add(slot.scope)
@@ -542,7 +706,7 @@ class RuntimeCodeAuthority:
             if not selected(item.scope):
                 continue
             try:
-                current = _exception_handler_snapshot(item.app, code_memo)
+                current = _exception_handler_snapshot(item.app, code_memo, plans)
                 changed = (item.app.exception_handlers is not item.mapping
                            or len(current) != len(item.app.exception_handlers)
                            or len(current) != len(item.handlers)
@@ -591,7 +755,8 @@ class RuntimeCodeAuthority:
         if not scopes or any(not isinstance(s, str) or not s for s in scopes):
             raise ValueError("at least one explicit authority scope is required")
         with self._lock:
-            if type(self)._check_locked is not self._check_method:
+            if (type(self)._check_locked is not self._check_method
+                    or self._sealed_shape_plans is not self._plan_identity):
                 self._last_mismatches = ("p9-check",)
                 self._invalidated_scopes.add("shared")
                 raise RuntimeCodeIntegrityCompromised(
@@ -607,7 +772,8 @@ class RuntimeCodeAuthority:
 
     def verify(self) -> None:
         with self._lock:
-            if type(self)._check_locked is not self._check_method:
+            if (type(self)._check_locked is not self._check_method
+                    or self._sealed_shape_plans is not self._plan_identity):
                 self._last_mismatches = ("p9-check",)
                 self._invalidated_scopes.add("shared")
                 raise RuntimeCodeIntegrityCompromised(

@@ -502,6 +502,8 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         ("p9-check", code_guard.RuntimeCodeAuthority, "_check_locked", "shared"),
         ("p9-resolve", code_guard, "_resolve", "shared"),
         ("p9-measure", code_guard, "_function_shape", "shared"),
+        ("p9-live-shape", code_guard, "_live_shape", "shared"),
+        ("p9-structural-plan-match", code_guard, "_matches_shape_plan", "shared"),
         ("p9-route-snapshot", code_guard, "_route_snapshot", "shared"),
         ("p9-handler-snapshot", code_guard, "_exception_handler_snapshot", "shared"),
         ("p9-route-classifier", sys.modules[__name__], "_http_authority_scopes", "shared"),

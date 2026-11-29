@@ -567,3 +567,75 @@ def test_p1_aggregate_transcript_byte_budget_even_with_large_constants():
     assert all(len(entry[1]) == 32 for entry in memo.values())
     assert sum(len(entry[1]) for entry in memo.values()) <= 256 * 32
     assert id(functions[-1].__code__) in memo
+
+def test_compiled_plan_checks_mutable_edges_and_falls_back_for_equivalent_values():
+    from jack_runtime_code_guard import _function_shape, _live_shape
+    from types import SimpleNamespace
+
+    def delegate(value=17):
+        return value
+
+    delegates = {"action": delegate, "data": 1}
+    def target(text="original", *, count=5):
+        return delegates["action"](), text, count
+
+    owner = SimpleNamespace(target=target)
+    guard = RuntimeCodeAuthority()
+    guard.register(name="target", owner=owner, attribute="target")
+    guard.seal()
+    plans = guard._sealed_shape_plans
+    assert id(target) in plans
+    memo = dict(guard._sealed_code_transcripts)
+    expected = _function_shape(target, memo)
+    assert _live_shape(target, memo, plans) == expected
+    # Equal but separately allocated scalar values must remain accepted.
+    target.__defaults__ = ("".join(("orig", "inal")),)
+    assert _live_shape(target, memo, plans) == _function_shape(target, memo) == expected
+    guard.verify()
+    delegates["data"] = 99
+    guard.verify()
+    delegate.__defaults__ = (18,)
+    assert _live_shape(target, memo, plans) == _function_shape(target, memo) != expected
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify()
+
+
+def test_compiled_plan_is_not_learned_from_equivalent_new_code():
+    from types import SimpleNamespace
+    from jack_runtime_code_guard import _function_shape, _live_shape
+    def target():
+        return "original"
+    owner = SimpleNamespace(target=target)
+    guard = RuntimeCodeAuthority()
+    guard.register(name="target", owner=owner, attribute="target")
+    guard.seal()
+    plans = guard._sealed_shape_plans
+    assert id(target) in plans
+    target.__code__ = target.__code__.replace()
+    memo = dict(guard._sealed_code_transcripts)
+    assert _live_shape(target, memo, plans) == _function_shape(target, memo)
+    guard.verify()
+    assert guard._sealed_shape_plans is plans
+
+
+def test_compiled_plan_detects_live_keyword_default_and_dict_delegate_changes():
+    from types import SimpleNamespace
+    def delegate():
+        return 1
+    delegates = {"action": delegate}
+    def target(*, flag=True):
+        return delegates["action"]() if flag else None
+    for change in ("kwdefault", "delegate"):
+        owner = SimpleNamespace(target=target)
+        guard = RuntimeCodeAuthority()
+        guard.register(name="target", owner=owner, attribute="target")
+        guard.seal()
+        assert id(target) in guard._sealed_shape_plans
+        if change == "kwdefault":
+            target.__kwdefaults__["flag"] = False
+        else:
+            delegates["action"] = lambda: 2
+        with pytest.raises(RuntimeCodeIntegrityCompromised):
+            guard.verify()
+        target.__kwdefaults__["flag"] = True
+        delegates["action"] = delegate
