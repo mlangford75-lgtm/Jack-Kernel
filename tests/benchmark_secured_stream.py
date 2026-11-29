@@ -107,14 +107,19 @@ def child(mode):
         import jack_phase11_privacy as privacy
         import jack_phase9b_enforcement as phase9
 
-        source = phase8.install(jk, launch_entrypoint_path=Path(secure.__file__).resolve())
+        source = phase8.install(
+            jk, launch_entrypoint_path=Path(secure.__file__).resolve(),
+            extra_components=phase9.protected_source_inventory(include_policy=True),
+        )
         secure._install_phase8_ledger_observer(jk, source)
+        phase8.install_protected_source_loading(jk, source)
         phase8.activate_runtime_enforcement(jk, source)
         path.install(jk)
         canary.install(jk)
         credential.install(jk)
         privacy.install(jk)
-        guard = phase9.install(jk)
+        guard = phase9.install(jk, consolidated_source=source)
+        assert not guard._sources, "Candidate benchmark must use consolidated source authority"
         assert jk._secured_serving_ready()
         assert guard.state == "ACTIVE"
     else:
