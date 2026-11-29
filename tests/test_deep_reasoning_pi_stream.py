@@ -80,6 +80,8 @@ def test_installed_pi_stream_dispatch_and_lane_accepts_mode():
     kernel = (root / "jack_kernel.py").read_text(encoding="utf-8")
     driver = (root / "jack_deep_reasoning_kernel.py").read_text(encoding="utf-8")
     lane = (root / "start-lane.ps1").read_text(encoding="utf-8")
-    assert 'async for wire in self._deep_reasoning_pi_stream(request_body):' in kernel
+    assert 'contextlib.aclosing(self._deep_reasoning_pi_stream(request_body))' in kernel
+    assert 'async for wire in source:' in kernel
+    assert 'aclosing(deep_reasoning_pi_stream(kernel, request_body, namespace))' in driver
     assert 'kernel._deep_reasoning_pi_stream = pi_stream' in driver
     assert '"deep-reasoning"' in lane

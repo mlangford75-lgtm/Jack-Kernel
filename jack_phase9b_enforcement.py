@@ -12,6 +12,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from jack_source_drift_guard import RuntimeSourceAuthority, SourceAuthorityUnavailable
+
 from jack_runtime_code_guard import (
     RuntimeCodeAuthority,
     RuntimeCodeIntegrityCompromised,
@@ -23,7 +25,7 @@ _PHASE9B_MARKER = "_JACK_RUNTIME_CODE_ENFORCEMENT_INSTALLED"
 # Read-only exception paths are deliberately small and proven not to run
 # model inference, Pi transport, or executor-side effects. Never infer read-only
 # authority from GET alone: /health, /v1/models and Pi events have dependencies.
-OBSERVATION_PATHS = frozenset({"/", "/jack/runtime/status", "/jack/runtimes"})
+OBSERVATION_PATHS = frozenset({"/", "/jack/runtime/status", "/jack/runtimes", "/jack/runtime-identity", "/jack/source-authority"})
 
 
 def _http_authority_scopes(scope: Any) -> tuple[str, ...]:
@@ -32,9 +34,13 @@ def _http_authority_scopes(scope: Any) -> tuple[str, ...]:
     # Keep this classification in the executable's own literal bytecode.
     # Do not consult a rebindable global exception set on the request path.
     if method == "GET" and path in (
-        "/", "/jack/runtime/status", "/jack/runtimes",
+        "/", "/jack/runtime/status", "/jack/runtimes", "/jack/runtime-identity",
+        "/jack/source-authority",
     ):
         return ("observation",)
+    if method == "POST" and path == "/jack/tool-lifecycle/observe":
+        # Passive executor telemetry, not dispatch or execution evidence.
+        return ("observation", "authority")
     if method == "POST" and path == "/jack/security/path-admission":
         return ("executor", "authority")
     if method == "POST" and path == "/jack/orchestration/tasks":
@@ -59,7 +65,10 @@ def _http_authority_scopes(scope: Any) -> tuple[str, ...]:
         # Model result is permitted only after the protected tool-release
         # gate has separately verified executor authority for tool calls.
         return ("model", "authority")
-    if method == "GET" and path in ("/health", "/v1/models", "/api/v1/models"):
+    if method == "GET" and (
+        path in ("/health", "/v1/models", "/api/v1/models")
+        or (path.startswith("/jack/tool-evidence/") and path.count("/") == 3)
+    ):
         return ("model", "authority")
     # Unknown routes are not automatically blessed as diagnostics. Since no
     # dependency graph has been qualified for them, require all consequential
@@ -76,9 +85,12 @@ class Phase9BASGIGuard:
     authority's own terminal/suspension state decides future admissions.
     """
 
-    def __init__(self, app: Any, *, authority: RuntimeCodeAuthority) -> None:
+    def __init__(self, app: Any, *, authority: RuntimeCodeAuthority, note_stream_failure: Any = None,
+                 consolidated_source: RuntimeSourceAuthority | None = None) -> None:
         self.app = app
         self.authority = authority
+        self.note_stream_failure = note_stream_failure
+        self.consolidated_source = consolidated_source
 
     @staticmethod
     async def _denied(send: Any) -> None:
@@ -104,7 +116,9 @@ class Phase9BASGIGuard:
         scopes = _http_authority_scopes(scope)
         try:
             self.authority.verify_for(*scopes)
-        except RuntimeCodeIntegrityUnavailable:
+            if self.consolidated_source is not None:
+                self.consolidated_source.verify_for_scopes(*scopes)
+        except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable):
             await self._denied(send)
             return
 
@@ -119,6 +133,8 @@ class Phase9BASGIGuard:
                 # Verify before irreversible headers. For a violation here,
                 # raise and return a canonical 503 from the outer middleware.
                 self.authority.verify_for(*scopes)
+                if self.consolidated_source is not None:
+                    self.consolidated_source.verify_for_scopes(*scopes)
                 headers = event.get("headers") or ()
                 is_sse = any(
                     bytes(k).lower() == b"content-type"
@@ -141,8 +157,17 @@ class Phase9BASGIGuard:
 
                 try:
                     self.authority.verify_for(*scopes)
-                except RuntimeCodeIntegrityUnavailable:
+                    if self.consolidated_source is not None:
+                        if (not is_sse or not event.get("more_body", False)
+                                or _consequential_stream_frame(event.get("body", b""))):
+                            self.consolidated_source.verify_for_scopes(*scopes)
+                        else:
+                            with self.consolidated_source.admit_scopes(*scopes):
+                                pass
+                except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable) as exc:
                     if is_sse:
+                        if callable(self.note_stream_failure):
+                            self.note_stream_failure(exc)
                         blocked_stream = True
                         if not event.get("more_body", False):
                             await send({
@@ -159,13 +184,58 @@ class Phase9BASGIGuard:
 
         try:
             await self.app(scope, receive, guarded_send)
-        except RuntimeCodeIntegrityUnavailable:
+        except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable):
             if not started:
                 await self._denied(send)
                 return
             # For non-stream content whose headers are already sent, fail by
             # truncating/aborting rather than releasing an untrusted payload.
             raise
+
+
+def _consequential_stream_frame(chunk: Any) -> bool:
+    """Identify host transport completion/tool release, not a model qualifier.
+
+    Unknown/ordinary fragments still receive the same executable and scoped
+    state checks. No fragment is rejected on the basis of this classification.
+    The host-owned tool, persistence and nonstream gates independently
+    remeasure source before consequential operations.
+    """
+    if isinstance(chunk, str):
+        raw = chunk
+    elif isinstance(chunk, (bytes, bytearray)):
+        raw = chunk.decode("utf-8", "replace")
+    else:
+        return False
+    stripped = raw.strip()
+    if stripped == "data: [DONE]":
+        return True
+    if stripped.startswith((
+        "event: response.completed\n", "event: response.failed\n",
+        "event: response.output_item.done\n",
+        "event: response.function_call_arguments.done\n",
+    )):
+        return True
+    # Avoid parsing ordinary token fragments. Only these fields can carry
+    # a Chat Completions finish or structured tool proposal.
+    if '"tool_calls"' not in raw and '"finish_reason"' not in raw:
+        return False
+    from jack_evidence_guard import _parse_sse_object
+    event = _parse_sse_object(raw)
+    if event is None:
+        return False
+    choices = event.get("choices")
+    if not isinstance(choices, list):
+        return False
+    return any(
+        isinstance(choice, dict) and (
+            choice.get("finish_reason") is not None or (
+                isinstance(choice.get("delta"), dict)
+                and bool(choice["delta"].get("tool_calls"))
+            )
+        )
+        for choice in choices
+    )
 
 
 def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
@@ -176,11 +246,28 @@ def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
     required: dict[tuple[str, str], str] = {
         ("/v1/chat/completions", "POST"): "chat",
         ("/v1/responses", "POST"): "responses",
+        ("/jack/tool-evidence/{tool_call_id}", "GET"): "tool-evidence",
         ("/jack/security/path-admission", "POST"): "executor",
         (base + "/tasks", "POST"): "pi-tasks",
         (base + "/tasks/cancel", "POST"): "pi-cancel",
         (base + "/session/new", "POST"): "pi-session",
     }
+    # The real secured host must pin all consequence-bearing GET routes.
+    # Minimal test hosts may omit them, but any present route is still pinned.
+    extended = {
+        (base + "/status", "GET"): "pi-status",
+        (base + "/events", "GET"): "pi-events",
+        ("/health", "GET"): "health",
+        ("/v1/models", "GET"): "models",
+        ("/api/v1/models", "GET"): "backend-models",
+    }
+    secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
+    required.update(extended if secured else {
+        key: label for key, label in extended.items()
+        if any(getattr(route, "path", None) == key[0]
+               and key[1] in (getattr(route, "methods", ()) or ())
+               for route in jk.APP.routes)
+    })
     found: dict[str, Any] = {}
     for route in tuple(jk.APP.routes):
         path = getattr(route, "path", None)
@@ -195,7 +282,61 @@ def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
     return tuple((label, found[label]) for label in required.values())
 
 
-def install(jk: Any) -> RuntimeCodeAuthority:
+def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
+    """Required security modules of the secured host, not optional providers.
+
+    Keep their source and executable module registrations on one declaration.
+    Call only for the full secured host; minimal/standalone hosts retain the
+    original two source registrations.
+    """
+    import jack_policy_integrity as static
+    import jack_phase10_path_enforcement as path_gate
+    import jack_phase10_canary_enforcement as canary_gate
+    import jack_phase10_credential_enforcement as credential_gate
+    import jack_phase10_dynamic_authority as dynamic
+    import jack_phase11_privacy as privacy
+    import jack_credential_guard as credential
+    import jack_credential_resource_guard as resource
+    import jack_diagnostic_guard as diagnostic
+    import jack_tool_recovery as recovery
+    import jack_tool_outcomes as outcomes
+    import jack_agentic_forensics as forensics
+    import deep_reasoning_pi_stream as reasoning_stream
+
+    return (
+        (static, "shared"), (path_gate, "shared"),
+        (canary_gate, "model"), (credential_gate, "authority"),
+        (dynamic, "authority"), (privacy, "shared"),
+        (credential, "authority"), (resource, "authority"),
+        (diagnostic, "shared"),
+        (recovery, "model"), (outcomes, "model"), (forensics, "model"),
+        (reasoning_stream, "model"),
+    )
+
+
+def _source_registration_manifest(
+    policy_modules: tuple[tuple[Any, str], ...],
+) -> tuple[tuple[str, Path, str], ...]:
+    import jack_runtime_code_guard as code_guard
+
+    return (
+        ("source-phase9-code-guard", Path(code_guard.__file__).resolve(), "shared"),
+        ("source-phase9-enforcement", Path(__file__).resolve(), "shared"),
+        *(("source-" + module.__name__, Path(module.__file__).resolve(), scope)
+          for module, scope in policy_modules),
+    )
+
+
+def protected_source_inventory(*, include_policy: bool) -> tuple[tuple[str, Path, str], ...]:
+    """Return the same source inventory used by the executable verifier.
+
+    This pre-seal startup preparation does not authorize source substitution,
+    rebaselining, or reduced measurement cadence.
+    """
+    return _source_registration_manifest(_policy_source_modules() if include_policy else ())
+
+
+def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = None) -> RuntimeCodeAuthority:
     """Seal selected, effective post-Phase-8 bindings before ASGI startup.
 
     Bootstrapping is strictly in the secure service, not interactive CLI.
@@ -205,21 +346,34 @@ def install(jk: Any) -> RuntimeCodeAuthority:
     if getattr(jk, _PHASE9B_MARKER, False):
         if isinstance(existing, RuntimeCodeAuthority):
             return existing
-        raise RuntimeCodeIntegrityUnavailable("Phase 9B installation marker inconsistent")
+        raise RuntimeCodeIntegrityUnavailable("Runtime Code Integrity installation marker inconsistent")
     if not getattr(jk, "_JACK_SOURCE_RUNTIME_ENFORCEMENT_INSTALLED", False):
-        raise RuntimeCodeIntegrityUnavailable("Phase 9B requires active Phase 8")
+        raise RuntimeCodeIntegrityUnavailable("Runtime Code Integrity requires active Source Drift Protection")
     if getattr(jk.APP, "middleware_stack", None) is not None:
-        raise RuntimeCodeIntegrityUnavailable("Phase 9B must install before ASGI startup")
+        raise RuntimeCodeIntegrityUnavailable("Runtime Code Integrity must install before ASGI startup")
 
     import jack_consequence_gate as consequence
     import jack_evidence_guard as evidence
     import jack_path_policy as path_policy
+    import jack_posix_paths as posix_paths
+    import jack_executor_contract as executor_contract
     import jack_responses_compat as responses
     import jack_source_drift_guard as source
     import jack_runtime_code_guard as code_guard
     import sys
 
+    if consolidated_source is not None and (
+        consolidated_source is not jk._JACK_SOURCE_AUTHORITY
+        or not isinstance(consolidated_source, RuntimeSourceAuthority)
+    ):
+        raise RuntimeCodeIntegrityUnavailable("consolidated source authority ownership mismatch")
+
     guard = RuntimeCodeAuthority()
+
+    def verify_source(*scopes: str) -> None:
+        if consolidated_source is not None:
+            consolidated_source.verify_for_scopes(*scopes)
+
     # Register the *effective* Phase-8 wrapped bindings first. These are
     # replaced below with Phase-9 wrappers; the final manifest is captured
     # only after the complete wrapping composition.
@@ -237,13 +391,16 @@ def install(jk: Any) -> RuntimeCodeAuthority:
     @wraps(original_run)
     async def guarded_run(*args: Any, **kwargs: Any) -> Any:
         guard.verify_for("model", "authority")
+        verify_source("model", "authority")
         result = await original_run(*args, **kwargs)
         guard.verify_for("model", "authority")
+        verify_source("model", "authority")
         return result
 
     @wraps(original_stream)
     async def guarded_stream(*args: Any, **kwargs: Any):
         guard.verify_for("model", "authority")
+        verify_source("model", "authority")
         # A confirmed code-integrity violation can also affect hidden
         # inference-stage tool actions. Merely draining the predecessor would
         # keep executing code whose authority cannot be trusted. Preserve the
@@ -252,7 +409,19 @@ def install(jk: Any) -> RuntimeCodeAuthority:
         try:
             async for chunk in source_stream:
                 guard.verify_for("model", "authority")
+                if consolidated_source is not None:
+                    if _consequential_stream_frame(chunk):
+                        verify_source("model", "authority")
+                    else:
+                        with consolidated_source.admit_scopes("model", "authority"):
+                            pass
                 yield chunk
+            verify_source("model", "authority")
+        except (RuntimeCodeIntegrityUnavailable, SourceAuthorityUnavailable) as exc:
+            note = getattr(jk.KERNEL, "_note_outer_stream_failure", None)
+            if callable(note):
+                note(exc)
+            raise
         finally:
             close = getattr(source_stream, "aclose", None)
             if callable(close):
@@ -263,28 +432,36 @@ def install(jk: Any) -> RuntimeCodeAuthority:
         # A model tool-call proposal is a future executor consequence; never
         # release it while the executor admission code cannot be trusted.
         guard.verify_for("model", "executor", "authority")
+        verify_source("model", "executor", "authority")
         result = original_tools(*args, **kwargs)
         guard.verify_for("model", "executor", "authority")
+        verify_source("model", "executor", "authority")
         return result
 
     @wraps(original_executor)
     def guarded_executor(*args: Any, **kwargs: Any) -> Any:
         guard.verify_for("executor", "authority")
+        verify_source("executor", "authority")
         result = original_executor(*args, **kwargs)
         guard.verify_for("executor", "authority")
+        verify_source("executor", "authority")
         return result
 
     @wraps(original_proxy)
     async def guarded_proxy(request: Any, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
         # The Pi proxy is an actual shared delegate for both status reads and
         # mutating operations. A GET is not independent of a mutated proxy.
-        if str(method).upper() == "POST" and str(path) == "/v1/tasks":
-            guard.verify_for("orchestration", "model", "executor", "authority")
-        else:
-            guard.verify_for("orchestration", "authority")
-        # Worker settlements already admitted before this call remain outside
-        # Jack's ability to revoke. Do not claim retroactive cancellation.
-        return await original_proxy(request, method, path, *args, **kwargs)
+        scopes = (("orchestration", "model", "executor", "authority")
+                  if str(method).upper() == "POST" and str(path) == "/v1/tasks"
+                  else ("orchestration", "authority"))
+        guard.verify_for(*scopes)
+        verify_source(*scopes)
+        result = await original_proxy(request, method, path, *args, **kwargs)
+        # A physical worker settlement is not rolled back by a release
+        # denial. Verify authority to publish it, never reissue the action.
+        guard.verify_for(*scopes)
+        verify_source(*scopes)
+        return result
 
     jk.KERNEL.run = guarded_run
     jk.KERNEL.stream = guarded_stream
@@ -301,17 +478,23 @@ def install(jk: Any) -> RuntimeCodeAuthority:
         ("executor-context", jk, "_phase4_executor_context_from_request", "model"),
         ("stream-public-release", jk, "_safe_public_stream", "model"),
         ("completion-envelope", jk, "completion_envelope", "model"),
+        ("tool-evidence-recover", jk, "recover_pi_tool_evidence", "model"),
+        ("tool-evidence-release", jk, "_project_tool_evidence_release", "model"),
+        ("tool-evidence-canary-scan", evidence, "_find_canary_in_evidence_value", "model"),
         ("kernel-run", jk.KERNEL, "run", "model"),
         ("kernel-stream", jk.KERNEL, "stream", "model"),
         ("tool-release", jk, "_phase4_partition_structured_tool_calls", "model"),
         ("executor-admission", jk, "_phase4_executor_admission_decision", "executor"),
         ("pi-control", jk, "_proxy_pi_control_request", "orchestration"),
         ("source-measure", source, "_measure_regular_file", "shared"),
+        ("source-sha256-stream", source, "_sha256_stream", "shared"),
         ("source-verify", jk._JACK_SOURCE_AUTHORITY, "verify_for_authority_boundary", "shared"),
         ("source-observe", jk._JACK_SOURCE_AUTHORITY, "verify_now", "shared"),
         ("path-represented", path_policy, "authorize_represented_path", "shared"),
         ("path-structured", path_policy, "authorize_structured_tool_call", "shared"),
         ("path-executor", path_policy, "authorize_executor_tool_call", "shared"),
+        ("debugging-tool-surface", jk, "_debugging_report_only_tool_surface", "model"),
+        ("debugging-tool-classification", jk, "_debugging_tool_is_direct_mutator", "model"),
         ("consequence", consequence, "evaluate_consequence", "shared"),
         ("responses-stream", responses, "_stream", "model"),
         ("responses-nonstream", responses, "_nonstream", "model"),
@@ -319,8 +502,12 @@ def install(jk: Any) -> RuntimeCodeAuthority:
         ("p9-check", code_guard.RuntimeCodeAuthority, "_check_locked", "shared"),
         ("p9-resolve", code_guard, "_resolve", "shared"),
         ("p9-measure", code_guard, "_function_shape", "shared"),
+        ("p9-live-shape", code_guard, "_live_shape", "shared"),
+        ("p9-structural-plan-match", code_guard, "_matches_shape_plan", "shared"),
         ("p9-route-snapshot", code_guard, "_route_snapshot", "shared"),
+        ("p9-handler-snapshot", code_guard, "_exception_handler_snapshot", "shared"),
         ("p9-route-classifier", sys.modules[__name__], "_http_authority_scopes", "shared"),
+        ("source-consequence-frame", sys.modules[__name__], "_consequential_stream_frame", "shared"),
         ("p9-asgi", Phase9BASGIGuard, "__call__", "shared"),
     ):
         guard.register(name=label, owner=owner, attribute=attr, scope=scope)
@@ -330,14 +517,41 @@ def install(jk: Any) -> RuntimeCodeAuthority:
         ("module-code-guard", code_guard, "shared"),
         ("module-phase9b-enforcement", sys.modules[__name__], "shared"),
         ("module-path-policy", path_policy, "shared"),
+        ("module-posix-paths", posix_paths, "shared"),
+        ("module-executor-contract", executor_contract, "shared"),
         ("module-consequence", consequence, "shared"),
         ("module-evidence", evidence, "shared"),
         ("module-responses", responses, "model"),
     ):
         guard.register_module(name=label, module_name=module.__name__, scope=scope)
 
+    # These are actual global/class delegates called by the release filter,
+    # rather than inferred dependencies based on a model's syntax. Protect
+    # their identities before either streaming boundary releases output.
+    for label, owner, attr in (
+        ("evidence-marker-feed", evidence.ReservedEvidenceMarkerFilter, "feed"),
+        ("evidence-marker-flush", evidence.ReservedEvidenceMarkerFilter, "flush"),
+        ("evidence-marker-classify", evidence.ReservedEvidenceMarkerFilter, "_classify_candidate"),
+        ("evidence-marker-whitespace", evidence.ReservedEvidenceMarkerFilter, "_skip_whitespace"),
+        ("text-quarantine-feed", evidence.StreamingIRQTextQuarantine, "feed"),
+        ("text-quarantine-flush", evidence.StreamingIRQTextQuarantine, "flush"),
+        ("sse-parse", evidence, "_parse_sse_object"),
+        ("sse-encode", evidence, "_encode_sse_object"),
+        ("sse-flush", evidence, "_flush_event"),
+        ("sse-template", evidence, "_chat_chunk_template"),
+        ("stream-tool-fragment-index", evidence, "resolve_tool_fragment_index"),
+        ("stream-reasoning-delta", evidence, "native_reasoning_delta"),
+    ):
+        guard.register(name=label, owner=owner, attribute=attr, scope="model")
+    for label, attr in (
+        ("evidence-marker-class", "ReservedEvidenceMarkerFilter"),
+        ("text-quarantine-class", "StreamingIRQTextQuarantine"),
+    ):
+        guard.register_holder(name=label, owner=evidence, attribute=attr, scope="model")
+
     for label, route in _selected_required_routes(jk):
-        scope = ("model" if label in ("chat", "responses") else
+        scope = ("model" if label in ("chat", "responses", "tool-evidence",
+                                      "health", "models", "backend-models") else
                  "executor" if label == "executor" else "orchestration")
         for attribute in ("endpoint", "app"):
             guard.register(name=f"route-{label}-{attribute}",
@@ -354,7 +568,8 @@ def install(jk: Any) -> RuntimeCodeAuthority:
     for route in tuple(jk.APP.routes):
         path = getattr(route, "path", None)
         methods = getattr(route, "methods", ()) or ()
-        if path not in OBSERVATION_PATHS or "GET" not in methods:
+        if not ((path in OBSERVATION_PATHS and "GET" in methods)
+                or (path == "/jack/tool-lifecycle/observe" and "POST" in methods)):
             continue
         if not all(callable(getattr(route, attr, None)) for attr in ("endpoint", "app")):
             raise RuntimeCodeIntegrityUnavailable("required observational route not measurable")
@@ -367,36 +582,69 @@ def install(jk: Any) -> RuntimeCodeAuthority:
             guard.register(name=f"route-observation-{safe_name}-dependent",
                            owner=dependency, attribute="call", scope="observation")
 
-    guard.register_source(name="source-phase9-code-guard",
-                          path=Path(code_guard.__file__).resolve(), scope="shared")
-    guard.register_source(name="source-phase9-enforcement",
-                          path=Path(__file__).resolve(), scope="shared")
-    # The experimental policy gates are composed before sealing. Keep the
-    # historical Phase 8 manifest frozen and extend this selected manifest.
-    if getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None:
+    # Pin the passive telemetry consumer as well as its HTTP route, where
+    # present on the real host. No model or executor dispatch is involved.
+    observer = getattr(jk, "TOOL_LIFECYCLE_OBSERVER", None)
+    if observer is not None:
+        guard.register_holder(name="lifecycle-observer-holder", owner=jk,
+                              attribute="TOOL_LIFECYCLE_OBSERVER", scope="observation")
+        guard.register(name="lifecycle-observe", owner=observer,
+                       attribute="observe", scope="observation")
+
+    # In secured composition the exact source inventory has one owner.
+    # Standalone executable authority retains its original source checks.
+    # Consolidation requires actual equal-or-stronger sealed coverage;
+    # do not silently skip a missing or differently scoped source.
+    secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
+    policy_modules = _policy_source_modules() if secured else ()
+    for label, path, scope in _source_registration_manifest(policy_modules):
+        if consolidated_source is None:
+            guard.register_source(name=label, path=path, scope=scope)
+        elif not consolidated_source.covers_source(path, scope):
+            raise RuntimeCodeIntegrityUnavailable("consolidated source inventory lacks required coverage")
+    if consolidated_source is not None:
+        for attribute in (
+            "verify_for_scopes", "admit_scopes", "_verify_scoped_locked",
+            "_selected_scopes", "_combined_state", "_suspend_unverified",
+        ):
+            guard.register(name="source-scoped-" + attribute,
+                           owner=consolidated_source, attribute=attribute, scope="shared")
+        guard.register_holder(name="consolidated-source-authority", owner=jk,
+                              attribute="_JACK_SOURCE_AUTHORITY", scope="shared")
+        loader_guard = getattr(jk, "_JACK_PROTECTED_SOURCE_LOADER", None)
+        if secured and not isinstance(loader_guard, source.ProtectedSourceLoadGuard):
+            raise RuntimeCodeIntegrityUnavailable("protected source loading guard unavailable")
+        if loader_guard is not None:
+            guard.register_holder(name="protected-source-loader", owner=jk,
+                                  attribute="_JACK_PROTECTED_SOURCE_LOADER", scope="shared")
+            for attr in ("find_spec", "audit"):
+                guard.register(name="protected-source-loader-" + attr,
+                               owner=loader_guard, attribute=attr, scope="shared")
+            guard.register(name="protected-source-execution-path", owner=source,
+                           attribute="_canonical_execution_path", scope="shared")
+            for module_name, module_scope in loader_guard.module_scopes:
+                guard.register_module(name="source-loaded-" + module_name,
+                                      module_name=module_name, scope=module_scope)
+    if secured:
         import jack_policy_integrity as static
         import jack_phase10_path_enforcement as path_gate
-        import jack_phase10_canary_enforcement as canary_gate
-        import jack_phase10_credential_enforcement as credential_gate
         import jack_phase10_dynamic_authority as dynamic
         import jack_phase11_privacy as privacy
         import jack_credential_guard as credential
-        for module, scope in (
-            (static, "shared"), (path_gate, "shared"),
-            (canary_gate, "model"), (credential_gate, "authority"),
-            (dynamic, "authority"), (privacy, "shared"),
-            (credential, "authority"),
-        ):
+        import jack_credential_resource_guard as resource
+        import jack_diagnostic_guard as diagnostic
+        import jack_tool_recovery as recovery
+        import deep_reasoning_pi_stream as reasoning_stream
+        for module, scope in policy_modules:
             guard.register_module(name="module-" + module.__name__,
                                   module_name=module.__name__, scope=scope)
-            guard.register_source(name="source-" + module.__name__,
-                                  path=Path(module.__file__).resolve(), scope=scope)
         for name, owner, attr, scope in (
             ("pending-authority-holder", jk.KERNEL, "_pending_authority", "authority"),
             ("pending-live-map-holder", jk.KERNEL, "_pending_tool_resumes", "authority"),
             ("pending-lock-holder", jk.KERNEL, "_pending_tool_resume_lock", "authority"),
             ("privacy-holder", jk, "_JACK_DIAGNOSTIC_PRIVACY", "shared"),
             ("privacy-values", jk._JACK_DIAGNOSTIC_PRIVACY, "_values", "shared"),
+            ("privacy-fragments", jk._JACK_DIAGNOSTIC_PRIVACY, "_fragments", "shared"),
             ("path-authority-holder", jk, "_JACK_PHASE10_PATH_AUTHORITY", "shared"),
             ("canary-authority-holder", jk, "_JACK_PHASE10_CANARY_AUTHORITY", "model"),
             ("credential-authority-holder", jk, "_JACK_PHASE10_CREDENTIAL_AUTHORITY", "authority"),
@@ -417,6 +665,9 @@ def install(jk: Any) -> RuntimeCodeAuthority:
             ("canary-stream-detect", evidence.StreamingCanaryDetector, "feed_detection", "model"),
             ("canary-stream-flush", evidence.StreamingCanaryDetector, "flush_safe", "model"),
             ("canary-stream-guard", evidence, "_guarded_stream", "model"),
+            ("reasoning-stream-interrupt", reasoning_stream, "interrupt_current_reasoning_stream", "model"),
+            ("reasoning-stream-settle", reasoning_stream, "settle_interrupted_reasoning_stream", "model"),
+            ("reasoning-stream-owner", reasoning_stream, "bind_reasoning_resume_owner", "model"),
             ("canary-release-value", evidence, "_find_canary_in_release_value", "model"),
             ("canary-nonstream-result", evidence, "_find_canary_in_nonstream_result", "model"),
             ("policy-verify", static.RuntimePolicyAuthority, "verify_for", "shared"),
@@ -427,6 +678,12 @@ def install(jk: Any) -> RuntimeCodeAuthority:
             ("pending-verify", dynamic.PendingAuthority, "verify", "authority"),
             ("pending-digest", dynamic.PendingAuthority, "_digest", "authority"),
             ("pending-material", dynamic, "_material", "authority"),
+            ("pending-recovery-material", dynamic, "_recovery_material", "authority"),
+            ("tool-recovery-fail", recovery.ToolRecoveryState, "fail", "model"),
+            ("tool-recovery-progress", recovery.ToolRecoveryState, "progress", "model"),
+            ("tool-recovery-observed-return", recovery.ToolRecoveryState, "observed_return", "model"),
+            ("tool-recovery-reset-streak", recovery.ToolRecoveryState, "_reset_failure_streak", "model"),
+            ("tool-outcome", jk, "reported_tool_outcome", "model"),
             ("pending-register", dynamic.PendingAuthority, "register", "authority"),
             ("pending-transition", dynamic.PendingAuthority, "transition", "authority"),
             ("pending-retire", dynamic.PendingAuthority, "retire", "authority"),
@@ -439,11 +696,16 @@ def install(jk: Any) -> RuntimeCodeAuthority:
             ("pending-admission", jk.KERNEL, "_phase4_pending_tool_call_snapshot", "executor"),
             ("pending-consume", jk.KERNEL, "_consume_pending_tool_resume", "model"),
             ("pending-create", jk.KERNEL, "_register_stage_tool_resume", "model"),
+            ("credential-resource-fact", resource, "fact_for_canonical_target", "authority"),
+            ("credential-resource-snapshot", path_gate, "_resource_policy_snapshot", "authority"),
+            ("credential-match", credential.RuntimeCredentialPolicy, "find", "authority"),
+            ("diagnostic-policy-match", diagnostic, "_policy_match", "shared"),
             ("credential-post", jk.BACKEND._client, "post", "model"),
             ("credential-build", jk.BACKEND._client, "build_request", "model"),
             ("credential-publish", jk.OrchestrationEventHub, "_publish", "orchestration"),
             ("privacy-redact", privacy.PrivacyBoundary, "redact", "shared"),
             ("privacy-match", privacy.PrivacyBoundary, "_contains", "shared"),
+            ("privacy-fragment-match", privacy.PrivacyBoundary, "_contains_fragment", "shared"),
             ("privacy-archive", privacy.PrivacyBoundary, "permits_archive", "shared"),
             ("privacy-diagnostic", privacy.PrivacyBoundary, "permits_diagnostic", "shared"),
             ("privacy-text-sink", jk, "_diagnostic_text", "shared"),
@@ -455,12 +717,19 @@ def install(jk: Any) -> RuntimeCodeAuthority:
             guard.register(name=label, owner=owner, attribute=attr, scope=scope)
 
     guard.register_route_table(name="all-http-routes", app=jk.APP)
+    guard.register_exception_handlers(name="http-exception-handlers", app=jk.APP)
     guard.seal()
+    if consolidated_source is not None:
+        consolidated_source.verify_for_authority_boundary()
 
     # The *outer* HTTP guard makes it impossible to defeat request/response
     # checks just by swapping jk.KERNEL.run in an otherwise unchanged APP.
     # ASGI wrapping itself remains inside the same interpreter trust domain.
-    jk.APP.add_middleware(Phase9BASGIGuard, authority=guard)
+    jk.APP.add_middleware(
+        Phase9BASGIGuard, authority=guard,
+        note_stream_failure=getattr(jk.KERNEL, "_note_outer_stream_failure", None),
+        consolidated_source=consolidated_source,
+    )
     jk._JACK_RUNTIME_CODE_AUTHORITY = guard
     setattr(jk, _PHASE9B_MARKER, True)
     return guard

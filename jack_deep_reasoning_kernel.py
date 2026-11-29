@@ -9,6 +9,7 @@ separately from client-provided conversation data. Pi live reasoning and a one-h
 from __future__ import annotations
 
 import copy
+from contextlib import aclosing
 import json
 import os
 import re
@@ -486,8 +487,9 @@ def install_deep_reasoning(kernel: Any, namespace: Any) -> None:
     # Pi receives native reasoning deltas live. It never receives provisional
     # stage answers, unapproved tool calls, or cross-stage reasoning as input.
     async def pi_stream(request_body: dict[str, Any]):
-        async for frame in deep_reasoning_pi_stream(kernel, request_body, namespace):
-            yield frame
+        async with aclosing(deep_reasoning_pi_stream(kernel, request_body, namespace)) as source:
+            async for frame in source:
+                yield frame
 
     # Pi context accounting is a mode-local response projection, never a model input.
     from jack_deep_reasoning_usage import install_deep_reasoning_usage

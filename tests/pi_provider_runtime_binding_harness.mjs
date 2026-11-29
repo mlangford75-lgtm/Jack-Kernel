@@ -32,7 +32,13 @@ let activeMode = "agentic";
 let activeEffort = "xhigh";
 let mockLoadedContext = 16384;
 let mockMaxContext = 32768;
+let mockVision = false;
+let identityStatus = 200;
+let modelMetadataStatus = 200;
+let standardContext = 0;
+let legacyHealthRequests = 0;
 const lifecycleReports = [];
+const healthAuth = [];
 const server = http.createServer(async (req, res) => {
   if (req.url === "/jack/tool-lifecycle/observe" && req.method === "POST") {
     const parts = [];
@@ -43,25 +49,45 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   res.setHeader("Content-Type", "application/json");
-  if (req.url === "/health") {
+  if (req.url === "/health" || req.url === "/jack/runtime-identity") {
+    if (req.url === "/health") legacyHealthRequests++;
+    if (req.url === "/jack/runtime-identity" && identityStatus !== 200) {
+      res.statusCode = identityStatus;
+      res.end(JSON.stringify({error: "identity unavailable"}));
+      return;
+    }
+    healthAuth.push(req.headers.authorization);
     res.end(JSON.stringify({
       runtime_id: healthRuntimeId,
       lane_id: "lane-agentic-01",
       reasoning_level: activeMode === "agentic" ? "Agentic" : activeMode,
       runtime_identity: {
         mode: activeMode,
-        flow: ["extended_initial"],
-        stage_controls: { extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort } },
+        flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
+        stage_controls: {
+          extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort },
+          ...(activeMode === "coder" ? { coder_planner: { thinking: false, allow_tools: true } } : {}),
+        },
       },
     }));
     return;
   }
+  if (req.url === "/v1/models") {
+    res.end(JSON.stringify({ data: [{ id: "test-model", context_length: standardContext }] }));
+    return;
+  }
   if (req.url === "/api/v1/models") {
+    if (modelMetadataStatus !== 200) {
+      res.statusCode = modelMetadataStatus;
+      res.end(JSON.stringify({ error: "metadata unavailable" }));
+      return;
+    }
     res.end(JSON.stringify({
       models: [{
         key: "test-model",
         display_name: "Test Model",
         max_context_length: mockMaxContext,
+        capabilities: {vision: mockVision},
         loaded_instances: [{ config: { context_length: mockLoadedContext } }],
       }],
     }));
@@ -91,7 +117,14 @@ fs.copyFileSync(source, modulePath);
 
 const handlers = new Map();
 const registrations = [];
+let activeTools = ["read", "bash", "write"];
+let toolRegistry = ["read", "bash", "write", "ls", "find", "grep"].map(name => ({
+  name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
+}));
 const pi = {
+  getActiveTools: () => [...activeTools],
+  getAllTools: () => toolRegistry,
+  setActiveTools: (names) => { activeTools = [...names]; },
   registerProvider(name, provider) {
     registrations.push({ name, provider });
   },
@@ -184,6 +217,26 @@ assert.equal(JSON.stringify(observed).includes("still-running"), false,
   "No output or arguments may enter telemetry");
 console.log("Pi universal tool lifecycle observation: PASS");
 
+// Genuine registered Pi inspection tools are enabled for the Coder runtime.
+activeMode = "coder";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find", "grep"]);
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.equal(new Set(activeTools).size, activeTools.length, "Repeated turns must not duplicate tools");
+activeMode = "agentic";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original tool selection outside Coder");
+toolRegistry = toolRegistry.map(tool => tool.name === "grep"
+  ? {...tool, sourceInfo: {source: "extension", path: "/custom/grep.ts"}} : tool);
+activeMode = "coder";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
+  "Do not auto-activate unknown or third-party tools by name");
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Do not alter other providers");
+activeMode = "agentic";
+console.log("Pi Coder native inspection availability: PASS");
+
 // Provider refresh follows host-owned stage capability, not display label.
 activeThinking = false;
 activeMode = "off";
@@ -205,6 +258,10 @@ for (const fn of handlers.get("before_agent_start") || []) await fn({});
 assert.equal(registrations.at(-1).provider.models[0].reasoning, true);
 assert.equal(registrations.at(-1).provider.models[0].thinkingLevelMap.xhigh, undefined,
   "Medium mode must not claim to support a host xhigh stage");
+
+// A routine refresh preserves existing tool outcome ownership.
+assert.equal((handlers.get("before_provider_request") || [])
+  .map(fn => fn(outgoing, outcomeCtx)).filter(Boolean).length, 1);
 
 // The matching model may not be registered if the runtime identity changes.
 
@@ -262,6 +319,71 @@ for (const fn of handlers.get("before_agent_start") || []) {
 assert.equal(registrations.length, previousCount,
   "Missing context metadata must not register an invalid model");
 
+// A verified, unchanged runtime binding survives optional metadata failure.
+const headerEvent = {headers: {}};
+for (const fn of handlers.get("before_provider_headers") || []) await fn(headerEvent, { ...outcomeCtx, cwd: tempHome });
+assert.equal(headerEvent.headers["X-Jack-Executor-Runtime-Id"], "runtime-agentic-01");
+assert.equal((handlers.get("before_provider_request") || [])
+  .map(fn => fn(outgoing, outcomeCtx)).filter(Boolean).length, 0,
+  "Outcomes recorded before a runtime identity failure must not be reused");
+// Standard OpenAI model metadata may be available independently.
+modelMetadataStatus = 503;
+standardContext = 24576;
+const beforeFallback = registrations.length;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeFallback + 1);
+assert.equal(registrations.at(-1).provider.models[0].contextWindow, standardContext);
+standardContext = 0;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeFallback + 1);
+const fallbackHeaders = { headers: {} };
+for (const fn of handlers.get("before_provider_headers") || []) await fn(fallbackHeaders, { ...outcomeCtx, cwd: tempHome });
+assert.equal(fallbackHeaders.headers["X-Jack-Executor-Runtime-Id"], "runtime-agentic-01");
+modelMetadataStatus = 200;
 console.log("Pi context boundary tests: PASS");
+
+// Explicit environment references must resolve before any network request.
+// A missing token must not be forwarded as a literal or as no authentication.
+mockLoadedContext = 8192;
+mockMaxContext = 32768;
+const envName = "JACK_TEST_PROVIDER_TOKEN_REFERENCE";
+fs.writeFileSync(path.join(cfgDir, "jack-kernel.json"),
+  JSON.stringify({url: "http://127.0.0.1:65530", token: "$" + envName}), "utf8");
+delete process.env[envName];
+const beforeUnresolved = registrations.length;
+const beforeUnresolvedRequests = healthAuth.length;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeUnresolved);
+assert.equal(healthAuth.length, beforeUnresolvedRequests);
+process.env[envName] = "";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeUnresolved);
+assert.equal(healthAuth.length, beforeUnresolvedRequests);
+process.env[envName] = "synthetic-test-token";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeUnresolved + 1);
+assert.equal(registrations.at(-1).provider.apiKey, "synthetic-test-token");
+assert.equal(healthAuth.at(-1), "Bearer synthetic-test-token");
+delete process.env[envName];
+console.log("Pi explicit environment reference resolution: PASS");
+// Vision is advertised only when the resolved provider reports support.
+fs.writeFileSync(path.join(cfgDir, "jack-kernel.json"), JSON.stringify({}), "utf8");
+mockVision = true;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.deepEqual(registrations.at(-1).provider.models[0].input, ["text", "image"]);
+mockVision = "true";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.deepEqual(registrations.at(-1).provider.models[0].input, ["text"]);
+// Authorization failures never fall back to the old health endpoint.
+identityStatus = 401;
+const priorLegacy = legacyHealthRequests;
+const priorRegistrations = registrations.length;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(legacyHealthRequests, priorLegacy);
+assert.equal(registrations.length, priorRegistrations);
+identityStatus = 404;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(legacyHealthRequests, priorLegacy + 1);
+assert.equal(registrations.length, priorRegistrations + 1);
 await new Promise((resolve) => server.close(resolve));
 console.log("Pi provider runtime binding harness: PASS");
