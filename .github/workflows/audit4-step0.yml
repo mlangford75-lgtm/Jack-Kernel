@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: audit4-step0-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: audit4-step0-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
 
 jobs:
   baseline:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        qualification: [defects, quick-performance]
+        qualification: [defects, quick-performance, full-performance]
     defaults:
       run:
         shell: pwsh
@@ -85,6 +85,18 @@ jobs:
         if: matrix.qualification == 'quick-performance'
         run: |
           python scripts/qualify_streaming_baseline.py --quick --compare-unsecured --output bench_results/step0_quick.json 2>&1 | Tee-Object bench_results/step0_quick.log
+          exit $LASTEXITCODE
+      - name: Record host and qualification configuration
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force bench_results | Out-Null
+          $cpu = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed
+          $os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, TotalVisibleMemorySize
+          @{ cpu = @($cpu); os = $os; runner_os = $env:RUNNER_OS; runner_arch = $env:RUNNER_ARCH; qualification = '${{ matrix.qualification }}'; run_id = $env:GITHUB_RUN_ID } | ConvertTo-Json -Depth 5 | Set-Content bench_results/host.json
+      - name: Full-rate direct, secured and isolated unsecured comparison
+        if: matrix.qualification == 'full-performance'
+        run: |
+          python scripts/qualify_streaming_baseline.py --compare-unsecured --output bench_results/step0_full.json 2>&1 | Tee-Object bench_results/step0_full.log
           exit $LASTEXITCODE
       - name: Verify tracked production tree remains unchanged
         if: always()
