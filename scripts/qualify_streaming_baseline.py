@@ -522,14 +522,28 @@ def _run_microbench_worker(canary_count: int, iterations: int) -> int:
         from jack_stage1_cache_stability import Stage1CacheStabilizer
 
         jk._install_bundled_runtime_extensions()
-        source_auth = p8.install(jk, launch_entrypoint_path=Path(entry.__file__).resolve())
+        # Baseline reproductions retain their original composition. Candidate
+        # profiling uses the same inventory and loading safeguards as secured
+        # startup, without the periodic worker perturbing component timings.
+        candidate = os.environ.get("JACK_AUDIT4_CANDIDATE") == "1"
+        if candidate:
+            inventory = p9b.protected_source_inventory(include_policy=True)
+            source_auth = p8.install(jk, launch_entrypoint_path=Path(entry.__file__).resolve(),
+                                     extra_components=inventory)
+        else:
+            source_auth = p8.install(jk, launch_entrypoint_path=Path(entry.__file__).resolve())
         entry._install_phase8_ledger_observer(jk, source_auth)
+        if candidate:
+            p8.install_protected_source_loading(jk, source_auth)
         p8.activate_runtime_enforcement(jk, source_auth, start_periodic=False)
         path_guard = p10_path.install(jk)
         canary_guard = p10_canary.install(jk)
         cred_guard = p10_cred.install(jk)
         privacy_boundary = p11.install(jk)
-        code_guard = p9b.install(jk)
+        code_guard = (p9b.install(jk, consolidated_source=source_auth)
+                      if candidate else p9b.install(jk))
+        if candidate and code_guard._sources:
+            raise RuntimeError("Candidate microbenchmark did not use consolidated source authority")
 
         def measure_us(fn, count: int) -> Dict[str, float]:
             for _ in range(3):
@@ -592,7 +606,9 @@ def _run_microbench_worker(canary_count: int, iterations: int) -> int:
         # --- Subsystem 2: Phase 8 Source Drift Protection ---
         p8_boundary = measure_us(source_auth.verify_for_authority_boundary, max(20, iterations // 2))
         def p8_admit():
-            with source_auth.admit():
+            admission = (source_auth.admit_scopes("model", "authority")
+                         if candidate else source_auth.admit())
+            with admission:
                 pass
         p8_admit_us = measure_us(p8_admit, max(200, iterations * 4))
 
@@ -1208,7 +1224,7 @@ def _spawn_jack_server(
     reasoning_level: str = "x-high",
     agentic_profile: str = "balanced",
     canary_count: int = 1,
-    cache_byte_diag: str = "1",
+    cache_byte_diag: Optional[str] = None,
     max_concurrent: int = 1,
     lag_report: Optional[Path] = None,
 ) -> Tuple[subprocess.Popen, str]:
@@ -1228,7 +1244,8 @@ def _spawn_jack_server(
         "JACK_FORENSIC_ARCHIVE_MODE": "off",
         "JACK_MAX_CONCURRENT": str(max_concurrent),
         "JACK_LOG_LEVEL": "WARNING",
-        "JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS": cache_byte_diag,
+        "JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS": (cache_byte_diag if cache_byte_diag is not None
+                                               else ("0" if os.environ.get("JACK_AUDIT4_CANDIDATE") == "1" else "1")),
         "JACK_CANARY_POLICY_JSON": _build_canary_policy_json(canary_count),
         "JACK_RUNTIME_REGISTRY_DIR": str(tmp_dir / f"runtimes_{jack_port}"),
         "JACK_AUTHORITY_LEDGER_DIR": str(tmp_dir / f"ledger_{jack_port}"),
@@ -1260,7 +1277,13 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
     print(f"  Target commit : {git_info['target_commit']}", flush=True)
     print(f"  Actual HEAD   : {git_info['actual_head']} (match={git_info['matches_target_commit']})", flush=True)
     print(f"  Tracked clean : {git_info['production_tree_clean']} (modified={git_info['tracked_modified_files']})", flush=True)
-    if not args.allow_other_commit:
+    if args.candidate_commit:
+        if (git_info["actual_head"] != args.candidate_commit or not git_info["production_tree_clean"]):
+            raise RuntimeError("Candidate qualification requires the exact clean requested commit")
+        if args.compare_unsecured:
+            raise RuntimeError("Candidate qualification uses only secured endpoints")
+        os.environ["JACK_AUDIT4_CANDIDATE"] = "1"
+    elif not args.allow_other_commit:
         if not git_info["matches_target_commit"]:
             raise RuntimeError(
                 f"HEAD ({git_info['actual_head']}) does not match required target commit {TARGET_COMMIT}. "
@@ -1273,7 +1296,8 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
             )
 
     results: Dict[str, Any] = {
-        "schema": "jack.step0.streaming_qualification.v3",
+        "schema": ("jack.audit4.candidate_qualification.v1" if args.candidate_commit
+                   else "jack.step0.streaming_qualification.v3"),
         "complete": False,
         "workload_errors": {},
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1389,29 +1413,41 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
             await _wait_http_ready(f"http://127.0.0.1:{mock_port}/v1/models")
             mock_url = f"http://127.0.0.1:{mock_port}"
 
-            rates = [100, 300, 0] if args.quick else [50, 100, 200, 300, 500, 0]
+            rates = ([100, 300, 0] if args.quick else [50, 100, 200, 300, 500, 0])
+            if args.candidate_commit and not args.quick:
+                rates.insert(-1, 1000)
             w1_tokens = 300 if args.quick else 1000
             w1_results: Dict[str, Any] = {}
             results["end_to_end"]["W1_throughput"] = w1_results
 
-            async def run_w1_on(label: str, url: str, api_key: Optional[str], pid: Optional[int]) -> Dict[str, Any]:
+            async def run_w1_on(label: str, url: str, api_key: Optional[str], pid: Optional[int],
+                                *, endpoint: str = "/v1/chat/completions") -> Dict[str, Any]:
                 out = {}
                 w1_results[label] = out
-                for rate in rates:
-                    req_id = f"w1_{label}_{rate}"
+                schedule = [(rate, 1) for rate in rates]
+                if args.candidate_commit and not args.quick:
+                    schedule.extend((rate, 2) for rate in (300, 500, 1000))
+                for rate, repeat in schedule:
+                    req_id = f"w1_{label}_{rate}_{repeat}" if args.candidate_commit else f"w1_{label}_{rate}"
                     spec = {"req_id": req_id, "rate_tps": rate, "reasoning_words": 0, "content_tokens": w1_tokens}
                     before = _proc_counters(pid) if pid else {}
                     res = await _stream_chat_request(
-                        url, api_key, [{"role": "user", "content": f"BENCH_SPEC={json.dumps(spec)}"}]
+                        url, api_key, [{"role": "user", "content": f"BENCH_SPEC={json.dumps(spec)}"}],
+                        endpoint=endpoint,
                     )
                     after = _proc_counters(pid) if pid else {}
                     deltas = _counter_delta(before, after) if pid else {}
                     _require_mock_output(res, content_chunks=w1_tokens)
                     tps = round(w1_tokens / max(1e-6, res["stream_elapsed_s"]), 1)
                     key = "burst" if rate == 0 else f"{rate}_tps"
+                    if repeat > 1:
+                        key += f"_repeat_{repeat}"
                     out[key] = {
                         "target_tps": rate,
+                        "repeat": repeat,
+                        "endpoint": endpoint,
                         "achieved_tps": tps,
+                        "client_total_elapsed_s": res["total_elapsed_s"],
                         "ttft_ms": res["ttft_ms"],
                         "stream_elapsed_s": res["stream_elapsed_s"],
                         "sse_frames": res["sse_frames"],
@@ -1427,7 +1463,8 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                     )
                 return out
 
-            w1_results["direct_backend"] = await run_w1_on("direct", mock_url, None, None)
+            if not args.candidate_commit:
+                w1_results["direct_backend"] = await run_w1_on("direct", mock_url, None, None)
 
             sec_port = _free_port()
             sec_proc, sec_key = _spawn_jack_server(
@@ -1438,6 +1475,9 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                 await _wait_http_ready(f"http://127.0.0.1:{sec_port}/health", headers={"Authorization": f"Bearer {sec_key}"})
                 sec_url = f"http://127.0.0.1:{sec_port}"
                 w1_results["secured_jack"] = await run_w1_on("secured_jack", sec_url, sec_key, sec_proc.pid)
+                if args.candidate_commit:
+                    await run_w1_on("secured_x_high_responses", sec_url, sec_key, sec_proc.pid,
+                                    endpoint="/v1/responses")
 
                 # W2a (10,000 verified completed words) and W2b (36,000 verified completed words)
                 w2_results = {}
@@ -1568,6 +1608,22 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
             finally:
                 sec_proc.terminate()
                 sec_proc.wait(timeout=10)
+
+            if args.candidate_commit:
+                off_port = _free_port()
+                off_proc, off_key = _spawn_jack_server(
+                    jack_port=off_port, mock_port=mock_port, tmp_dir=tmp_dir,
+                    secured=True, reasoning_level="off", canary_count=1,
+                )
+                try:
+                    off_url = f"http://127.0.0.1:{off_port}"
+                    await _wait_http_ready(f"{off_url}/health", headers={"Authorization": f"Bearer {off_key}"})
+                    await run_w1_on("secured_off_chat", off_url, off_key, off_proc.pid)
+                    await run_w1_on("secured_off_responses", off_url, off_key, off_proc.pid,
+                                    endpoint="/v1/responses")
+                finally:
+                    off_proc.terminate()
+                    off_proc.wait(timeout=10)
 
             if args.compare_unsecured:
                 unsec_port = _free_port()
@@ -1834,6 +1890,7 @@ def main() -> int:
     parser.add_argument("--quick", action="store_true", help="Run a shorter qualification pass")
     parser.add_argument("--compare-unsecured", action="store_true", help="Also benchmark --unsecured-test-serve")
     parser.add_argument("--allow-other-commit", action="store_true", help="Allow running on commits other than Step 0 baseline")
+    parser.add_argument("--candidate-commit", help="Qualify an exact clean secured candidate; no historical comparisons")
     parser.add_argument("--output", type=Path, default=None, help="Path to write JSON report")
     args = parser.parse_args()
 
