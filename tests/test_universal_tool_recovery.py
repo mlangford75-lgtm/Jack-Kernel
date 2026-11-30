@@ -381,6 +381,9 @@ def test_active_tool_checkpoints_preserve_complete_native_prefix(
             "properties": {"path": {"type": "string"}},
             "required": ["path"]}}}]
     h = [{"role": "user", "content": "Inspect the project."}]
+    if k.ULTRA_MODE:
+        # A real Synthesis continuation already has its opening bridge.
+        k._append_ultra_stage_generation_trigger(h, stage)
     results = [
         "first source\n" + "α full evidence\n" * 2000,
         "missing file\n" + "complete failure detail\n" * 100,
