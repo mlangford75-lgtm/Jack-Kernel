@@ -53,8 +53,8 @@ def main():
     assert standard.CFG.agent_base_url == "http://127.0.0.1:8001/v1"
     assert standard.BACKEND_PRESETS["custom"]["base_url"] == "http://127.0.0.1:8000/v1"
     assert standard.CODE_DEBUGGING_MODE and deep.CODE_DEBUGGING_MODE
-    assert standard.ACTIVE_REASONING_PROFILE["label"] == "Code Debugging"
-    assert deep.ACTIVE_REASONING_PROFILE["label"] == "Code Debugging (Deep)"
+    assert standard.ACTIVE_REASONING_PROFILE["label"] == "Debugger"
+    assert deep.ACTIVE_REASONING_PROFILE["label"] == "Debugger (Deep)"
     assert standard.DEBUGGING_REASONING_EFFORT == "medium"
     assert deep.DEBUGGING_REASONING_EFFORT == "xhigh"
 
