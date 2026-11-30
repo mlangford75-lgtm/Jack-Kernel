@@ -645,6 +645,10 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     monkeypatch.setattr(k, "_cli_input", lambda _: next(answers))
     k._edit_reasoning(cfg)
     assert "  1) Flash (Default)" in output and "  2) Balanced" in output and "  3) Thorough" in output
+    assert "  6) Coder (Qwen 3.6-4.0) (Experimental)" in output
+    assert "  7) Debugger" in output
+    assert "  8) Debugger (Deep)" in output
+    assert "Coder (Qwen 3.6-4.0) (Experimental) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
     assert not any("retain the xhigh reasoning instruction" in row for row in output)
     assert cfg["agentic_profile"] == "coder"
