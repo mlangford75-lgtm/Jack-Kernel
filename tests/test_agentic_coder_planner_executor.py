@@ -71,9 +71,12 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert "Coder must independently evaluate the plan, correct inaccurate assumptions, choose suitable authorized tools, and adapt implementation details to the actual environment." in k.CODER_EXECUTOR_PROMPT
     assert "If the plan is incomplete, keep its useful details" in k.CODER_EXECUTOR_PROMPT
     assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
-    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your architectural plan." in k.CODER_PLANNER_PROMPT
-    assert "Clearly communicate the authenticated user's authorized request to Coder." in k.CODER_PLANNER_PROMPT
-    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Plan", "Delegate"):
+    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your plan." in k.CODER_PLANNER_PROMPT
+    assert "Deliver a natural-language plan that enables Coder" in k.CODER_PLANNER_PROMPT
+    assert "Interpret the authenticated user request and develop an actionable architectural plan." in k.CODER_PLANNER_PROMPT
+    assert "Make the plan concise when the task is straightforward." in k.CODER_PLANNER_PROMPT
+    assert "recommend a concrete technical design" not in k.CODER_PLANNER_PROMPT
+    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Specify", "Delegate"):
         assert f"- {responsibility}:" in k.CODER_PLANNER_PROMPT
     assert "Leave implementation-level decisions, execution, testing, correction and final delivery to Coder." in k.CODER_PLANNER_PROMPT
     assert "Examples of task interpretation and delegation:" not in k.CODER_PLANNER_PROMPT
