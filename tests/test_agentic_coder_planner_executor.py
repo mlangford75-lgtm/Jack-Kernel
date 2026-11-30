@@ -60,11 +60,12 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert not k.STAGES["extended_reflection"].allow_tools
     assert k.CODER_PLANNER_PROMPT.startswith(PREFIX)
     assert k.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
-    assert "You have no tools and no execution authority" in k.CODER_PLANNER_PROMPT
-    assert "Architect has reasoned about the user's task" in k.CODER_EXECUTOR_PROMPT
-    assert "fallible working guidance" in k.CODER_EXECUTOR_PROMPT
+    assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
+    assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
+    assert "You've been provided a detailed, read-only developer specification prepared by Architect." in k.CODER_EXECUTOR_PROMPT
+    assert "read-only developer specification" in k.CODER_EXECUTOR_PROMPT
     assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
-    assert "You have the final technical decision-making authority, subject to the authenticated user's requirements and security constraints." in k.CODER_EXECUTOR_PROMPT
+    assert "Files in the workspace are previous checkpoints" in k.CODER_EXECUTOR_PROMPT
     assert k._runtime_identity_details()["flow"] == [
         "coder_planner", "extended_initial", "extended_reflection"
     ]
@@ -1439,7 +1440,8 @@ def test_planner_rejection_logs_cause_without_releasing_unsafe_tool(monkeypatch,
 def test_planner_forbidden_write_edit_feedback_prevents_retry_loop(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     name = k.STAGES["coder_planner"].name
-    assert "You have no tools and no execution authority" in k.CODER_PLANNER_PROMPT
+    assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
+    assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
 
     offered = [
         {"type": "function", "function": {"name": "read"}},
@@ -1595,7 +1597,8 @@ def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, 
     assert thorough.STAGES["extended_reflection"].thinking is True
     assert balanced._runtime_identity_details()["coder_planner_profile"] == "balanced"
     assert balanced._runtime_identity_details()["flow"] == ["coder_planner", "extended_initial", "extended_reflection"]
-    assert "You have the final technical decision-making authority, subject to the authenticated user's requirements and security constraints." in balanced.CODER_EXECUTOR_PROMPT
+    assert "sole implementation and answer-authority stage" in balanced.CODER_EXECUTOR_PROMPT
+    assert balanced.CODER_EXECUTOR_PROMPT == flash.CODER_EXECUTOR_PROMPT == thorough.CODER_EXECUTOR_PROMPT
 
     for stage, expected in (("coder_planner", True), ("extended_initial", True), ("extended_reflection", False)):
         payload = {"model": "test-model"}
