@@ -3607,7 +3607,7 @@ CODER_EXECUTOR_PROMPT = (
     "Preserve existing useful work; do not duplicate inspections or edits without a reason. Investigate uncertainties, correct wrong assumptions, implement with authorized tools, and verify the actual result. Never silently discard an explicit user requirement.\n\n"
     "If the spec is partial, keep its useful details and complete the task from the original authenticated request.\n\n"
     "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work. Preserve useful existing functionality and build upon completed work.\n\n"
-    "You are continuing the authenticated user's task; produce the final response only after carrying out and verifying the necessary work."
+    "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations."
 )
 
 _CODER_PLANNER_READ_TOOLS = frozenset({"read", "ls", "glob", "find", "grep"})
