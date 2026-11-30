@@ -65,7 +65,15 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert "You've been provided a detailed, read-only developer specification prepared by Architect." in k.CODER_EXECUTOR_PROMPT
     assert "read-only developer specification" in k.CODER_EXECUTOR_PROMPT
     assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
-    assert "Files in the workspace are previous checkpoints" in k.CODER_EXECUTOR_PROMPT
+    assert "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work." in k.CODER_EXECUTOR_PROMPT
+    assert "Distinguish verified tool evidence from architectural judgment, assumptions and unverified claims. Reuse verified evidence and independently verify uncertainties." in k.CODER_EXECUTOR_PROMPT
+    assert "Improve upon Architect's design when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
+    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your architectural specification." in k.CODER_PLANNER_PROMPT
+    assert "Clearly communicate the authenticated user's authorized request to Coder." in k.CODER_PLANNER_PROMPT
+    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Specify", "Delegate"):
+        assert f"- {responsibility}:" in k.CODER_PLANNER_PROMPT
+    assert "Leave implementation-level decisions, execution, testing, correction and final delivery to Coder." in k.CODER_PLANNER_PROMPT
+    assert "Examples of task interpretation and delegation:" not in k.CODER_PLANNER_PROMPT
     assert k._runtime_identity_details()["flow"] == [
         "coder_planner", "extended_initial", "extended_reflection"
     ]
