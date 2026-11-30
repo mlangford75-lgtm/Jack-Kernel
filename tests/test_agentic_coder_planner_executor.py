@@ -62,16 +62,16 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert k.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
     assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
     assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
-    assert "You've been provided a detailed, read-only developer specification prepared by Architect." in k.CODER_EXECUTOR_PROMPT
-    assert "read-only developer specification" in k.CODER_EXECUTOR_PROMPT
+    assert "You've been provided an architectural plan prepared by Architect." in k.CODER_EXECUTOR_PROMPT
+    assert "the plan is guidance, not a checklist of mandatory implementation decisions." in k.CODER_EXECUTOR_PROMPT
     assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
     assert "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work." in k.CODER_EXECUTOR_PROMPT
     assert "Distinguish verified tool evidence from architectural judgment, assumptions and unverified claims. Reuse verified evidence and independently verify uncertainties." in k.CODER_EXECUTOR_PROMPT
     assert "Improve upon Architect's design when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
     assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
-    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your architectural specification." in k.CODER_PLANNER_PROMPT
+    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your architectural plan." in k.CODER_PLANNER_PROMPT
     assert "Clearly communicate the authenticated user's authorized request to Coder." in k.CODER_PLANNER_PROMPT
-    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Specify", "Delegate"):
+    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Plan", "Delegate"):
         assert f"- {responsibility}:" in k.CODER_PLANNER_PROMPT
     assert "Leave implementation-level decisions, execution, testing, correction and final delivery to Coder." in k.CODER_PLANNER_PROMPT
     assert "Examples of task interpretation and delegation:" not in k.CODER_PLANNER_PROMPT
@@ -284,7 +284,7 @@ def test_coder_force_preserve_thinking_with_global_setting_disabled(monkeypatch,
                 assert flags["preserve_thinking"] is True
                 assert flags["reasoning_effort"] == "xhigh"
                 assert payloads[0]["reasoning_effort"] == "xhigh"
-                assert any("JACK CODER DEVELOPER SPEC SHEET" in str(m.get("content"))
+                assert any("JACK CODER ARCHITECTURAL PLAN" in str(m.get("content"))
                            for m in payloads[0]["messages"])
             finally:
                 await backend._client.aclose()
@@ -429,7 +429,7 @@ def test_planner_spec_streams_as_advisory_reasoning_without_answer_contamination
             for line in frame.splitlines():
                 if line.startswith("data: ") and line != "data: [DONE]":
                     deltas.append((json.loads(line[6:]).get("choices") or [{}])[0].get("delta", {}))
-        assert sum("[PLAN — SPEC SHEET]" in d.get("reasoning_content", "") for d in deltas) == 1
+        assert sum("[PLAN]" in d.get("reasoning_content", "") for d in deltas) == 1
         assert all(any(part == d.get("reasoning_content") for d in deltas) for part in parts)
         assert all(not any(part in d.get("content", "") for part in parts) for d in deltas)
         if planner == "thorough":
@@ -1001,7 +1001,7 @@ def test_backend_planner_read_tools_executor_full_tools(monkeypatch, tmp_path):
             assert not any(m["role"] == "assistant" and spec_text() in str(m.get("content"))
                            for m in second["messages"])
             assert any(m["role"] == "system"
-                       and "JACK CODER DEVELOPER SPEC SHEET" in m.get("content", "")
+                       and "JACK CODER ARCHITECTURAL PLAN" in m.get("content", "")
                        and spec_text("Build a working clock.") in m["content"]
                        and "R1" not in m["content"]
                        for m in second["messages"])
@@ -1284,7 +1284,7 @@ def test_coder_literal_tool_text_is_quoted_and_never_executable(monkeypatch, tmp
         assert h[-1]["content"] == original
         wire = requests[0]["messages"]
         plan = next(item for item in wire if item["role"] == "system"
-                    and "JACK CODER DEVELOPER SPEC SHEET" in item["content"])
+                    and "JACK CODER ARCHITECTURAL PLAN" in item["content"])
         assert "Inspect the workspace" in plan["content"]
         assert literal not in plan["content"]
         assert "PLANNER_R1" not in plan["content"]
@@ -1323,7 +1323,7 @@ def test_coder_planner_and_executor_share_one_host_work_id(monkeypatch, tmp_path
         wire = "".join(part.decode("utf-8") for part in frames)
         assert "VISIBLE_PLANNER_REASONING" in wire
         assert "Developer specification for: Build a clock" in wire
-        assert "[PLAN — SPEC SHEET]" in wire
+        assert "[PLAN]" in wire
         assert "CODER_OR_MEMORY_REASONING" in wire
         # Planner's spec must not be emitted through authoritative content.
         for part in frames:
@@ -1518,7 +1518,7 @@ def test_planner_tool_resume_routes_back_to_planner_without_coder_replay(monkeyp
     assert any(x.get("role") == "tool" and "minute hand is static" in str(x.get("content"))
                for x in prepared)
     assert not any("PLANNER_INSPECT_REASON" in str(x) for x in prepared)
-    assert any("JACK CODER DEVELOPER SPEC SHEET" in str(x) for x in prepared)
+    assert any("JACK CODER ARCHITECTURAL PLAN" in str(x) for x in prepared)
     h.append({"role": "assistant", "content": "Verified fix",
               "_jack_extended_candidate_response": True,
               "reasoning_content": "CODER_NATIVE_REASON"})
