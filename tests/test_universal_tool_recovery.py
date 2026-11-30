@@ -441,3 +441,70 @@ def test_active_tool_checkpoints_preserve_complete_native_prefix(
         assert next_pending.history[-1]["tool_calls"] == [subsequent]
         assert not any(x.get("_jack_tool_evidence_receipt") for x in next_pending.history)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["off", "medium", "x-high"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_native_backend_wire_prefix_survives_tool_continuations(
+        monkeypatch, tmp_path, mode, streamed):
+    """Test actual shared backend request construction, not just checkpoints."""
+    import copy
+    k = load(monkeypatch, tmp_path, mode, policy="observe")
+    schema = [{"type": "function", "function": {
+        "name": "read", "parameters": {"type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"]}}}]
+    initial = [{"role": "user", "content": "Inspect the files."}]
+    history = copy.deepcopy(initial)
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    evidence = [
+        "full source first\n" + "first file content\n" * 1500,
+        "file not found\n" + "failure diagnostics\n" * 100,
+        "full source corrected\n" + "corrected file content\n" * 1500,
+    ]
+
+    def wire(h):
+        payload, _ = k.BACKEND._build_stage_request(
+            model="test-model", messages=h, secondary_system="Stable caller contract.",
+            profile=k.STAGES["thesis"], tools=schema, tool_choice="auto",
+            streamed=streamed)
+        return copy.deepcopy(payload)
+
+    async def exercise():
+        nonlocal history
+        previous = wire(history)
+        for i, result in enumerate(evidence):
+            item = call(1100 + i, "read", {"path": f"source-{i}.py"})
+            await k.KERNEL._register_stage_tool_resume(
+                stage_key="thesis", history=history, secondary_system="Stable caller contract.",
+                usage=usage, tools=schema, tool_choice="auto",
+                data={"choices": [{"message": {"role": "assistant", "content": "",
+                      "tool_calls": [item]}, "finish_reason": "tool_calls"}]})
+            pending = k.KERNEL._pending_tool_resumes[item["id"]]
+            history = copy.deepcopy(pending.history)
+            history.append({"role": "tool", "tool_call_id": item["id"],
+                            "content": result, "_jack_internal_tool_exchange": True,
+                            **({"_jack_internal_tool_failed": True,
+                                "_jack_tool_outcome": k.TOOL_FAILED,
+                                "_jack_failure_carry_hops": 0} if i == 1 else {})})
+            if i == 1:
+                history.append({"role": "user",
+                                "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+                                           "Use the corrected path.",
+                                "_jack_internal_tool_validation_rejection": True})
+            current = wire(history)
+            # Same system contract, tool schema and every previously submitted
+            # message. Only newly received evidence/advice extends the prefix.
+            assert current["messages"][:len(previous["messages"])] == previous["messages"]
+            for key in ("model", "tools", "tool_choice", "chat_template_kwargs",
+                        "reasoning_effort", "reasoning_strength", "thinking_budget"):
+                assert current.get(key) == previous.get(key)
+            returned = [m for m in current["messages"] if m.get("role") == "tool"]
+            assert [m["content"] for m in returned] == evidence[:i + 1]
+            assert [m["tool_call_id"] for m in returned] == [
+                f"universal-{1100 + j}" for j in range(i + 1)]
+            assert not any("[TOOL EVIDENCE FACTS]" in str(m.get("content", ""))
+                           for m in current["messages"])
+            previous = current
+    asyncio.run(exercise())
+    assert initial == [{"role": "user", "content": "Inspect the files."}]
