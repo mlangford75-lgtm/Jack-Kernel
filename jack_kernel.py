@@ -12416,27 +12416,12 @@ class JackQwenKernel:
                             _agentic_mark_stage1_failure("RepeatedToolCycleInterrupt")
                         raise RepeatedToolCycleInterrupt(length, count)
 
-        # Active Agentic/Deep Research stages are uninterrupted cognitive stages. Code
-        # Debugging also preserves complete native reasoning/tool protocol, but only while
-        # one pass is active. At pass commit Jack drops that entire context and the next
-        # next pass receives exact user-origin Pass 0 plus only the host-derived confirmed prior-finding registry.
-        if (
-            ULTRA_REVIEW_MODE
-            or (SELF_ADVERSARIAL_MODE and stage_key in {"coder_planner", "extended_initial", "extended_reflection", "extended_synthesis"})
-            or (CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(stage_key) is not None)
-        ):
-            resume_history = list(history)
-            pruned_messages = 0
-            carried_failures = 0
-        else:
-            resume_history, pruned_messages, carried_failures = self._roll_tool_frontier(history)
-            if pruned_messages or carried_failures:
-                LOG.info(
-                    "%s rolling tool frontier retired=%d carried_failures=%d",
-                    STAGES[stage_key].name,
-                    pruned_messages,
-                    carried_failures,
-                )
+        # Every tool-enabled stage is an uninterrupted cognitive stage. Preserve
+        # the complete active transcript, including failed results and recovery
+        # notices, across ordinary tool suspensions. Existing completed-stage
+        # retirement and receipt generation remain separate concerns.
+        # The pending transaction still owns its sealed copy below.
+        resume_history = list(history)
         # Deep Research Synthesis is initially opened with one Jack-owned transition reminder
         # containing the active user request as quoted context. Persist that same bridge
         # exactly once before the assistant tool call so a tool continuation reconstructs
@@ -12453,9 +12438,7 @@ class JackQwenKernel:
             # Planner inspection is a normal current-turn tool suspension.
             # Preserve the Work ID rather than marking Stage 1 failed.
             _agentic_turn_status(resume_history, "awaiting_tool")
-        # Append the current pre-tool frontier. Self-adversarial stages extend the
-        # complete active-stage transcript; other stage paths use
-        # the bounded rolling-frontier behavior.
+        # Append the current pre-tool frontier without rewriting earlier exchanges.
         checkpoint_message: Dict[str, Any] = {
             "role": "assistant",
             "content": msg.get("content") or "",
