@@ -68,6 +68,7 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work." in k.CODER_EXECUTOR_PROMPT
     assert "Distinguish verified tool evidence from architectural judgment, assumptions and unverified claims. Reuse verified evidence and independently verify uncertainties." in k.CODER_EXECUTOR_PROMPT
     assert "Improve upon Architect's design when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
+    assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
     assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your architectural specification." in k.CODER_PLANNER_PROMPT
     assert "Clearly communicate the authenticated user's authorized request to Coder." in k.CODER_PLANNER_PROMPT
     for responsibility in ("Understand", "Investigate", "Reason", "Design", "Specify", "Delegate"):
