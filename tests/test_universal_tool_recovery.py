@@ -413,7 +413,7 @@ def test_active_tool_checkpoints_preserve_complete_native_prefix(
 
     async def run():
         await k.KERNEL._register_stage_tool_resume(
-            stage_key=stage, history=h, secondary_system="", usage={},
+            stage_key=stage, history=h, secondary_system="", usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             tools=schema, tool_choice="auto", data=answer)
         pending = k.KERNEL._pending_tool_resumes[proposed["id"]]
         assert h == original
@@ -432,7 +432,7 @@ def test_active_tool_checkpoints_preserve_complete_native_prefix(
         prior = copy.deepcopy(resumed)
         subsequent = call(991, "read", {"path": "another.py"})
         await k.KERNEL._register_stage_tool_resume(
-            stage_key=stage, history=resumed, secondary_system="", usage={},
+            stage_key=stage, history=resumed, secondary_system="", usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             tools=schema, tool_choice="auto",
             data={"choices": [{"message": {"role": "assistant", "content": "",
                   "tool_calls": [subsequent]}, "finish_reason": "tool_calls"}]})
