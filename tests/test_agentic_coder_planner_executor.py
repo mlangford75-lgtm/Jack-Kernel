@@ -62,12 +62,14 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert k.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
     assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
     assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
-    assert "You've been provided an architectural plan prepared by Architect." in k.CODER_EXECUTOR_PROMPT
-    assert "the plan is guidance, not a checklist of mandatory implementation decisions." in k.CODER_EXECUTOR_PROMPT
+    assert "You've been provided a suggested plan, prepared by Architect." in k.CODER_EXECUTOR_PROMPT
+    assert "Use Architect's plan to inform your work, while exercising independent judgment." in k.CODER_EXECUTOR_PROMPT
     assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
     assert "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work." in k.CODER_EXECUTOR_PROMPT
     assert "Distinguish verified tool evidence from architectural judgment, assumptions and unverified claims. Reuse verified evidence and independently verify uncertainties." in k.CODER_EXECUTOR_PROMPT
-    assert "Improve upon Architect's design when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
+    assert "Improve upon Architect's ideas when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
+    assert "Coder must independently evaluate the plan, correct inaccurate assumptions, choose suitable authorized tools, and adapt implementation details to the actual environment." in k.CODER_EXECUTOR_PROMPT
+    assert "If the plan is incomplete, keep its useful details" in k.CODER_EXECUTOR_PROMPT
     assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
     assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your architectural plan." in k.CODER_PLANNER_PROMPT
     assert "Clearly communicate the authenticated user's authorized request to Coder." in k.CODER_PLANNER_PROMPT
