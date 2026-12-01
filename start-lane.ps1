@@ -10,7 +10,7 @@ param(
     [ValidateSet("flash", "balanced", "thorough", "translated", "coder")]
     [string]$AgenticProfile = "",
 
-    [ValidateSet("flash", "thorough")]
+    [ValidateSet("flash", "balanced", "thorough")]
     [string]$CoderPlannerProfile = "",
 
     [ValidateRange(0, 65535)]
