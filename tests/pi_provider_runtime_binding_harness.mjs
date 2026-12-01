@@ -265,13 +265,14 @@ assert.equal((handlers.get("before_provider_request") || [])
 
 // The matching model may not be registered if the runtime identity changes.
 
+const beforeWrongRuntime = registrations.length;
 healthRuntimeId = "wrong-runtime";
 for (const fn of handlers.get("before_agent_start") || []) {
   await fn({});
 }
 assert.equal(
   registrations.length,
-  4,
+  beforeWrongRuntime,
   "provider must not re-register when the resolved endpoint reports the wrong runtime identity"
 );
 

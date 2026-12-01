@@ -188,12 +188,23 @@ def test_independent_http_executor_client_uses_kernel_owned_admission(monkeypatc
             "name": "inspect_format", "arguments": json.dumps({"filename": filename, "limit": 5}),
         }}
 
-    async def snapshot(ident):
-        if ident not in pending:
-            raise kernel.HTTPException(status_code=409, detail="No pending call")
-        return pending[ident]
-
-    monkeypatch.setattr(kernel.KERNEL, "_phase4_pending_tool_call_snapshot", snapshot)
+    # Exercise real admission ownership and atomic terminal settlement rather
+    # than substituting a snapshot function that bypasses the pending seal.
+    import time
+    monkeypatch.setattr(kernel.KERNEL, "_pending_authority", kernel.PendingAuthority(
+        context_type=kernel.Phase4ExecutorRequestContext))
+    monkeypatch.setattr(kernel.KERNEL, "_pending_tool_resumes", {})
+    monkeypatch.setattr(kernel.KERNEL, "_pending_tool_resume_lock", asyncio.Lock())
+    for ident, call in pending.items():
+        state = kernel.PendingToolResume(
+            resume_id="independent-" + ident, stage_key="thesis",
+            history=[{"role": "user", "content": "Inspect a file"},
+                     {"role": "assistant", "tool_calls": [call]}],
+            secondary_system="", usage={}, tools=None, tool_choice="auto",
+            expected_tool_call_ids=(ident,), created_at=time.time(),
+        )
+        kernel.KERNEL._pending_authority.register(state)
+        kernel.KERNEL._pending_tool_resumes[ident] = state
 
     def body(ident):
         return {
@@ -218,6 +229,8 @@ def test_independent_http_executor_client_uses_kernel_owned_admission(monkeypatc
                 assert result["contract_applied"] is True
                 assert result["outcome"] == expected
                 assert result["tool_call_id"] == ident
+            # The restricted transaction cannot be admitted again or resumed.
+            assert (await client.post(route, json=body("restricted"), headers=headers)).status_code == 409
             changed = body("allowed")
             changed["arguments"]["filename"] = "Private/file"
             assert (await client.post(route, json=changed, headers=headers)).status_code == 409

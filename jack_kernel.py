@@ -12908,12 +12908,12 @@ class JackQwenKernel:
                     path_notice = "Restricted Paths / Workspace Lock" in error
                     if not path_notice and any(
                         item.get("tool_call_id") in state.expected_tool_call_ids
-                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) != TOOL_FAILED
+                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) == TOOL_SUCCESS
                         for item in tool_messages if isinstance(item, dict)
                     ):
-                        # An admitted sibling returned without an explicit
-                        # failure. Do not count a schema-withheld sibling as a
-                        # failed execution or assert the returning sibling succeeded.
+                        # An admitted sibling made confirmed reported progress.
+                        # A returned-but-UNKNOWN result cannot reset or suppress
+                        # the recovery streak.
                         continue
                     tracker.fail(
                         "phase4_withheld_action" if path_notice else "schema_withheld_action", error,
@@ -16769,7 +16769,13 @@ def completion_envelope(result: KernelResult) -> Dict[str, Any]:
 
 
 def _runtime_identity_details() -> Dict[str, Any]:
-    if ULTRA_REVIEW_MODE:
+    if DEEP_REASONING_MODE:
+        mode = "deep-reasoning"
+        flow = ["deep_reasoning_thesis", "deep_reasoning_antithesis",
+                "deep_reasoning_synthesis"]
+        authoritative_stage = "deep_reasoning_synthesis"
+        retention_policy = "isolated_role_context_stage_local_tools_one_hop_synthesis_reasoning"
+    elif ULTRA_REVIEW_MODE:
         mode = "ultra"
         flow = ["thesis", "thesis"]
         authoritative_stage = "thesis"

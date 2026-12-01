@@ -163,3 +163,16 @@ def test_consolidated_runtime_identity_contract():
         ]["allow_tools"]
         for i in range(1, debugging.DEBUGGING_PASS_COUNT + 1)
     )
+
+
+def test_deep_reasoning_runtime_identity_reports_real_role_topology():
+    mod = load("deep-reasoning")
+    identity = asyncio.run(mod.root())["runtime_identity"]
+    assert identity["mode"] == "deep-reasoning"
+    assert identity["flow"] == ["deep_reasoning_thesis", "deep_reasoning_antithesis",
+                                "deep_reasoning_synthesis"]
+    assert identity["authoritative_stage"] == "deep_reasoning_synthesis"
+    for stage in identity["flow"]:
+        assert identity["stage_controls"][stage]["thinking"] == mod.STAGES[stage].thinking
+        assert identity["stage_controls"][stage]["allow_tools"] == mod.STAGES[stage].allow_tools
+        assert identity["stage_controls"][stage]["reasoning_effort"] == mod.STAGES[stage].reasoning_effort

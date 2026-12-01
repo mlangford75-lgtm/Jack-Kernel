@@ -674,15 +674,17 @@ class AuthorityLedger:
                 self._complete_through_sequence = projection.sequence
             # Once any record is lost, completeness stays false for this process projection.
             self._projection_complete = self._first_lost_sequence is None
-            # The head document being attempted below describes the result of this
-            # attempt; a successful replacement clears prior metadata degradation.
-            self._projection_metadata_degraded = False
+            # Keep a prior metadata failure visible until the replacement
+            # actually succeeds. Record projection alone does not repair it.
 
         self._write_projection_head_best_effort()
 
     def _write_projection_head_best_effort(self) -> None:
         try:
             head_doc = self._projection_head_document()
+            # This candidate document becomes durable only on successful
+            # replacement. Do not change the live flag before that point.
+            head_doc["projection_metadata_degraded"] = False
             self._atomic_write(
                 self.projection_head_path,
                 json.dumps(
