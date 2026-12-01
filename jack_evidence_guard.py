@@ -183,6 +183,50 @@ def merge_tool_argument_fragment(function: Dict[str, Any], value: Any) -> None:
         raise StreamingIRQProtocolError("Ambiguous or invalid tool argument fragments")
 
 
+async def iter_backend_sse_payloads(lines: AsyncIterator[str]) -> AsyncIterator[Tuple[str, str]]:
+    """Frame SSE events, including multi-line data and legacy single-line events.
+
+    Some compatible backends omit the blank event separator. Split adjacent
+    data lines only when the earlier payload is already a complete JSON
+    object, or a known standalone sentinel. Never split incomplete JSON.
+    """
+    event = ""
+    parts: list[str] = []
+    async for line in lines:
+        if line == "":
+            if parts:
+                yield event, "\n".join(parts)
+            parts = []
+            event = ""
+            continue
+        if line.startswith(":"):
+            continue
+        field, separator, value = line.partition(":")
+        if not separator:
+            value = ""
+        elif value.startswith(" "):
+            value = value[1:]
+        if field == "event":
+            event = value
+        elif field == "data":
+            if parts and not event:
+                prior = "\n".join(parts)
+                complete = prior.strip() in {"[DONE]", "ping"}
+                if not complete:
+                    try:
+                        complete = isinstance(json.loads(prior), dict)
+                    except json.JSONDecodeError:
+                        pass
+                if complete:
+                    yield "", prior
+                    parts = []
+            parts.append(value)
+    if parts:
+        # A provider may omit a final blank line. Parse the buffered payload;
+        # the caller still requires explicit generation completion evidence.
+        yield event, "\n".join(parts)
+
+
 def native_reasoning_delta(delta: Dict[str, Any]) -> Tuple[Optional[str], Any]:
     """Select one native reasoning alias, preserving existing Qwen precedence."""
     for field in ("reasoning_content", "reasoning", "thinking"):
@@ -1421,6 +1465,13 @@ async def _guarded_stream(
                                 name_detector = tool_name_canaries[key] = StreamingCanaryDetector(canaries)
                             _, detection = name_detector.feed_guarded(name)
                         arguments = function.get("arguments")
+                        if detection is None and isinstance(arguments, dict):
+                            # JSON escaping can conceal a literal value from
+                            # the serialized-text detector. Match decoded
+                            # nested values as the non-stream gate does.
+                            match = _find_canary_in_release_value(canaries, arguments)
+                            if match is not None:
+                                raise StreamingIRQCanaryInterrupt(match)
                         if detection is None and arguments is not None:
                             argument_text = tool_argument_text(arguments)
                             detector = tool_canary_detectors.get(key)
