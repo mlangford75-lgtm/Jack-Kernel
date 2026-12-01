@@ -322,3 +322,51 @@ def test_real_resume_working_history_and_recovery_settlement(monkeypatch, tmp_pa
         assert k._TOOL_RECOVERY_STATE.get().consecutive_policy_denials == 1
         await k.KERNEL._retire_pending_tool_resume(pending)
     asyncio.run(run())
+
+
+def test_executor_admission_hard_interrupt_prevents_late_resume(monkeypatch, tmp_path):
+    async def run():
+        import json
+        import jack_path_policy as path_policy
+
+        k = load(monkeypatch, tmp_path)
+        k._RUNTIME_PATH_POLICY = path_policy.build_runtime_path_policy(
+            runtime_id=k.RUNTIME_ID, lane_id=k.LANE_ID,
+            raw_json=json.dumps({"version": 1, "workspace_root": r"D:\Projects",
+                                 "never_paths": [r"D:\Sensitive"]}),
+            host_environment={"SystemRoot": r"C:\Windows", "WINDIR": r"C:\Windows",
+                              "SystemDrive": "C:", "USERPROFILE": r"C:\Users\Operator"},
+        )
+        call_id = "hard-interrupt-admission"
+        other_id = "independent-admission"
+        state = await install_pending(k, call_id)
+        other = await install_pending(k, other_id)
+        payload = {
+            "protocol_version": 1, "runtime_id": k.RUNTIME_ID, "lane_id": k.LANE_ID,
+            "tool_call_id": call_id, "tool_name": "read", "arguments": {"path": "clock.py"},
+            "executor_cwd": r"D:\Sensitive", "executor_platform": "win32",
+        }
+        # A substituted proposal must not invalidate the legitimate transaction.
+        with pytest.raises(k.HTTPException) as wrong:
+            await k.KERNEL._phase4_pending_tool_call_snapshot(
+                call_id, admission_payload={**payload, "arguments": {"path": "other.py"}})
+        assert wrong.value.status_code == 409
+        assert (await k.KERNEL._phase4_pending_tool_call_snapshot(call_id))["id"] == call_id
+        decision = await k.KERNEL._phase4_pending_tool_call_snapshot(
+            call_id, admission_payload=payload)
+        assert decision["outcome"] == "HARD_INTERRUPT"
+        with pytest.raises(k.HTTPException) as rejected:
+            await k.KERNEL._phase4_pending_tool_call_snapshot(call_id, admission_payload=payload)
+        assert rejected.value.status_code == 409
+        with pytest.raises(k.HTTPException) as delayed:
+            await k.KERNEL._consume_pending_tool_resume([
+                {"role": "tool", "tool_call_id": call_id, "content": "late result"}
+            ])
+        assert delayed.value.status_code == 409
+        assert state.accepted_tool_results is None
+        # Terminal containment is transaction-local, not global.
+        assert (await k.KERNEL._phase4_pending_tool_call_snapshot(other_id))["id"] == other_id
+        assert k.KERNEL._pending_tool_resumes[other_id] is other
+        await k.KERNEL._retire_pending_tool_resume(state)
+        await k.KERNEL._retire_pending_tool_resume(other)
+    asyncio.run(run())

@@ -107,6 +107,7 @@ class _Entry:
     created_at: float
     in_flight: bool
     digest: bytes
+    interrupted: bool = False
 
 
 class PendingAuthority:
@@ -146,7 +147,7 @@ class PendingAuthority:
                        state.created_at, state.in_flight, self._digest(state))
         self._replace_index({**self._entries, id(state): entry})
 
-    def verify(self, state):
+    def verify(self, state, *, allow_interrupted=False):
         self._verify_index()
         key = id(state)
         entry = self._entries.get(key)
@@ -155,6 +156,8 @@ class PendingAuthority:
         if not hmac.compare_digest(entry.digest, self._digest(state)):
             self._invalid.add(key)
             raise DynamicAuthorityUnavailable("pending authority integrity compromised")
+        if entry.interrupted and not allow_interrupted:
+            raise DynamicAuthorityUnavailable("pending transaction interrupted")
 
     def verify_request(self, ids, live):
         """Check only transactions selected by the incoming IDs or their sealed IDs."""
@@ -164,18 +167,36 @@ class PendingAuthority:
         for entry in self._entries.values():
             if not ids.intersection(entry.expected + entry.withheld):
                 continue
-            self.verify(entry.state)
+            self.verify(entry.state, allow_interrupted=True)
             if any(live.get(call_id) is not entry.state for call_id in entry.expected):
                 self._invalid.add(id(entry.state))
                 raise DynamicAuthorityUnavailable("pending binding integrity compromised")
             withheld.update(ids.intersection(entry.withheld))
+            if entry.interrupted:
+                # A terminal admission decision rejects every result for this
+                # transaction, including siblings, until ordinary expiry.
+                withheld.update(ids.intersection(entry.expected))
         for call_id in ids:
-            if call_id in live:
+            if call_id in live and call_id not in withheld:
                 state = live[call_id]
                 self.verify(state)
                 if call_id not in self._entries[id(state)].expected:
                     raise DynamicAuthorityUnavailable("pending binding integrity compromised")
         return withheld
+
+    def interrupt(self, state):
+        """Terminally invalidate an unaccepted batch under the resume lock.
+
+        Retain its sealed IDs until normal expiry so delayed results cannot
+        be mistaken for an ordinary continuation. Do not erase accepted facts.
+        """
+        self.verify(state)
+        entry = self._entries[id(state)]
+        if state.in_flight or state.accepted_tool_results is not None:
+            raise DynamicAuthorityUnavailable("pending transaction already accepted")
+        successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
+                           entry.created_at, entry.in_flight, entry.digest, True)
+        self._replace_index({**self._entries, id(state): successor})
 
     def transition(self, state, *, in_flight, accept=None, context=None, recovery=None):
         self.verify(state)

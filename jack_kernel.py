@@ -12591,8 +12591,13 @@ class JackQwenKernel:
     async def _phase4_pending_tool_call_snapshot(
         self,
         tool_call_id: str,
+        *,
+        admission_payload: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Return the exact currently released pending call for executor admission."""
+        """Bind admission and terminal settlement to the same locked transaction.
+
+        Snapshot-only callers retain the original read-only contract.
+        """
 
         call_id = str(tool_call_id or "").strip()
         if not call_id:
@@ -12604,9 +12609,11 @@ class JackQwenKernel:
         async with self._pending_tool_resume_lock:
             await self._expire_pending_tool_resumes_locked()
             try:
-                self._pending_authority.verify_request((call_id,), self._pending_tool_resumes)
+                withheld = self._pending_authority.verify_request((call_id,), self._pending_tool_resumes)
             except DynamicAuthorityUnavailable:
                 raise HTTPException(status_code=503, detail="Pending tool authority unavailable") from None
+            if call_id in withheld:
+                raise HTTPException(status_code=409, detail="Executor admission matches a withheld or interrupted call")
             state = self._pending_tool_resumes.get(call_id)
             if state is None:
                 raise HTTPException(
@@ -12625,7 +12632,22 @@ class JackQwenKernel:
                         isinstance(call, dict)
                         and str(call.get("id") or "").strip() == call_id
                     ):
-                        return copy.deepcopy(call)
+                        expected_call = copy.deepcopy(call)
+                        if admission_payload is None:
+                            return expected_call
+                        # Never grant fresh execution authority after results
+                        # have been accepted, even if a transport retry is live.
+                        if state.in_flight or state.accepted_tool_results is not None:
+                            raise HTTPException(status_code=409, detail="Executor admission transaction already accepted")
+                        decision = _phase4_executor_admission_decision(
+                            admission_payload, expected_call=expected_call,
+                        )
+                        if decision.get("outcome") == "HARD_INTERRUPT":
+                            try:
+                                self._pending_authority.interrupt(state)
+                            except DynamicAuthorityUnavailable:
+                                raise HTTPException(status_code=503, detail="Pending tool authority unavailable") from None
+                        return decision
 
         raise HTTPException(
             status_code=500,
@@ -16993,12 +17015,8 @@ async def phase4_executor_path_admission(request: Request) -> Dict[str, Any]:
             detail="Executor admission requires tool_call_id",
         )
 
-    expected_call = await KERNEL._phase4_pending_tool_call_snapshot(
-        tool_call_id
-    )
-    return _phase4_executor_admission_decision(
-        payload,
-        expected_call=expected_call,
+    return await KERNEL._phase4_pending_tool_call_snapshot(
+        tool_call_id, admission_payload=payload,
     )
 
 

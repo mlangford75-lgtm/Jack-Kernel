@@ -686,6 +686,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
             ("tool-outcome", jk, "reported_tool_outcome", "model"),
             ("pending-register", dynamic.PendingAuthority, "register", "authority"),
             ("pending-transition", dynamic.PendingAuthority, "transition", "authority"),
+            ("pending-interrupt", dynamic.PendingAuthority, "interrupt", "authority"),
             ("pending-retire", dynamic.PendingAuthority, "retire", "authority"),
             ("pending-request", dynamic.PendingAuthority, "verify_request", "authority"),
             ("pending-expire", dynamic.PendingAuthority, "expire", "authority"),
