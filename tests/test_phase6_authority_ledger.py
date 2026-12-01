@@ -327,3 +327,34 @@ asyncio.run(main())
         env=env, capture_output=True, text=True, timeout=30, check=False,
     )
     assert result.returncode == 0, result.stdout + "\n" + result.stderr
+
+
+def test_projection_head_degradation_clears_only_after_durable_replacement(tmp_path, monkeypatch):
+    active = make(tmp_path, instance="head-recovery")
+    original_write = active._atomic_write
+    seen = []
+    fail_head = True
+
+    def controlled_write(path, data):
+        if path == active.projection_head_path:
+            seen.append(active.projection_status().projection_metadata_degraded)
+            if fail_head:
+                raise OSError("synthetic head write failure")
+        return original_write(path, data)
+
+    monkeypatch.setattr(active, "_atomic_write", controlled_write)
+    try:
+        active.record_reserved_evidence_namespace_block()
+        assert active.wait_for_projection()
+        assert active.projection_status().projection_metadata_degraded is True
+        fail_head = False
+        active.record_reserved_evidence_namespace_block()
+        assert active.wait_for_projection()
+        assert seen[-1] is True
+        assert active.projection_status().projection_metadata_degraded is False
+        head = json.loads(active.projection_head_path.read_text(encoding="utf-8"))
+        assert head["projection_metadata_degraded"] is False
+        assert head["last_projected_sequence"] == 2
+        assert active.authority_frozen is False
+    finally:
+        active.close()

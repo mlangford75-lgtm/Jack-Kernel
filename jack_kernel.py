@@ -11726,7 +11726,7 @@ class JackQwenKernel:
                 and _recovery_repeats_completed_mutation(history, message["tool_calls"])):
             repair_history = _tool_recovery_check(
                 history, message,
-                ["This exact mutation already returned a tool result in the current turn. "
+                ["This exact mutation already returned a tool result in the current turn; its effect may be unverified. "
                  "Do not repeat it; continue with a new authorized operation or finish."],
                 stage_key, secondary_system, usage,
             )
@@ -12908,12 +12908,15 @@ class JackQwenKernel:
                     path_notice = "Restricted Paths / Workspace Lock" in error
                     if not path_notice and any(
                         item.get("tool_call_id") in state.expected_tool_call_ids
-                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) == TOOL_SUCCESS
+                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) != TOOL_FAILED
                         for item in tool_messages if isinstance(item, dict)
                     ):
-                        # An admitted sibling made confirmed reported progress.
-                        # A returned-but-UNKNOWN result cannot reset or suppress
-                        # the recovery streak.
+                        # A schema-withheld sibling was never executed. A batch
+                        # with an admitted non-failed return is not itself an
+                        # additional failed execution. UNKNOWN is neutral:
+                        # _tool_recovery_record_results does not reset the
+                        # existing streak or record successful work for it.
+                        # Security-policy denials remain independently counted.
                         continue
                     tracker.fail(
                         "phase4_withheld_action" if path_notice else "schema_withheld_action", error,

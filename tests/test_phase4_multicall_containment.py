@@ -490,7 +490,14 @@ def test_partition_materializes_workspace_for_pathless_ls_before_release():
     assert args["path"] == r"d:\projects\jack"
 
 
-def test_schema_failure_preserves_valid_siblings_and_receipt_ownership():
+@pytest.mark.parametrize("outcome,prior_failures,expected_failures", [
+    (None, 0, 0),
+    (None, 2, 2),
+    (kernel.TOOL_SUCCESS, 2, 0),
+])
+def test_schema_failure_preserves_valid_siblings_and_receipt_ownership(
+    outcome, prior_failures, expected_failures,
+):
     calls = [
         call("safe-a", "read", {"path": "a.txt"}),
         call("malformed", "read", {"offset": 1}),
@@ -512,14 +519,28 @@ def test_schema_failure_preserves_valid_siblings_and_receipt_ownership():
     state = jack._pending_tool_resumes["safe-a"]
     assert state.expected_tool_call_ids == ("safe-a", "safe-b")
     assert state.withheld_tool_call_ids == ("malformed",)
+    tracker = kernel.ToolRecoveryState()
+    for _ in range(prior_failures):
+        tracker.fail("earlier_operation", "explicit failure")
+    # Replace and reseal the synthetic test checkpoint before resumption.
+    async def seed_recovery():
+        async with jack._pending_tool_resume_lock:
+            jack._pending_authority.retire(state)
+            state.tool_recovery = tracker
+            jack._pending_authority.register(state)
+    asyncio.run(seed_recovery())
+    status = {"_jack_tool_outcome": outcome} if outcome is not None else {}
     resumed = jack._pending_tool_resume_history(state, [
-        {"role": "tool", "tool_call_id": "safe-a", "content": "a evidence"},
-        {"role": "tool", "tool_call_id": "safe-b", "content": "b evidence"},
+        {"role": "tool", "tool_call_id": "safe-a", "content": "a evidence", **status},
+        {"role": "tool", "tool_call_id": "safe-b", "content": "b evidence", **status},
     ])
     assert [entry["tool_call_id"] for entry in resumed[-3:-1]] == ["safe-a", "safe-b"]
     assert "correct the invocation that failed" in resumed[-1]["content"]
     assert "tool call 1 (read)" in resumed[-1]["content"]
-    assert kernel._TOOL_RECOVERY_STATE.get().consecutive_failures == 0
+    recovery = kernel._TOOL_RECOVERY_STATE.get()
+    assert recovery.consecutive_failures == expected_failures
+    assert len(recovery.successful_calls) == (2 if outcome == kernel.TOOL_SUCCESS else 0)
+    assert not any(item.get("call_id") == "malformed" for item in recovery.successful_calls)
 
 
 def test_schema_correction_does_not_authorize_never_sibling():
