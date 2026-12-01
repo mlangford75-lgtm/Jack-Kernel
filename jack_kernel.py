@@ -93,7 +93,7 @@ from jack_stage1_cache_stability import Stage1CacheStabilizer
 from jack_evidence_guard import (
     TOOL_RESUME_PROVENANCE_NOTE, checkpoint_retiring_failure, terminal_stream_failure,
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
-    tool_argument_text, merge_tool_argument_fragment,
+    tool_argument_text, merge_tool_argument_fragment, iter_backend_sse_payloads,
 )
 import os
 import shutil
@@ -10170,25 +10170,40 @@ class OpenAICompatibleBackend:
             )
 
         cache_usage_reported = False
+        terminal_seen = False
         try:
-            async for line in response.aiter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                data_text = line[5:].strip()
-                if not data_text or data_text in {"[DONE]", "ping"}:
+            async for event_name, payload_text in iter_backend_sse_payloads(response.aiter_lines()):
+                data_text = payload_text.strip()
+                if event_name == "error":
+                    raise HTTPException(status_code=502, detail="Backend reported an SSE error event.")
+                if data_text == "[DONE]":
+                    if not terminal_seen:
+                        raise HTTPException(status_code=502, detail="Backend stream ended without a terminal finish reason.")
+                    break
+                if not data_text or data_text == "ping":
                     continue
                 try:
                     chunk = json.loads(data_text)
-                except json.JSONDecodeError as exc:
+                except json.JSONDecodeError:
                     raise HTTPException(
                         status_code=502, detail="Malformed backend SSE chunk."
-                    ) from exc
-                if isinstance(chunk, dict) and chunk.get("usage"):
+                    ) from None
+                if not isinstance(chunk, dict):
+                    raise HTTPException(status_code=502, detail="Backend SSE chunk must be an object.")
+                if chunk.get("error") is not None:
+                    raise HTTPException(status_code=502, detail="Backend reported an SSE error.")
+                choices = chunk.get("choices")
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    if choices[0].get("finish_reason") is not None:
+                        terminal_seen = True
+                if chunk.get("usage"):
                     cache_usage_reported = (
                         self._agentic_log_optional_backend_cache_usage(chunk, profile)
                         or cache_usage_reported
                     )
                 yield chunk
+            if not terminal_seen:
+                raise HTTPException(status_code=502, detail="Backend stream disconnected before terminal finish.")
         finally:
             if AGENTIC_MODE and not cache_usage_reported:
                 LOG.info("Agentic backend cached_prompt_tokens: unavailable")
@@ -10705,9 +10720,12 @@ class JackQwenKernel:
                     f"{profile.name}: this stage has no tool authority"
                 ))
             validation_errors = _tool_call_validation_errors(msg.get("tool_calls"), effective_tools)
+            incomplete_tool_generation = choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens", "content_filter"}
+            if incomplete_tool_generation:
+                validation_errors.insert(0, "Backend terminated before completing the tool proposal; no proposed call was executed. Recover the interrupted generation.")
             if AGENTIC_CODER_MODE and stage_key == "coder_planner":
                 validation_errors += _coder_planner_tool_errors(msg["tool_calls"])
-            if validation_errors:
+            if validation_errors and not incomplete_tool_generation:
                 schema_siblings = _recoverable_schema_siblings(
                     msg["tool_calls"], effective_tools,
                 )
@@ -11075,9 +11093,8 @@ class JackQwenKernel:
         observed_stream_bytes = {"reasoning": 0, "content": 0, "tool_arguments": 0}
         last_telemetry_write = time.monotonic()
         last_stream_phase = "waiting_backend"
-        # An Agentic stream is incomplete until the backend explicitly reports
-        # a terminal finish reason. Never manufacture a successful stop.
-        finish_reason = None if AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"} else "stop"
+        # Every mode requires a real terminal generation event before release.
+        finish_reason = None
 
         await self._activity_update(
             stage_key=stage_key,
@@ -11424,10 +11441,10 @@ class JackQwenKernel:
                         "structured tool call after one same-stage recovery; "
                         "authenticated tool work has not been replayed."),
             )
-        if AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"} and finish_reason is None:
+        if finish_reason is None:
             raise HTTPException(
                 status_code=502,
-                detail=f"Agentic stage {profile.name} ended without a backend terminal finish reason.",
+                detail=f"Stage {profile.name} ended without a backend terminal finish reason.",
             )
         if reasoning_content_parts:
             joined = "".join(reasoning_content_parts)
@@ -11459,9 +11476,12 @@ class JackQwenKernel:
                     f"{profile.name}: this stage has no tool authority"
                 ))
             validation_errors = _tool_call_validation_errors(message.get("tool_calls"), effective_tools)
+            incomplete_tool_generation = finish_reason in {"length", "max_tokens", "max_output_tokens", "content_filter"}
+            if incomplete_tool_generation:
+                validation_errors.insert(0, "Backend terminated before completing the tool proposal; no proposed call was executed. Recover the interrupted generation.")
             if AGENTIC_CODER_MODE and stage_key == "coder_planner":
                 validation_errors += _coder_planner_tool_errors(message["tool_calls"])
-            if validation_errors:
+            if validation_errors and not incomplete_tool_generation:
                 schema_siblings = _recoverable_schema_siblings(
                     message["tool_calls"], effective_tools,
                 )
