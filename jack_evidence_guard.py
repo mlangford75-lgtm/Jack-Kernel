@@ -149,6 +149,40 @@ def resolve_tool_fragment_index(identities: Dict[int, Optional[str]], call: Dict
     return index
 
 
+def tool_argument_text(value: Any) -> str:
+    """Serialize a complete object losslessly; never use Python repr as JSON."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        try:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            raise StreamingIRQProtocolError("Invalid object-valued tool arguments") from None
+    raise StreamingIRQProtocolError("Invalid streamed tool argument type")
+
+
+def merge_tool_argument_fragment(function: Dict[str, Any], value: Any) -> None:
+    """Keep a complete object distinct from a stream of textual JSON fragments.
+
+    Empty text or absent values are ordinary transport placeholders. Never
+    invent a merge between an object snapshot and nonempty textual fragments.
+    """
+    if value is None or (isinstance(value, str) and not value):
+        return
+    prior = function.get("arguments", "")
+    if isinstance(value, dict):
+        if not isinstance(prior, str) or prior:
+            raise StreamingIRQProtocolError("Ambiguous mixed tool argument encodings")
+        # Validate serialization here, and keep the representation distinct
+        # until distribution. In particular, an empty object is not absent.
+        tool_argument_text(value)
+        function["arguments"] = value
+    elif isinstance(value, str) and isinstance(prior, str):
+        function["arguments"] = prior + value
+    else:
+        raise StreamingIRQProtocolError("Ambiguous or invalid tool argument fragments")
+
+
 def native_reasoning_delta(delta: Dict[str, Any]) -> Tuple[Optional[str], Any]:
     """Select one native reasoning alias, preserving existing Qwen precedence."""
     for field in ("reasoning_content", "reasoning", "thinking"):
@@ -1168,6 +1202,10 @@ async def _guarded_stream(
     ] = {}
 
     tool_identities: Dict[int, Dict[int, Optional[str]]] = {}
+    # Name fragments and complete identities are separate channels; never
+    # flush their look-behind into argument deltas or concatenate repeated IDs.
+    tool_name_canaries: Dict[Tuple[int, int], StreamingCanaryDetector] = {}
+    scanned_tool_ids: set[Tuple[int, int]] = set()
     # A tool proposal is consequential, unlike a text prefix. With active
     # Canaries, keep its original fragments until a normal tool-call finish.
     pending_tool_frames: Dict[int, list] = {}
@@ -1366,36 +1404,29 @@ async def _guarded_stream(
                             fragment_count=len(tool_calls),
                         )
 
+                        key = (choice_index, tool_index)
                         function = call.get("function")
-
-                        if not isinstance(function, dict):
-                            continue
-
-                        arguments = function.get(
-                            "arguments"
-                        )
-
-                        # OpenAI streaming function arguments are
-                        # string fragments. Do not stringify or
-                        # reinterpret non-string protocol values.
-                        if not isinstance(arguments, str):
-                            continue
-
-                        key = (
-                            choice_index,
-                            tool_index,
-                        )
-
-                        detector = (
-                            tool_canary_detectors.setdefault(
-                                key,
-                                StreamingCanaryDetector(
-                                    canaries
-                                ),
-                            )
-                        )
-
-                        _, detection = detector.feed_guarded(arguments)
+                        function = function if isinstance(function, dict) else {}
+                        detection = None
+                        ident = call.get("id")
+                        if isinstance(ident, str) and ident.strip() and key not in scanned_tool_ids:
+                            scanned_tool_ids.add(key)
+                            identity_detector = StreamingCanaryDetector(canaries)
+                            _, detection = identity_detector.feed_guarded(ident)
+                            identity_detector.flush()
+                        name = function.get("name")
+                        if detection is None and isinstance(name, str) and name:
+                            name_detector = tool_name_canaries.get(key)
+                            if name_detector is None:
+                                name_detector = tool_name_canaries[key] = StreamingCanaryDetector(canaries)
+                            _, detection = name_detector.feed_guarded(name)
+                        arguments = function.get("arguments")
+                        if detection is None and arguments is not None:
+                            argument_text = tool_argument_text(arguments)
+                            detector = tool_canary_detectors.get(key)
+                            if detector is None:
+                                detector = tool_canary_detectors[key] = StreamingCanaryDetector(canaries)
+                            _, detection = detector.feed_guarded(argument_text)
 
                         if detection is not None:
                             tool_detections.append(
@@ -1770,6 +1801,9 @@ async def _guarded_stream(
                 if canary_enabled:
                     frames = pending_tool_frames.pop(choice_index, [])
                     for key, detector in tool_canary_detectors.items():
+                        if key[0] == choice_index:
+                            detector.flush()
+                    for key, detector in tool_name_canaries.items():
                         if key[0] == choice_index:
                             detector.flush()
                     if choice.get("finish_reason") == "tool_calls":
