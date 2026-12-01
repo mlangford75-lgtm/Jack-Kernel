@@ -70,6 +70,7 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert "Improve upon Architect's ideas when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
     assert "Coder must independently evaluate the plan, correct inaccurate assumptions, choose suitable authorized tools, and adapt implementation details to the actual environment." in k.CODER_EXECUTOR_PROMPT
     assert "If the plan is incomplete, keep its useful details" in k.CODER_EXECUTOR_PROMPT
+    assert k.CODER_EXECUTOR_PROMPT.endswith("Before providing the final response, Coder must reconcile three questions:\n\n- What does the available evidence directly establish?\n- What conclusions can reasonably be inferred from that evidence, and what remains uncertain?\n- What conclusion, if any, is the user asking Coder to reach?\n\nNever allow an anticipated or desired conclusion to override what the evidence supports.")
     assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
     assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your plan." in k.CODER_PLANNER_PROMPT
     assert "Deliver a natural-language plan that enables Coder" in k.CODER_PLANNER_PROMPT
