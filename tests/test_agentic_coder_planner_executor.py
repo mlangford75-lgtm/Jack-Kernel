@@ -60,11 +60,27 @@ def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
     assert not k.STAGES["extended_reflection"].allow_tools
     assert k.CODER_PLANNER_PROMPT.startswith(PREFIX)
     assert k.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
-    assert "You have no tools and no execution authority" in k.CODER_PLANNER_PROMPT
-    assert "You've been provided a detailed, read-only developer specification prepared by Architect." in k.CODER_EXECUTOR_PROMPT
-    assert "read-only developer specification" in k.CODER_EXECUTOR_PROMPT
+    assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
+    assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
+    assert "You've been provided a suggested plan, prepared by Architect." in k.CODER_EXECUTOR_PROMPT
+    assert "Use Architect's plan to inform your work, while exercising independent judgment." in k.CODER_EXECUTOR_PROMPT
     assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
-    assert "Files in the workspace are previous checkpoints" in k.CODER_EXECUTOR_PROMPT
+    assert "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work." in k.CODER_EXECUTOR_PROMPT
+    assert "Distinguish verified tool evidence from architectural judgment, assumptions and unverified claims. Reuse verified evidence and independently verify uncertainties." in k.CODER_EXECUTOR_PROMPT
+    assert "Improve upon Architect's ideas when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
+    assert "Coder must independently evaluate the plan, correct inaccurate assumptions, choose suitable authorized tools, and adapt implementation details to the actual environment." in k.CODER_EXECUTOR_PROMPT
+    assert "If the plan is incomplete, keep its useful details" in k.CODER_EXECUTOR_PROMPT
+    assert k.CODER_EXECUTOR_PROMPT.endswith("Before providing the final response, Coder must reconcile three questions:\n\n- What does the available evidence directly establish?\n- What conclusions can reasonably be inferred from that evidence, and what remains uncertain?\n- What conclusion, if any, is the user asking Coder to reach?\n\nNever allow an anticipated or desired conclusion to override what the evidence supports.")
+    assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
+    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your plan." in k.CODER_PLANNER_PROMPT
+    assert "Deliver a natural-language plan that enables Coder" in k.CODER_PLANNER_PROMPT
+    assert "Interpret the authenticated user request and develop an actionable architectural plan." in k.CODER_PLANNER_PROMPT
+    assert "Make the plan concise when the task is straightforward." in k.CODER_PLANNER_PROMPT
+    assert "recommend a concrete technical design" not in k.CODER_PLANNER_PROMPT
+    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Specify", "Delegate"):
+        assert f"- {responsibility}:" in k.CODER_PLANNER_PROMPT
+    assert "Leave implementation-level decisions, execution, testing, correction and final delivery to Coder." in k.CODER_PLANNER_PROMPT
+    assert "Examples of task interpretation and delegation:" not in k.CODER_PLANNER_PROMPT
     assert k._runtime_identity_details()["flow"] == [
         "coder_planner", "extended_initial", "extended_reflection"
     ]
@@ -274,7 +290,7 @@ def test_coder_force_preserve_thinking_with_global_setting_disabled(monkeypatch,
                 assert flags["preserve_thinking"] is True
                 assert flags["reasoning_effort"] == "xhigh"
                 assert payloads[0]["reasoning_effort"] == "xhigh"
-                assert any("JACK CODER DEVELOPER SPEC SHEET" in str(m.get("content"))
+                assert any("JACK CODER ARCHITECTURAL PLAN" in str(m.get("content"))
                            for m in payloads[0]["messages"])
             finally:
                 await backend._client.aclose()
@@ -285,6 +301,7 @@ def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_p
 
     for chosen, selected_stages in (
         ("flash", ("coder_planner", "extended_reflection")),
+        ("balanced", ("extended_reflection",)),
         ("thorough", ()),
     ):
         k = load(monkeypatch, tmp_path, planner=chosen)
@@ -418,7 +435,7 @@ def test_planner_spec_streams_as_advisory_reasoning_without_answer_contamination
             for line in frame.splitlines():
                 if line.startswith("data: ") and line != "data: [DONE]":
                     deltas.append((json.loads(line[6:]).get("choices") or [{}])[0].get("delta", {}))
-        assert sum("[PLAN — SPEC SHEET]" in d.get("reasoning_content", "") for d in deltas) == 1
+        assert sum("[PLAN]" in d.get("reasoning_content", "") for d in deltas) == 1
         assert all(any(part == d.get("reasoning_content") for d in deltas) for part in parts)
         assert all(not any(part in d.get("content", "") for part in parts) for d in deltas)
         if planner == "thorough":
@@ -625,16 +642,27 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     output = []
     monkeypatch.setattr(k, "_ansi_rgb", lambda text, *args, **kwargs: text)
     monkeypatch.setattr("builtins.print", lambda *args, **kwargs: output.append(" ".join(map(str, args))))
-    answers = iter(["5", "1"])
+    answers = iter(["6", "1"])
     monkeypatch.setattr(k, "_cli_input", lambda _: next(answers))
     k._edit_reasoning(cfg)
-    assert "  1) Flash (Default)" in output and "  2) Thorough" in output
+    assert "  1) Flash (Default)" in output and "  2) Balanced" in output and "  3) Thorough" in output
+    assert "  6) Coder (Qwen 3.6-4.0) (Experimental)" in output
+    assert "  7) Debugger" in output
+    assert "  8) Debugger (Deep)" in output
+    assert "Coder (Qwen 3.6-4.0) (Experimental) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
     assert not any("retain the xhigh reasoning instruction" in row for row in output)
     assert cfg["agentic_profile"] == "coder"
     assert cfg["coder_planner_profile"] == "flash"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "flash"
-    answers = iter(["5", "2"])
+    answers = iter(["6", "2"])
+    k._edit_reasoning(cfg)
+    assert cfg["coder_planner_profile"] == "balanced"
+    assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "balanced"
+    answers = iter(["6", ""])
+    k._edit_reasoning(cfg)
+    assert cfg["coder_planner_profile"] == "balanced"
+    answers = iter(["6", "3"])
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "thorough"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "thorough"
@@ -727,7 +755,7 @@ def test_incomplete_planner_preserves_partial_work_as_unverified_data(monkeypatc
 
 
 
-@pytest.mark.parametrize("planner_profile", ["flash", "thorough"])
+@pytest.mark.parametrize("planner_profile", ["flash", "balanced", "thorough"])
 def test_planner_reasoning_retired_immediately_but_spec_and_tool_evidence_survive(monkeypatch, tmp_path, planner_profile):
     k = load(monkeypatch, tmp_path, planner=planner_profile)
     h = [{"role": "user", "content": "Inspect and implement"}]
@@ -756,7 +784,7 @@ def test_planner_reasoning_retired_immediately_but_spec_and_tool_evidence_surviv
     assert all("PLANNER_TOOL_R1" not in str(item) for item in wire)
 
 
-@pytest.mark.parametrize("planner_profile", ["flash", "thorough"])
+@pytest.mark.parametrize("planner_profile", ["flash", "balanced", "thorough"])
 def test_coder_stage2_uses_coder_outcome_without_planner_reasoning(monkeypatch, tmp_path, planner_profile):
     k = load(monkeypatch, tmp_path, planner=planner_profile)
     h = [{"role": "user", "content": "Build clock"}]
@@ -983,7 +1011,7 @@ def test_backend_planner_read_tools_executor_full_tools(monkeypatch, tmp_path):
             assert not any(m["role"] == "assistant" and spec_text() in str(m.get("content"))
                            for m in second["messages"])
             assert any(m["role"] == "system"
-                       and "JACK CODER DEVELOPER SPEC SHEET" in m.get("content", "")
+                       and "JACK CODER ARCHITECTURAL PLAN" in m.get("content", "")
                        and spec_text("Build a working clock.") in m["content"]
                        and "R1" not in m["content"]
                        for m in second["messages"])
@@ -1266,7 +1294,7 @@ def test_coder_literal_tool_text_is_quoted_and_never_executable(monkeypatch, tmp
         assert h[-1]["content"] == original
         wire = requests[0]["messages"]
         plan = next(item for item in wire if item["role"] == "system"
-                    and "JACK CODER DEVELOPER SPEC SHEET" in item["content"])
+                    and "JACK CODER ARCHITECTURAL PLAN" in item["content"])
         assert "Inspect the workspace" in plan["content"]
         assert literal not in plan["content"]
         assert "PLANNER_R1" not in plan["content"]
@@ -1305,7 +1333,7 @@ def test_coder_planner_and_executor_share_one_host_work_id(monkeypatch, tmp_path
         wire = "".join(part.decode("utf-8") for part in frames)
         assert "VISIBLE_PLANNER_REASONING" in wire
         assert "Developer specification for: Build a clock" in wire
-        assert "[PLAN — SPEC SHEET]" in wire
+        assert "[PLAN]" in wire
         assert "CODER_OR_MEMORY_REASONING" in wire
         # Planner's spec must not be emitted through authoritative content.
         for part in frames:
@@ -1431,7 +1459,8 @@ def test_planner_rejection_logs_cause_without_releasing_unsafe_tool(monkeypatch,
 def test_planner_forbidden_write_edit_feedback_prevents_retry_loop(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     name = k.STAGES["coder_planner"].name
-    assert "You have no tools and no execution authority" in k.CODER_PLANNER_PROMPT
+    assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
+    assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
 
     offered = [
         {"type": "function", "function": {"name": "read"}},
@@ -1499,7 +1528,7 @@ def test_planner_tool_resume_routes_back_to_planner_without_coder_replay(monkeyp
     assert any(x.get("role") == "tool" and "minute hand is static" in str(x.get("content"))
                for x in prepared)
     assert not any("PLANNER_INSPECT_REASON" in str(x) for x in prepared)
-    assert any("JACK CODER DEVELOPER SPEC SHEET" in str(x) for x in prepared)
+    assert any("JACK CODER ARCHITECTURAL PLAN" in str(x) for x in prepared)
     h.append({"role": "assistant", "content": "Verified fix",
               "_jack_extended_candidate_response": True,
               "reasoning_content": "CODER_NATIVE_REASON"})
@@ -1567,3 +1596,31 @@ def test_nonstream_architect_read_proposal_is_never_released(monkeypatch, tmp_pa
         assert "Coder owns execution." in str(result.content)
         assert calls == ["Agentic Coder Planner", "Agentic native pass 1", "Agentic native pass 2"]
     asyncio.run(run())
+
+def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, tmp_path):
+    flash = load(monkeypatch, tmp_path, planner="flash")
+    balanced = load(monkeypatch, tmp_path, planner="balanced")
+    thorough = load(monkeypatch, tmp_path, planner="thorough")
+    architect = balanced.STAGES["coder_planner"]
+    assert architect.thinking is True
+    assert architect.prompt == flash.STAGES["coder_planner"].prompt
+    assert architect.prompt == thorough.STAGES["coder_planner"].prompt[len(thorough.CODER_PLANNER_THOROUGH_PREFIX):]
+    assert not architect.prompt.startswith(PREFIX)
+    assert architect.reasoning_effort == thorough.STAGES["coder_planner"].reasoning_effort
+    assert architect.force_preserve_thinking == thorough.STAGES["coder_planner"].force_preserve_thinking
+    assert architect.allow_tools == thorough.STAGES["coder_planner"].allow_tools
+    assert vars(balanced.STAGES["extended_initial"]) == vars(flash.STAGES["extended_initial"]) == vars(thorough.STAGES["extended_initial"])
+    assert vars(balanced.STAGES["extended_reflection"]) == vars(flash.STAGES["extended_reflection"])
+    assert balanced.STAGES["extended_reflection"].thinking is False
+    assert balanced.STAGES["extended_reflection"].allow_tools is False
+    assert thorough.STAGES["extended_reflection"].thinking is True
+    assert balanced._runtime_identity_details()["coder_planner_profile"] == "balanced"
+    assert balanced._runtime_identity_details()["flow"] == ["coder_planner", "extended_initial", "extended_reflection"]
+    assert "sole implementation and answer-authority stage" in balanced.CODER_EXECUTOR_PROMPT
+    assert balanced.CODER_EXECUTOR_PROMPT == flash.CODER_EXECUTOR_PROMPT == thorough.CODER_EXECUTOR_PROMPT
+
+    for stage, expected in (("coder_planner", True), ("extended_initial", True), ("extended_reflection", False)):
+        payload = {"model": "test-model"}
+        balanced.BACKEND._apply_qwen_controls(payload, balanced.STAGES[stage])
+        assert payload["chat_template_kwargs"]["enable_thinking"] is expected
+        assert payload["reasoning_effort"] == ("xhigh" if expected else "none")

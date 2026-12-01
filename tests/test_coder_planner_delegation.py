@@ -27,8 +27,9 @@ def test_planner_receives_original_task_with_separate_planning_system_contract(m
     wire = k._coder_isolate_planner_request(history, k.STAGES["coder_planner"], source_history=history)
     assert [m["role"] for m in wire] == ["system", "user"]
     assert wire[0]["content"] == k.STAGES["coder_planner"].prompt
-    assert "architectural specification" in wire[0]["content"]
-    assert "You have no tools and no execution authority" in wire[0]["content"]
+    assert "architectural plan" in wire[0]["content"]
+    assert "You have read-only inspection authority" in wire[0]["content"]
+    assert "You have no authority to modify files or execute shell commands." in wire[0]["content"]
     assert wire[1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
     assert task in wire[1]["content"]
     assert wire[1]["content"].count(task) == 1

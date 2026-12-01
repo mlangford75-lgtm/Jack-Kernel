@@ -63,8 +63,11 @@ const server = http.createServer(async (req, res) => {
       reasoning_level: activeMode === "agentic" ? "Agentic" : activeMode,
       runtime_identity: {
         mode: activeMode,
-        flow: ["extended_initial"],
-        stage_controls: { extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort } },
+        flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
+        stage_controls: {
+          extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort },
+          ...(activeMode === "coder" ? { coder_planner: { thinking: false, allow_tools: true } } : {}),
+        },
       },
     }));
     return;
@@ -114,7 +117,14 @@ fs.copyFileSync(source, modulePath);
 
 const handlers = new Map();
 const registrations = [];
+let activeTools = ["read", "bash", "write"];
+let toolRegistry = ["read", "bash", "write", "ls", "find", "grep"].map(name => ({
+  name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
+}));
 const pi = {
+  getActiveTools: () => [...activeTools],
+  getAllTools: () => toolRegistry,
+  setActiveTools: (names) => { activeTools = [...names]; },
   registerProvider(name, provider) {
     registrations.push({ name, provider });
   },
@@ -206,6 +216,26 @@ assert.equal(observed.find(r => r.event === "END").outcome, "ERROR_REPORTED");
 assert.equal(JSON.stringify(observed).includes("still-running"), false,
   "No output or arguments may enter telemetry");
 console.log("Pi universal tool lifecycle observation: PASS");
+
+// Genuine registered Pi inspection tools are enabled for the Coder runtime.
+activeMode = "coder";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find", "grep"]);
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.equal(new Set(activeTools).size, activeTools.length, "Repeated turns must not duplicate tools");
+activeMode = "agentic";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original tool selection outside Coder");
+toolRegistry = toolRegistry.map(tool => tool.name === "grep"
+  ? {...tool, sourceInfo: {source: "extension", path: "/custom/grep.ts"}} : tool);
+activeMode = "coder";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
+  "Do not auto-activate unknown or third-party tools by name");
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Do not alter other providers");
+activeMode = "agentic";
+console.log("Pi Coder native inspection availability: PASS");
 
 // Provider refresh follows host-owned stage capability, not display label.
 activeThinking = false;
