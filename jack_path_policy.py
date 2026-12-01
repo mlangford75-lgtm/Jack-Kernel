@@ -2135,6 +2135,60 @@ def _literal_command_extraction(
     )
 
 
+def _passive_bash_heredoc_prefix(command: str) -> Tuple[Tuple[str, ...], str, bool]:
+    """Recognize literal cat stdin data, not arbitrary executable heredocs.
+
+    The bounded contract covers plain cat, a single literal delimiter and an
+    optional literal file redirection. Never erase executable input, expansion,
+    pipeline syntax, or a malformed/ambiguous header. Original bytes are not
+    changed for execution. All real redirects and subsequent commands remain
+    subject to ordinary represented-path authorization.
+    """
+    # Quoted delimiters suppress shell expansion. Unquoted data is safe to
+    # classify only if it contains no shell expansion or backslash processing.
+    delimiter = r"""<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))"""
+    path = r"""(?:'[^'\r\n]+'|"[^"\r\n]+"|[A-Za-z0-9_./:-]+)"""
+    redirect = r"(>>?)[ \t]*(" + path + r")"
+    before = re.compile(r"[ \t]*cat[ \t]+" + redirect + r"[ \t]*" + delimiter + r"[ \t]*")
+    after = re.compile(r"[ \t]*cat[ \t]+" + delimiter + r"(?:[ \t]*" + redirect + r")?[ \t]*")
+    targets = []
+    rest = command
+    recognized = False
+    while rest:
+        header, newline, body_and_tail = rest.partition("\n")
+        if not newline or "\r" in header:
+            break
+        match = before.fullmatch(header)
+        if match is not None:
+            _, raw_path, strip_tabs, single, double, plain = match.groups()
+        else:
+            match = after.fullmatch(header)
+            if match is None:
+                break
+            strip_tabs, single, double, plain, _, raw_path = match.groups()
+        target = None
+        if raw_path is not None:
+            words = _literal_shell_words(raw_path, "bash")
+            if not words or len(words) != 1:
+                break
+            target = words[0][1]
+            if not target or any(c in target for c in "$%~*?<>|\r\n\x00"):
+                break
+        marker = single or double or plain
+        body_lines = body_and_tail.split("\n")
+        end = next((i for i, line in enumerate(body_lines)
+                    if (line.lstrip("\t") if strip_tabs else line) == marker), None)
+        if end is None:
+            break
+        if plain and any(any(c in line for c in "$\x60\\") for line in body_lines[:end]):
+            break
+        if target is not None:
+            targets.append(target)
+        recognized = True
+        rest = "\n".join(body_lines[end + 1:])
+    return tuple(targets), rest, recognized
+
+
 def extract_command_paths(
     tool_name: Any,
     arguments: Any,
@@ -2166,6 +2220,18 @@ def extract_command_paths(
             dialect=dialect,
             error="command text must not be empty",
         )
+
+    if dialect == "bash":
+        passive_targets, remainder, recognized = _passive_bash_heredoc_prefix(command)
+        if recognized:
+            if not remainder.strip():
+                return CommandPathExtraction(applicable=True, dialect=dialect,
+                                             targets=tuple(dict.fromkeys(passive_targets)))
+            tail = extract_command_paths(
+                tool_name, {"command": remainder}, command_dialect=command_dialect,
+                environment=environment, path_style=path_style,
+            )
+            return replace(tail, targets=tuple(dict.fromkeys((*passive_targets, *tail.targets))))
 
     literal = _literal_command_extraction(command, dialect)
     if literal is not None:
@@ -2434,6 +2500,12 @@ def _command_has_positive_mutation(command: str, dialect: str, depth: int = 0) -
     """
     if depth > 3:
         return False
+    if dialect == "bash":
+        passive_targets, remainder, recognized = _passive_bash_heredoc_prefix(command)
+        if recognized:
+            return bool(passive_targets) or bool(
+                remainder.strip() and _command_has_positive_mutation(remainder, dialect, depth + 1)
+            )
     tokens = _shell_tokens(command, dialect)
     if not tokens:
         return False
