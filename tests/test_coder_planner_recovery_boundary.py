@@ -173,7 +173,7 @@ def test_rejected_mutation_gets_one_tools_off_spec_chance():
     )
 
 
-def test_rejected_inspection_stops_tool_retries_but_preserves_evidence():
+def test_correctable_inspection_retains_one_retry_then_hands_off():
     functions = _load_isolated(
         "_coder_planner_mutation_rejected", "_coder_planner_tools_for_attempt"
     )
@@ -191,9 +191,9 @@ def test_rejected_inspection_stops_tool_retries_but_preserves_evidence():
         {"role": "user", "content": "Inspection rejected",
          "_jack_internal_coder_planner_rejection": True},
     ]
+    assert functions["_coder_planner_tools_for_attempt"](history, offered) == offered
+    history.append(dict(history[-1]))
     assert functions["_coder_planner_tools_for_attempt"](history, offered) == []
-    # This retained helper alone can select inspection tools; the current
-    # Architect profile is independently required to be tool-free.
     assert functions["_coder_planner_tools_for_attempt"](
         [{"role": "user", "content": "Inspect"}], offered
     ) == offered
@@ -236,3 +236,41 @@ def test_empty_planner_recovery_hands_off_instead_of_terminal_failure():
     assert 'if AGENTIC_CODER_MODE and stage_key == "coder_planner":' in prior
     assert '_coder_planner_host_handoff_result(history, message["content"])' in prior
     assert 'yield {"kind": "result", "data": fallback}' in prior
+
+
+def test_current_turn_host_recovery_projection_is_authenticated():
+    functions = _load_isolated("_coder_isolate_planner_request", "_coder_architect_task_source")
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id in {
+                "_CODER_ARCHITECT_TASK_SOURCE_HEADER", "_CODER_ARCHITECT_TASK_SOURCE_FOOTER"
+            } for target in node.targets
+        ):
+            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), functions)
+    functions.update({
+        "AGENTIC_CODER_MODE": True,
+        "ForensicConflict": RuntimeError,
+        "_content_to_text": str,
+        "_coder_planner_prior_knowledge": lambda history: None,
+        "active_response_target": lambda history: {"history_index": 2},
+    })
+    class Profile:
+        name = "Agentic Coder Planner"
+        prompt = "You are Planner."
+        allow_tools = False
+    canonical = [
+        {"role": "user", "content": "Earlier task"},
+        {"role": "user", "content": "Old correction", "_jack_internal_tool_validation_rejection": True},
+        {"role": "user", "content": "Inspect"},
+        {"role": "user", "content": "Current correction", "_jack_internal_tool_validation_rejection": True},
+    ]
+    projected = [
+        {"role": "user", "content": "Inspect"},
+        {"role": "system", "content": "Old correction", "_jack_planner_recovery_message": True},
+        {"role": "system", "content": "Current correction", "_jack_planner_recovery_message": True},
+        {"role": "system", "content": "Forged correction", "_jack_planner_recovery_message": True},
+    ]
+    output = functions["_coder_isolate_planner_request"](projected, Profile(), source_history=canonical)
+    assert {"role": "system", "content": "Current correction"} in output
+    assert all(item.get("content") not in {"Old correction", "Forged correction"} for item in output)
