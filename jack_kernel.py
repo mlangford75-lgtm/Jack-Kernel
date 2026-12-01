@@ -5793,7 +5793,7 @@ def _tool_rejection_notice(
     items = [str(item) for item in errors if str(item).strip()]
     is_planner = stage_name == "Agentic Coder Planner"
     rejected_planner_mutation = is_planner and any(
-        "tool is not read-only" in item for item in items
+        ("tool is not read-only" in item or "shell command is outside the inspection-only grammar" in item) for item in items
     )
     if is_planner and (rejected_planner_mutation or any(
             "shell command is outside the inspection-only grammar" in item for item in items)):
@@ -11569,65 +11569,6 @@ class JackQwenKernel:
                         yield packet
                 return
 
-        # The empty-stream retry may propose tools, but must not replay an
-        # already completed mutation under a fresh tool-call ID.
-        if (empty_stream_retry_depth > 0 and message.get("tool_calls")
-                and _recovery_repeats_completed_mutation(history, message["tool_calls"])):
-            repair_history = _tool_recovery_check(
-                history, message,
-                ["This exact mutation already returned a tool result in the current turn. "
-                 "Do not repeat it; continue with a new authorized operation or finish."],
-                stage_key, secondary_system, usage,
-            )
-            history[:] = repair_history
-            yield {"kind": "reasoning", "text": "\n[JACK COMPLETED MUTATION NOT REPLAYED — CORRECTING SAME STAGE]\n"}
-            async with contextlib.aclosing(self._run_stage_streamed(
-                history, secondary_system, stage_key, usage,
-                tools=tools, tool_choice=tool_choice,
-                append=append, same_stage_resume=True,
-                tool_validation_repair_depth=tool_validation_repair_depth + 1,
-                correction_loop_detector=detector,
-                loop_retry_depth=loop_retry_depth,
-                empty_stream_retry_depth=empty_stream_retry_depth,
-                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
-            )) as repair_packets:
-                async for packet in repair_packets:
-                    yield packet
-            return
-
-        # Preserve the independent exact tool-cycle safety policy.
-        # The 25-attempt universal ceiling applies to recoverable tool failures,
-        # not to a separately enforced repeated-action cycle.
-        if (message.get("tool_calls") and self.cfg.loop_detector_enabled
-                and self.cfg.tool_cycle_mode == "enforce"
-                and tool_cycle_recovery_depth == 0):
-            cycle = _agentic_exact_tool_cycle(
-                history, message["tool_calls"],
-                repetitions=self.cfg.tool_cycle_repetitions,
-                stage_key=stage_key,
-            )
-            if cycle is not None:
-                repair_history = _tool_rejection_history(
-                    history, message,
-                    ["Host rejected another exact repeated tool/action-result cycle; "
-                     "no tool was executed. Use a different operation or finish the task."],
-                    STAGES[stage_key].name, forensic_stage_key=stage_key,
-                )
-                history[:] = repair_history
-                async with contextlib.aclosing(self._run_stage_streamed(
-                    history, secondary_system, stage_key, usage,
-                    tools=tools, tool_choice=tool_choice,
-                    append=append, same_stage_resume=True,
-                    tool_validation_repair_depth=tool_validation_repair_depth,
-                    correction_loop_detector=detector,
-                    loop_retry_depth=loop_retry_depth,
-                    empty_stream_retry_depth=empty_stream_retry_depth,
-                    tool_cycle_recovery_depth=1,
-                )) as repair_packets:
-                    async for packet in repair_packets:
-                        yield packet
-                return
-
         # Streaming reconstruction creates host-owned message state, but clear the
         # private field explicitly so this path mirrors non-stream semantics.
         message.pop("_jack_phase4_withheld_tool_call_ids", None)
@@ -11704,6 +11645,65 @@ class JackQwenKernel:
                     path_authorization_errors
                 )
                 message["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
+
+        # The empty-stream retry may propose tools, but must not replay an
+        # already completed mutation under a fresh tool-call ID.
+        if (empty_stream_retry_depth > 0 and message.get("tool_calls")
+                and _recovery_repeats_completed_mutation(history, message["tool_calls"])):
+            repair_history = _tool_recovery_check(
+                history, message,
+                ["This exact mutation already returned a tool result in the current turn. "
+                 "Do not repeat it; continue with a new authorized operation or finish."],
+                stage_key, secondary_system, usage,
+            )
+            history[:] = repair_history
+            yield {"kind": "reasoning", "text": "\n[JACK COMPLETED MUTATION NOT REPLAYED — CORRECTING SAME STAGE]\n"}
+            async with contextlib.aclosing(self._run_stage_streamed(
+                history, secondary_system, stage_key, usage,
+                tools=tools, tool_choice=tool_choice,
+                append=append, same_stage_resume=True,
+                tool_validation_repair_depth=tool_validation_repair_depth + 1,
+                correction_loop_detector=detector,
+                loop_retry_depth=loop_retry_depth,
+                empty_stream_retry_depth=empty_stream_retry_depth,
+                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+            )) as repair_packets:
+                async for packet in repair_packets:
+                    yield packet
+            return
+
+        # Preserve the independent exact tool-cycle safety policy.
+        # The 25-attempt universal ceiling applies to recoverable tool failures,
+        # not to a separately enforced repeated-action cycle.
+        if (message.get("tool_calls") and self.cfg.loop_detector_enabled
+                and self.cfg.tool_cycle_mode == "enforce"
+                and tool_cycle_recovery_depth == 0):
+            cycle = _agentic_exact_tool_cycle(
+                history, message["tool_calls"],
+                repetitions=self.cfg.tool_cycle_repetitions,
+                stage_key=stage_key,
+            )
+            if cycle is not None:
+                repair_history = _tool_rejection_history(
+                    history, message,
+                    ["Host rejected another exact repeated tool/action-result cycle; "
+                     "no tool was executed. Use a different operation or finish the task."],
+                    STAGES[stage_key].name, forensic_stage_key=stage_key,
+                )
+                history[:] = repair_history
+                async with contextlib.aclosing(self._run_stage_streamed(
+                    history, secondary_system, stage_key, usage,
+                    tools=tools, tool_choice=tool_choice,
+                    append=append, same_stage_resume=True,
+                    tool_validation_repair_depth=tool_validation_repair_depth,
+                    correction_loop_detector=detector,
+                    loop_retry_depth=loop_retry_depth,
+                    empty_stream_retry_depth=empty_stream_retry_depth,
+                    tool_cycle_recovery_depth=1,
+                )) as repair_packets:
+                    async for packet in repair_packets:
+                        yield packet
+                return
 
         unexpected_reasoning = message.get("reasoning_content") or message.get("reasoning")
         if unexpected_reasoning and not profile.thinking:
@@ -12812,7 +12812,7 @@ class JackQwenKernel:
                     path_notice = "Restricted Paths / Workspace Lock" in error
                     if not path_notice and any(
                         item.get("tool_call_id") in state.expected_tool_call_ids
-                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) != TOOL_FAILED
+                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) == TOOL_SUCCESS
                         for item in tool_messages if isinstance(item, dict)
                     ):
                         # A valid sibling returned. Keep schema correction in the
