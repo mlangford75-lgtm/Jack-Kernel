@@ -93,6 +93,7 @@ from jack_stage1_cache_stability import Stage1CacheStabilizer
 from jack_evidence_guard import (
     TOOL_RESUME_PROVENANCE_NOTE, checkpoint_retiring_failure, terminal_stream_failure,
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
+    tool_argument_text, merge_tool_argument_fragment,
 )
 import os
 import shutil
@@ -5968,7 +5969,7 @@ def _tool_rejection_history(
 
 
 def normalize_tool_calls_for_distribution(calls: Any) -> Any:
-    """Normalize completed shell tool calls conservatively before they leave Jack."""
+    """Normalize transport representation, never rewrite executable command text."""
     if not isinstance(calls, list):
         return calls
     out = copy.deepcopy(calls)
@@ -5992,28 +5993,14 @@ def normalize_tool_calls_for_distribution(calls: Any) -> Any:
                 generated = "jack-call-" + uuid.uuid4().hex
             occupied.add(generated)
             call["id"] = generated
-        name = str(function.get("name") or "").lower()
-        if not any(hint in name for hint in SHELL_TOOL_HINTS):
-            continue
         raw_args = function.get("arguments")
-        was_string = isinstance(raw_args, str)
-        try:
-            args = json.loads(raw_args) if was_string else copy.deepcopy(raw_args)
-        except Exception:
-            continue
-        if not isinstance(args, dict):
-            continue
-        changed = False
-        for key in SHELL_COMMAND_ARGUMENT_KEYS:
-            value = args.get(key)
-            if isinstance(value, str):
-                normalized, did_change = _normalize_python_launchers_in_shell(value)
-                if did_change:
-                    args[key] = normalized
-                    changed = True
-        if changed:
-            function["arguments"] = json.dumps(args, ensure_ascii=False, separators=(",", ":")) if was_string else args
-            LOG.info("Normalized Python launcher in completed tool call %s using %s", name or "<unnamed>", " ".join(PYTHON_LAUNCHER))
+        if isinstance(raw_args, dict):
+            # Serialize the provider's complete object once. All existing
+            # schema, transaction and security checks still inspect the call.
+            function["arguments"] = tool_argument_text(raw_args)
+        # Shell commands belong to the executor. Host PATH cannot establish
+        # which interpreter exists there, or whether a token is executable.
+        # Keep quotes, heredocs, pinned versions and command text intact.
     return out
 
 
@@ -10914,7 +10901,7 @@ class JackQwenKernel:
     def _merge_tool_call_delta(
         state: Dict[int, Dict[str, Any]], deltas: Any
     ) -> None:
-        """Reconstruct OpenAI streaming tool-call fragments by index."""
+        """Reconstruct tool-call fragments without coercing JSON objects to repr."""
         if not isinstance(deltas, list):
             return
         identities = {index: call.get("id") or None for index, call in state.items()}
@@ -10930,7 +10917,7 @@ class JackQwenKernel:
                     "function": {"name": "", "arguments": ""},
                 },
             )
-            if raw.get("id"):
+            if isinstance(raw.get("id"), str) and raw["id"].strip():
                 call["id"] = raw["id"]
             if raw.get("type"):
                 call["type"] = raw["type"]
@@ -10938,8 +10925,7 @@ class JackQwenKernel:
             if isinstance(function, dict):
                 if function.get("name"):
                     call["function"]["name"] += str(function["name"])
-                if function.get("arguments"):
-                    call["function"]["arguments"] += str(function["arguments"])
+                merge_tool_argument_fragment(call["function"], function.get("arguments"))
 
     async def _run_stage_streamed(
         self,
