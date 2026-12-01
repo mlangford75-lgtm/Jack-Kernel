@@ -201,7 +201,9 @@ try {
   const input = await emit("input", {
     text: sent.at(-1).content, source: "extension", streamingBehavior: "followUp",
   }, controlledContext);
-  await emit("before_agent_start", { prompt: input.text }, controlledContext);
+  // Legacy Pi may report idle until the low-level run starts. Preserve the
+  // established agent_start fallback rather than treating idle as settlement.
+  await emit("before_agent_start", { prompt: input.text }, idleContext);
   const cancelled = await fetch(`http://127.0.0.1:${port}/v1/tasks/cancel`, {
     method: "POST", headers,
   });
@@ -214,6 +216,56 @@ try {
   const settled = await (await fetch(`http://127.0.0.1:${port}/v1/status`, { headers })).json();
   assert.equal(settled.status, "cancelled");
   assert.ok(settled.settledAt);
+
+  // Modern Pi counts an armed start as busy, allowing an owned abort request.
+  // A cancelled start may settle without a low-level agent_start event.
+  assert.equal((await submit("cancel during busy preparation")).status, 202);
+  const prep = await emit("input", {
+    text: sent.at(-1).content, source: "extension", streamingBehavior: "followUp",
+  }, controlledContext);
+  await emit("before_agent_start", { messageType: "user", prompt: prep.text }, controlledContext);
+  const prepCancelled = await fetch(`http://127.0.0.1:${port}/v1/tasks/cancel`, {
+    method: "POST", headers,
+  });
+  assert.equal(prepCancelled.status, 202);
+  assert.equal(controlledAbortCount, 3);
+  assert.equal((await prepCancelled.json()).settledAt, undefined);
+  assert.equal((await submit("still not settled")).status, 409);
+
+  // A legacy, ambiguous, or non-aborted event is not proof of settlement.
+  await emit("agent_settled", {}, idleContext);
+  assert.equal((await submit("unproven settlement")).status, 409);
+  await emit("agent_settled", { aborted: false }, idleContext);
+  assert.equal((await submit("wrong settlement")).status, 409);
+  await emit("agent_settled", { aborted: true }, idleContext);
+  const prestartSettled = await (await fetch(`http://127.0.0.1:${port}/v1/status`, { headers })).json();
+  assert.equal(prestartSettled.status, "cancelled");
+  assert.ok(prestartSettled.settledAt);
+  assert.equal(prestartSettled.runOpen, false);
+  assert.equal(prestartSettled.runEpoch, null);
+  assert.equal(unrelatedAbortCount, 0);
+
+  // Cancellation before before_agent_start waits for the owned start hook;
+  // no arbitrary input or custom message is granted cancellation authority.
+  assert.equal((await submit("cancel after input")).status, 202);
+  const earlier = await emit("input", {
+    text: sent.at(-1).content, source: "extension", streamingBehavior: "followUp",
+  }, controlledContext);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/v1/tasks/cancel`, {
+    method: "POST", headers,
+  })).status, 202);
+  assert.equal(controlledAbortCount, 3);
+  await emit("before_agent_start", { messageType: "custom" }, unrelatedContext);
+  assert.equal(controlledAbortCount, 3);
+  assert.equal(unrelatedAbortCount, 0);
+  await emit("before_agent_start", { messageType: "user", prompt: earlier.text }, controlledContext);
+  assert.equal(controlledAbortCount, 4);
+  await emit("agent_start", {}, controlledContext);
+  assert.equal(controlledAbortCount, 4, "owned startup abort must not be duplicated");
+  assert.equal((await submit("overlap after startup abort")).status, 409);
+  await emit("agent_end", { messages: [] }, controlledContext);
+  await emit("agent_settled", { aborted: true }, idleContext);
+  assert.equal((await submit("next task after real settlement")).status, 202);
   console.log("PI CONTROL BRIDGE CANCEL OWNERSHIP: PASS");
 } finally {
   await emit("session_shutdown", { reason: "test-complete" }, idleContext);

@@ -125,6 +125,8 @@ This is a correctness repair discovered during live cancellation acceptance; it 
 
 Cancellation is best-effort and becomes visible immediately. Physical settlement is distinct. Until the cancelled control run reaches `agent_settled`, a new controlled task is rejected. A queued cancelled private marker is swallowed at the exact input boundary rather than beginning model cognition.
 
+If the positively correlated `before_agent_start` context reports that startup is busy, the bridge may request an abort at that boundary. Older Pi versions retain the existing `agent_start` abort fallback. A cancelled, armed start with no low-level run is retired only when Pi reports an aborted final settlement and no unrelated run is open. No timeout, idle sample alone, or generic event proves settlement. A preparation failure that produces no authoritative lifecycle event remains unresolved; do not admit overlapping controlled work.
+
 This explicit run-control cancellation is separate from an HTTP client transport disconnect. Client disconnect alone is not cognition-cancellation authority.
 
 ## Authority boundary
