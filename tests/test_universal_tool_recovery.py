@@ -508,3 +508,39 @@ def test_native_backend_wire_prefix_survives_tool_continuations(
             previous = current
     asyncio.run(exercise())
     assert initial == [{"role": "user", "content": "Inspect the files."}]
+
+
+def test_audit5_schema_recovery_is_bounded_inert_and_lossless(monkeypatch):
+    import json
+    import jack_kernel as k
+
+    raw = json.dumps({"content": "<html>\nO'Reilly \\u2603\n</html>"}, ensure_ascii=False)
+    calls = [{"id": "schema-retry", "type": "function",
+              "function": {"name": "write", "arguments": raw}}]
+    errors = ["tool call 0 (write): missing required property path"]
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    assert k._schema_retry_payload(calls, errors, screened=False) is None
+    payload = k._schema_retry_payload(calls, errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    history = [{"role": "user", "content": "original task"},
+               k._tool_rejection_notice(errors, "test")]
+    view = k._tool_retry_request_view(history, payload)
+    assert raw not in history[-1]["content"]
+    assert payload in view[-1]["content"]
+    assert view[-1]["role"] == "user"
+    assert "tool_calls" not in view[-1]
+    assert k._tool_retry_request_view(history, None) is history
+    assert k._schema_retry_payload(calls, ["path denied"], screened=True) is None
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls",
+                        lambda calls: ([], ["path denied"]))
+    assert k._schema_retry_payload(calls, errors, screened=True) is None
+    monkeypatch.setattr(k, "_TOOL_RETRY_PAYLOAD_MAX_BYTES", 1)
+    assert k._schema_retry_payload(calls, errors, screened=True) is None
+
+
+def test_audit5_private_proposal_decodes_all_duplicate_keys():
+    import jack_evidence_guard as guard
+    raw = '{"key":"first","key":"second","\\u006b":"\\u0061"}'
+    values = guard._private_tool_proposal_values(
+        [{"function": {"arguments": raw}}])
+    assert values[1] == [("key", "first"), ("key", "second"), ("k", "a")]

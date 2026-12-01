@@ -2081,6 +2081,56 @@ def _find_canary_in_evidence_value(canaries: DeterministicCanarySet, value: Any)
     return canaries.find(value) if isinstance(value, str) else None
 
 
+def _private_tool_proposal_values(calls: Any) -> List[Any]:
+    """Both wire text and decoded arguments, preserving duplicate JSON keys."""
+    values = [calls]
+    if isinstance(calls, list):
+        for call in calls:
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict):
+                continue
+            raw = function.get("arguments")
+            if isinstance(raw, str):
+                try:
+                    values.append(json.loads(raw, object_pairs_hook=list))
+                except (ValueError, TypeError, RecursionError):
+                    pass
+    return values
+
+
+def _contains_reserved_recovery_marker(value: Any) -> bool:
+    if isinstance(value, str):
+        return sanitize_model_text(value) != value
+    if isinstance(value, dict):
+        return any(_contains_reserved_recovery_marker(key) or _contains_reserved_recovery_marker(item)
+                   for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_reserved_recovery_marker(item) for item in value)
+    return False
+
+
+def _install_private_tool_recovery_screen(jk: Any, canary_policy: RuntimeCanaryPolicy, credential_policy: Any) -> None:
+    if not callable(getattr(jk, "_screen_private_tool_recovery", None)):
+        return
+    if credential_policy is None:
+        return
+    from jack_credential_guard import ProtectedCredentialInterrupt
+    from jack_diagnostic_guard import _policy_match
+
+    def screen(calls: Any) -> bool:
+        values = _private_tool_proposal_values(calls)
+        match = _policy_match(credential_policy, values, boundary="private_tool_proposal",
+                              direction="model_bound")
+        if match is not None:
+            raise ProtectedCredentialInterrupt(match)
+        match = _find_canary_in_evidence_value(canary_policy.canaries, values)
+        if match is not None:
+            raise StreamingIRQCanaryInterrupt(match)
+        return not _contains_reserved_recovery_marker(values)
+
+    jk._screen_private_tool_recovery = screen
+
+
 def _install_tool_evidence_release(jk: Any, canary_policy: RuntimeCanaryPolicy, credential_policy: Any) -> None:
     """Protect the caller-bound endpoint without modifying host-owned evidence."""
     if not callable(getattr(jk, "_project_tool_evidence_release", None)):
@@ -2281,3 +2331,4 @@ def install(
     _install_receipt_provenance(jk)
     _install_recovery_provenance(jk)
     _install_tool_evidence_release(jk, canary_policy, credential_policy)
+    _install_private_tool_recovery_screen(jk, canary_policy, credential_policy)

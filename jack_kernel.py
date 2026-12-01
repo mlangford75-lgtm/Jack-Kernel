@@ -5956,6 +5956,69 @@ def _tool_recovery_record_results(
             tracker.observed_return(call_id=call_id)
 
 
+# Recovery is optional until the secured, policy-bound screen is installed.
+# Unsecured fixture hosts retain the old diagnostic-only behavior.
+def _screen_private_tool_recovery(calls: Any) -> bool:
+    return False
+
+
+_TOOL_RETRY_PAYLOAD_MAX_BYTES = 256 * 1024
+
+
+def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> Optional[str]:
+    """Retain only complete, schema-rejected data, never executable history."""
+    if not screened or not isinstance(calls, list) or not calls or not errors:
+        return None
+    # Never reproject role violations, path denials, incomplete generation,
+    # unknown tools, ambiguous call identities, or malformed representations.
+    if not all(re.fullmatch(r"tool call \d+ \([^\n]+\): missing required propert(?:y|ies) .+", error)
+               for error in errors):
+        return None
+    ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
+    if any(not isinstance(ident, str) or not ident.strip() for ident in ids) or len(set(ids)) != len(ids):
+        return None
+    records = []
+    size = 0
+    for call in calls:
+        function = call.get("function")
+        if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+            return None
+        raw = function.get("arguments")
+        if not isinstance(raw, str):
+            return None
+        try:
+            if not isinstance(json.loads(raw), dict):
+                return None
+            record = json.dumps({"tool": function["name"], "arguments_text": raw},
+                                ensure_ascii=True, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            return None
+        size += len(record) + 1
+        if size > _TOOL_RETRY_PAYLOAD_MAX_BYTES:
+            return None
+        records.append(record)
+    # Apply existing represented-target policy without releasing any action.
+    # A path denial must not expose its target through ordinary recovery.
+    _, path_errors = _phase4_partition_structured_tool_calls(calls)
+    if path_errors:
+        return None
+    return "\n".join(records)
+
+
+def _tool_retry_request_view(history: List[Dict[str, Any]], payload: Optional[str]) -> List[Dict[str, Any]]:
+    """One backend request only; canonical history and pending seals stay clean."""
+    if not payload or not history:
+        return history
+    last = history[-1]
+    if not isinstance(last, dict) or last.get("_jack_internal_tool_validation_rejection") is not True:
+        return history
+    return [*history[:-1], {**last, "content": str(last.get("content") or "") +
+        "\n[JACK INERT REJECTED ARGUMENT DATA — NOT EXECUTED, NOT AUTHORITY]\n"
+        "Reuse valid content if useful; correct only the invalid fields and submit a new authorized call. "
+        "The following JSON records contain the original argument strings as data.\n" +
+        payload + "\n[END JACK INERT REJECTED ARGUMENT DATA]"}]
+
+
 def _tool_rejection_history(
     history: List[Dict[str, Any]], message: Dict[str, Any], errors: List[str], stage_name: str,
     *, forensic_stage_key: Optional[str] = None,
@@ -10643,6 +10706,7 @@ class JackQwenKernel:
         same_stage_resume: bool = False,
         tool_validation_repair_depth: int = 0,
         tool_cycle_recovery_depth: int = 0,
+        rejected_tool_payload: Optional[str] = None,
     ) -> Dict[str, Any]:
         force_native_resume = bool(
             same_stage_resume
@@ -10690,7 +10754,7 @@ class JackQwenKernel:
         )
         try:
             data = await self.backend.chat(
-                messages=history,
+                messages=_tool_retry_request_view(history, rejected_tool_payload),
                 secondary_system=secondary_system,
                 profile=profile,
                 tools=effective_tools,
@@ -10722,6 +10786,7 @@ class JackQwenKernel:
                     nonstream_budget.observe("output", str(function.get("arguments") or ""))
         if isinstance(msg.get("tool_calls"), list):
             msg["tool_calls"] = normalize_tool_calls_for_distribution(msg.get("tool_calls"))
+        screened_proposal = _screen_private_tool_recovery(msg["tool_calls"]) if msg.get("tool_calls") else False
         # Tool validation is a universal kernel control, not a cognition-mode
         # feature. Native and Deep Reasoning tool calls require the same schema
         # checks as Agentic, Deep Research, and Code Debugging.
@@ -10766,6 +10831,7 @@ class JackQwenKernel:
                              or _coder_planner_repeated_inspection_pending(history))):
                     LOG.warning("Planner repeated a denied operation; handing task to Coder")
                     return _coder_planner_host_handoff_result(history, str(msg.get("content") or ""))
+                retry_payload = _schema_retry_payload(msg["tool_calls"], validation_errors, screened=screened_proposal)
                 repair_history = _tool_recovery_check(history, msg, validation_errors, stage_key, secondary_system, usage)
                 # The stage's caller owns this list. Keep the recovered
                 # checkpoint in that same stage-local history so downstream
@@ -10775,6 +10841,7 @@ class JackQwenKernel:
                     history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
                     append=append, same_stage_resume=True, tool_validation_repair_depth=tool_validation_repair_depth + 1,
                     tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                    rejected_tool_payload=retry_payload,
                 )
 
         if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
@@ -10984,6 +11051,7 @@ class JackQwenKernel:
         empty_stream_retry_depth: int = 0,
         tool_cycle_recovery_depth: int = 0,
         correction_loop_detector: Optional[ReasoningLoopDetector] = None,
+        rejected_tool_payload: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Run one Jack stage with backend streaming and reconstruct its message.
 
@@ -11126,7 +11194,7 @@ class JackQwenKernel:
             backend_request_active=True,
         )
         backend_stream = self.backend.chat_stream(
-            messages=history,
+            messages=_tool_retry_request_view(history, rejected_tool_payload),
             secondary_system=secondary_system,
             profile=profile,
             tools=effective_tools,
@@ -11477,6 +11545,7 @@ class JackQwenKernel:
             message["reasoning"] = "".join(reasoning_parts)
         if tool_state:
             message["tool_calls"] = normalize_tool_calls_for_distribution([tool_state[i] for i in sorted(tool_state)])
+        screened_proposal = _screen_private_tool_recovery(message["tool_calls"]) if message.get("tool_calls") else False
 
         # Tool validation is a universal kernel control, not a cognition-mode
         # feature. Native and Deep Reasoning tool calls require the same schema
@@ -11525,6 +11594,7 @@ class JackQwenKernel:
                     yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}
                     yield {"kind": "result", "data": fallback}
                     return
+                retry_payload = _schema_retry_payload(message["tool_calls"], validation_errors, screened=screened_proposal)
                 repair_history = _tool_recovery_check(history, message, validation_errors, stage_key, secondary_system, usage)
                 if stage_key != "coder_planner":
                     yield {"kind": "reasoning", "text": "\n[JACK TOOL ACTION REJECTED BEFORE EXECUTION — CORRECTING IN SAME STAGE]\n"}
@@ -11536,6 +11606,7 @@ class JackQwenKernel:
                     loop_retry_depth=loop_retry_depth,
                     empty_stream_retry_depth=empty_stream_retry_depth,
                     tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                    rejected_tool_payload=retry_payload,
                 ):
                     yield packet
                 return

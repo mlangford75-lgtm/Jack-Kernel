@@ -52,9 +52,15 @@ def install(jk):
         not evidence_cells or any(cell.cell_contents is not policy for cell in evidence_cells)
     ):
         raise PolicyIntegrityUnavailable("required tool evidence Canary consumer unavailable")
+    recovery_screen = getattr(jk, "_screen_private_tool_recovery", None)
+    recovery_cells = policy_cells(recovery_screen, RuntimeCanaryPolicy)
+    if callable(recovery_screen) and (
+        not recovery_cells or any(cell.cell_contents is not policy for cell in recovery_cells)
+    ):
+        raise PolicyIntegrityUnavailable("required private tool recovery Canary consumer unavailable")
     guard = RuntimePolicyAuthority()
     labels = []
-    for cell in run_cells + stream_cells + evidence_cells:
+    for cell in run_cells + stream_cells + evidence_cells + recovery_cells:
         label = "canary-consumer-" + str(len(labels))
         guard.register_cell(label=label, kind="canary", cell=cell)
         labels.append(label)
@@ -97,6 +103,15 @@ def install(jk):
             verify()
             return result
         jk._project_tool_evidence_release = guarded_evidence
+
+    if callable(recovery_screen):
+        @wraps(recovery_screen)
+        def guarded_recovery(*args, **kwargs):
+            verify()
+            result = recovery_screen(*args, **kwargs)
+            verify()
+            return result
+        jk._screen_private_tool_recovery = guarded_recovery
 
     jk.KERNEL.run = guarded_run
     jk.KERNEL.stream = guarded_stream
