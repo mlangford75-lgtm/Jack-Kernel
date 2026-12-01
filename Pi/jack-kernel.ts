@@ -242,9 +242,15 @@ async function fetchJackModels(url, token, health) {
   return models.map((model) => {
     const loadedContext = Number(model?.loaded_instances?.[0]?.config?.context_length || 0);
     const maxContext = Number(model?.max_context_length || 0);
-    const contextWindow = loadedContext > 0 ? loadedContext : maxContext;
+    const policy = health?.runtime_identity?.context_policy;
+    const configuredContext = policy?.context_length_source === "configured" &&
+      typeof health?.virtual_model === "string" && model?.key === health.virtual_model &&
+      Number.isSafeInteger(policy?.context_length) && policy.context_length > 0
+      ? policy.context_length : 0;
+    const contextWindow = loadedContext > 0 ? loadedContext
+      : maxContext > 0 ? maxContext : configuredContext;
     if (!(Number.isSafeInteger(contextWindow) && contextWindow > 0)) {
-      throw new Error(`Jack model ${model?.key || "unknown"} did not advertise a usable context length`);
+      throw new Error(`Jack model ${model?.key || "unknown"} did not advertise a usable context length. Configure Backend context length in Jack or load a backend model with verified context metadata.`);
     }
     return {
       id: model.key,

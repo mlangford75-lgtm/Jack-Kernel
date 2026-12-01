@@ -41,4 +41,7 @@ def test_kernel_does_not_narrow_authorized_antithesis_tools_to_numeric_helper():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "jack_deep_reasoning_kernel.py").read_text(encoding="utf-8")
     assert "offered = python" not in src
-    assert 'stage == "antithesis" and choice == "required"' not in src
+    # Internal required-choice transport adaptation is now supported. The
+    # full surface must still cross both backend dispatches unchanged.
+    assert src.count("tools=offered, tool_choice=choice") == 2
+    assert 'offered = params["tools"]' in src

@@ -143,8 +143,15 @@ class ToolRecoveryState:
                 r"(?i)(?:could not find (?:the )?exact text|exact (?:text|match).{0,90}(?:not found|not match|must match)|"
                 r"oldtext.{0,90}(?:not found|not match)|(?:cannot|could not) find.{0,60}oldtext)"
             )
-            if all(event["operation"].startswith("edit:") and edit_match.search(event["error"])
-                   for event in recent):
+            same_target = recent[0]["operation"] == recent[1]["operation"]
+            matching = same_target and all(
+                event["operation"].startswith("edit:") and edit_match.search(event["error"])
+                for event in recent
+            )
+            already_advised = (len(self.events) >= 3
+                and self.events[-3]["operation"] == recent[0]["operation"]
+                and edit_match.search(self.events[-3]["error"]) is not None)
+            if matching and not already_advised:
                 return (
                     "Two edit calls reported exact-text matching failures. Inspect the current file, "
                     "then consider an authorized patch/script tool or a verified read-and-rewrite. "

@@ -141,3 +141,23 @@ def test_reactive_edit_and_launcher_assistance_preserves_authority():
     assert not state.exhausted
     state.fail("bash:command:python", "denied", policy_denial=True, policy_key="never")
     assert "Do not retry" in state.advice()
+
+
+def test_exact_edit_assistance_is_target_local_and_not_repeated():
+    from jack_tool_recovery import ToolRecoveryState
+    state = ToolRecoveryState()
+    state.fail("edit:a.py", "Could not find the exact text")
+    state.fail("edit:b.py", "Could not find the exact text")
+    assert state.advice() == ""
+    state.fail("edit:b.py", "Could not find the exact text")
+    assert "Two edit calls" in state.advice()
+    state.fail("edit:b.py", "Could not find the exact text")
+    assert state.advice() == ""
+    state.fail("edit:b.py", "Could not find the exact text")
+    assert "failed repeatedly" in state.advice()
+    state.progress("edit:b.py", call_id="verified")
+    assert state.advice() == ""
+    state.fail("edit:b.py", "Could not find the exact text")
+    assert state.advice() == ""
+    state.fail("edit:b.py", "Could not find the exact text")
+    assert "Two edit calls" in state.advice()

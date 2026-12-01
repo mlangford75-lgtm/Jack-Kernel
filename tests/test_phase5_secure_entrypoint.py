@@ -57,8 +57,9 @@ def test_secure_entrypoint_serving_process_seals_observes_then_activates_before_
     )
 
     inventory = (("protected-test", entrypoint.Path(__file__), "shared"),)
-    def prepare_inventory(*, include_policy):
+    def prepare_inventory(*, include_policy, deep_reasoning):
         assert include_policy is True
+        assert deep_reasoning is bool(entrypoint.jk.DEEP_REASONING_MODE)
         events.append("source-inventory")
         return inventory
     monkeypatch.setattr(runtime_guard, "protected_source_inventory", prepare_inventory)
@@ -150,7 +151,7 @@ def test_secure_serving_child_aborts_before_kernel_main_when_phase9b_cannot_seal
         lambda jk, received: events.append("source-enforcement"),
     )
 
-    monkeypatch.setattr(runtime_guard, "protected_source_inventory", lambda *, include_policy: ())
+    monkeypatch.setattr(runtime_guard, "protected_source_inventory", lambda *, include_policy, deep_reasoning: ())
     monkeypatch.setattr(source_guard, "install_protected_source_loading",
                         lambda jk, received: events.append("source-loading-guard"))
 
