@@ -149,6 +149,7 @@ def test_cache_diagnostics_do_not_change_dispatch_and_report_missing_metrics(
         if stream:
             return httpx.Response(
                 200, text='data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+                          'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
                           'data: [DONE]\n\n',
                 headers={"content-type": "text/event-stream"},
             )
