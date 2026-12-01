@@ -336,6 +336,9 @@ export default async function (pi) {
     "authorized patch/script tool, then read the file back to verify. Do not " +
     "retry Pi's built-in edit. Third-party replacement edit tools are allowed.";
   let editHiddenByJack = false;
+  // Local operator-controlled experiment, disabled by default. This changes
+  // availability only; all execution authority remains with Jack admission.
+  const nativeEditExperiment = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT === "1";
   function editToolOrigin() {
     if (typeof pi.getAllTools !== "function") return "unknown";
     try {
@@ -362,7 +365,7 @@ export default async function (pi) {
     // Native-only: never impose this instruction on third-party/SDK editors.
     const shouldGuide =
       String(ctx?.model?.provider || "") === PROVIDER_NAME &&
-      editToolOrigin() === "builtin";
+      editToolOrigin() === "builtin" && !nativeEditExperiment();
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines)) {
       const next = guidelines.filter((line) => line !== NATIVE_EDIT_ALTERNATIVE);
@@ -386,7 +389,7 @@ export default async function (pi) {
     const active = pi.getActiveTools();
     if (!Array.isArray(active)) return;
     const origin = editToolOrigin();
-    if (provider === PROVIDER_NAME) {
+    if (provider === PROVIDER_NAME && !nativeEditExperiment()) {
       if (origin === "builtin" && active.includes("edit")) {
         pi.setActiveTools(active.filter((name) => name !== "edit"));
         editHiddenByJack = true;
@@ -661,7 +664,7 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
-    if (toolName === "edit" && editToolOrigin() === "builtin") {
+    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditExperiment()) {
       // Guard stale native calls even if a model still has an old declaration.
       // Never deny SDK, third-party or unidentifiable editors by name alone.
       return { block: true, reason: NATIVE_EDIT_ALTERNATIVE };

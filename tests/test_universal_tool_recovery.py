@@ -570,3 +570,24 @@ def test_schema_retry_preserves_only_rejected_arguments_and_known_trailing_comma
     bad["function"]["arguments"] = '{"path":"unfinished'
     assert k._schema_retry_payload([good, bad], k._tool_call_validation_errors([good, bad], schema),
                                    screened=True) is None
+
+
+@pytest.mark.parametrize("offset_at_comma", [False, True])
+def test_retry_trailing_comma_parser_offset_variants(monkeypatch, tmp_path, offset_at_comma):
+    k = load(monkeypatch, tmp_path)
+    proposal = call(1, "write", {"path": "index.html", "content": "preserve this"})
+    raw = proposal["function"]["arguments"][:-1] + ",}"
+    proposal["function"]["arguments"] = raw
+    genuine_loads = json.loads
+    def loads_with_version_offset(value, *args, **kwargs):
+        if value == raw:
+            raise json.JSONDecodeError("trailing comma", raw, len(raw) - (2 if offset_at_comma else 1))
+        return genuine_loads(value, *args, **kwargs)
+    monkeypatch.setattr(k.json, "loads", loads_with_version_offset)
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    errors = k._tool_call_validation_errors([proposal], [
+        {"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}
+    ])
+    payload = k._schema_retry_payload([proposal], errors, screened=True)
+    assert genuine_loads(payload)["arguments_text"] == raw

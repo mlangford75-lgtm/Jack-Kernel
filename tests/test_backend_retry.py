@@ -82,3 +82,37 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+def test_backend_errors_are_explicit_in_both_transports():
+    import httpx
+    import pytest
+
+    class Disconnected(Client):
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectError("synthetic connection failure")
+        async def send(self, request, stream=False):
+            raise httpx.ConnectError("synthetic connection failure")
+
+    class ErrorEnvelope(Client):
+        async def post(self, *args, **kwargs):
+            return Response(200, data={"error": {"message": "synthetic error"}})
+        async def send(self, request, stream=False):
+            return Response(200, lines=['data: {"error":{"message":"synthetic error"}}', ''])
+
+    async def run():
+        backend = m.OpenAICompatibleBackend(m.CFG)
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        args = dict(messages=[{"role": "user", "content": "x"}],
+                    secondary_system="", profile=m.STAGES["extended_initial"])
+        for client, expected in ((Disconnected(), "connection failed"), (ErrorEnvelope(), "reported")):
+            backend._client = client
+            with pytest.raises(m.HTTPException, match=expected) as ordinary:
+                await backend.chat(**args)
+            assert ordinary.value.status_code == 502
+            with pytest.raises(m.HTTPException, match=expected) as streamed:
+                async for _ in backend.chat_stream(**args):
+                    pass
+            assert streamed.value.status_code == 502
+    asyncio.run(run())

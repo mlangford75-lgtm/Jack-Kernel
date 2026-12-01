@@ -17,7 +17,10 @@ process.env.JACK_PI_JACK_RUNTIME_ID = "runtime-edit-policy";
 delete process.env.JACK_PI_JACK_URL;
 delete process.env.JACK_PI_JACK_TOKEN;
 
+delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
 const admission = [];
+let admissionOutcome = "ALLOW";
+let admissionStatus = 200;
 const server = http.createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/health") {
@@ -31,7 +34,8 @@ const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     admission.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    res.end(JSON.stringify({ outcome: "ALLOW", contract_applied: true }));
+    res.statusCode = admissionStatus;
+    res.end(JSON.stringify({ outcome: admissionOutcome, contract_applied: true }));
   } else { res.statusCode = 404; res.end("{}"); }
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -133,5 +137,38 @@ toolSource="extension";
 toolPath="~/.pi/agent/extensions/alternative-editor.ts";
 await start({},jackCtx);
 assert.equal(active.includes("edit"),true,"third-party replacement remains available");
+// Enable native edit only through the local experiment switch. Previously
+// hidden tools are restored, but independently disabled tools are not added.
+toolSource="builtin";
+toolPath="<builtin:edit>";
+await start({},jackCtx);
+assert.equal(active.includes("edit"),false);
+process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT="1";
+const experimentEvent = {systemPromptOptions:{promptGuidelines:["Original guideline"]}};
+assert.equal(await start(experimentEvent,jackCtx),undefined);
+assert.deepEqual(experimentEvent.systemPromptOptions.promptGuidelines,["Original guideline"]);
+assert.equal(active.includes("edit"),true);
+assert.equal(await call(editRequest,jackCtx),undefined);
+assert.equal(await call({...editRequest,toolCallId:"edit-2"},jackCtx),undefined);
+assert.equal(admission.length,6);
+admissionStatus=409;
+assert.equal((await call({...editRequest,toolCallId:"stale-edit"},jackCtx))?.block,true);
+admissionStatus=200;
+admissionOutcome="HARD_INTERRUPT";
+let aborted=0;
+const forbidden=await call({...editRequest,toolCallId:"forbidden-edit"},{...jackCtx,abort:()=>aborted++});
+assert.equal(forbidden?.block,true);
+assert.equal(aborted,1);
+admissionOutcome="ALLOW";
+active=active.filter(name=>name!=="edit");
+await start({},jackCtx);
+assert.equal(active.includes("edit"),false,"experiment must not grant independently disabled edit");
+delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
+active.push("edit");
+await start({},jackCtx);
+assert.equal(active.includes("edit"),false);
+const count=admission.length;
+assert.equal((await call(editRequest,jackCtx))?.block,true);
+assert.equal(admission.length,count,"rollback restores existing native suppression");
 await new Promise(resolve=>server.close(resolve));
 console.log("Pi edit source policy harness: PASS");

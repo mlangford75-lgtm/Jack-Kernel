@@ -6004,10 +6004,18 @@ def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> O
             try:
                 parsed = json.loads(raw)
             except json.JSONDecodeError as exc:
-                before = raw[:exc.pos].rstrip()
-                if raw[exc.pos:exc.pos + 1] not in ("}", "]") or not before.endswith(","):
-                    return None
-                comma = len(before) - 1
+                # CPython versions report either the comma itself or the
+                # following closing delimiter. Accept only that exact local
+                # syntax error; a successful complete parse is still required.
+                if raw[exc.pos:exc.pos + 1] == ",":
+                    comma = exc.pos
+                    if raw[comma + 1:].lstrip()[:1] not in ("}", "]"):
+                        return None
+                else:
+                    before = raw[:exc.pos].rstrip()
+                    if raw[exc.pos:exc.pos + 1] not in ("}", "]") or not before.endswith(","):
+                        return None
+                    comma = len(before) - 1
                 candidate_raw = raw[:comma] + raw[comma + 1:]
                 parsed = json.loads(candidate_raw)
             if not isinstance(parsed, dict):
@@ -10121,16 +10129,36 @@ class OpenAICompatibleBackend:
         )
         url = f"{cache_decision.base_url}/chat/completions"
         primary_url = f"{cache_decision.primary_base_url}/chat/completions"
+        async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
+            try:
+                return await self._client.post(url, headers=self._headers(), json=current_payload)
+            except httpx.ConnectError:
+                # The caller owns the optional auxiliary endpoint fallback.
+                raise
+            except httpx.RequestError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=_upstream_diagnostic(f"Backend request failed during {profile.name}: {exc}",
+                                                safe=f"Backend request failed during {profile.name}"),
+                ) from exc
+
+        async def post_primary_or_retry(current_payload: Dict[str, Any]) -> httpx.Response:
+            try:
+                return await post_backend(current_payload)
+            except httpx.ConnectError as exc:
+                raise HTTPException(status_code=502, detail=_upstream_diagnostic(
+                    f"Backend connection failed: {exc}", safe="Backend connection failed")) from exc
+
         current_payload = payload
         try:
-            response = await self._client.post(url, headers=self._headers(), json=current_payload)
+            response = await post_backend(current_payload)
         except httpx.ConnectError as exc:
             if not cache_decision.alternate_endpoint:
                 raise HTTPException(status_code=502, detail=_upstream_diagnostic(f"Backend connection failed: {exc}", safe="Backend connection failed")) from exc
             LOG.warning("Optional auxiliary cache endpoint unavailable; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
-            response = await self._client.post(url, headers=self._headers(), json=current_payload)
+            response = await post_primary_or_retry(current_payload)
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
@@ -10142,14 +10170,14 @@ class OpenAICompatibleBackend:
             LOG.warning("Optional auxiliary cache endpoint returned 404; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
-            response = await self._client.post(url, headers=self._headers(), json=current_payload)
+            response = await post_primary_or_retry(current_payload)
         if (response.status_code == 400 and "id_slot" in current_payload
                 and ("id_slot" in response.text.lower() or "unknown" in response.text.lower()
                      or "unsupported" in response.text.lower())):
             LOG.warning("Optional backend slot hint rejected; disabling hint and retrying unchanged inference")
             self._cache_router.disable_unsupported_hint()
             current_payload = self._cache_router.strip_hint(current_payload)
-            response = await self._client.post(url, headers=self._headers(), json=current_payload)
+            response = await post_primary_or_retry(current_payload)
 
         # min_p is a Qwen-recommended no-op at 0.0, but some OpenAI-compatible
         # implementations reject the field. Retry once without only that no-op.
@@ -10159,14 +10187,12 @@ class OpenAICompatibleBackend:
                 retry_payload = dict(current_payload)
                 retry_payload.pop("min_p", None)
                 current_payload = retry_payload
-                response = await self._client.post(
-                    url, headers=self._headers(), json=current_payload
-                )
+                response = await post_primary_or_retry(current_payload)
 
         if response.status_code >= 500:
             LOG.warning("Backend returned HTTP %d during %s; retrying once", response.status_code, profile.name)
             await asyncio.sleep(0.15)
-            response = await self._client.post(url, headers=self._headers(), json=current_payload)
+            response = await post_primary_or_retry(current_payload)
 
         if response.status_code >= 400:
             raise HTTPException(
@@ -10177,7 +10203,14 @@ class OpenAICompatibleBackend:
                 ),
             )
 
-        data = response.json()
+        try:
+            data = response.json()
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=502, detail="Malformed backend completion JSON.") from None
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=502, detail="Backend completion must be an object.")
+        if data.get("error") is not None:
+            raise HTTPException(status_code=502, detail="Backend reported a completion error.")
         if not self._agentic_log_optional_backend_cache_usage(data, profile) and AGENTIC_MODE:
             # A backend with no cache counters must never be reported as a miss.
             LOG.info("Agentic backend cached_prompt_tokens: unavailable")
@@ -10216,15 +10249,25 @@ class OpenAICompatibleBackend:
         url = f"{cache_decision.base_url}/chat/completions"
         primary_url = f"{cache_decision.primary_base_url}/chat/completions"
 
-        async def send_stream(current_payload: Dict[str, Any]) -> httpx.Response:
-            req = self._client.build_request(
-                "POST", url, headers=self._headers(), json=current_payload
-            )
-            return await self._client.send(req, stream=True)
+        async def send_stream(current_payload: Dict[str, Any], *, allow_aux_fallback: bool = False) -> httpx.Response:
+            try:
+                req = self._client.build_request(
+                    "POST", url, headers=self._headers(), json=current_payload
+                )
+                return await self._client.send(req, stream=True)
+            except httpx.ConnectError as exc:
+                if allow_aux_fallback and cache_decision.alternate_endpoint:
+                    raise
+                raise HTTPException(status_code=502, detail=_upstream_diagnostic(
+                    f"Backend connection failed: {exc}", safe="Backend connection failed")) from exc
+            except httpx.RequestError as exc:
+                raise HTTPException(status_code=502, detail=_upstream_diagnostic(
+                    f"Backend streaming request failed during {profile.name}: {exc}",
+                    safe=f"Backend streaming request failed during {profile.name}")) from exc
 
         current_payload = payload
         try:
-            response = await send_stream(current_payload)
+            response = await send_stream(current_payload, allow_aux_fallback=True)
         except httpx.ConnectError:
             if not cache_decision.alternate_endpoint:
                 raise
