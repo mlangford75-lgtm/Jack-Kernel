@@ -15,6 +15,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
+from jack_evidence_guard import tool_argument_text
 
 
 # A new context is copied into the kernel run task; each Pi request gets an
@@ -167,7 +168,7 @@ async def deep_reasoning_pi_stream(kernel: Any, request_body: dict[str, Any],
                     "index": index,
                     "id": str(raw["id"]),
                     "type": "function",
-                    "function": {"name": str(fn["name"]), "arguments": str(fn["arguments"])},
+                    "function": {"name": str(fn["name"]), "arguments": tool_argument_text(fn["arguments"])},
                 })
             yield evt({"tool_calls": outbound})
             yield evt({}, "tool_calls")
