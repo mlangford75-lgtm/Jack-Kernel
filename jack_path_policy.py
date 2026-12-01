@@ -546,6 +546,7 @@ def normalize_represented_windows_path(
     *,
     base_root: Optional[str] = None,
     environment: Optional[Mapping[str, Any]] = None,
+    preserve_case: bool = False,
 ) -> str:
     """Lexically normalize one represented Windows filesystem target.
 
@@ -604,7 +605,9 @@ def normalize_represented_windows_path(
     if not extended_namespace:
         text = _normalize_standard_win32_segment_endings(text)
 
-    canonical = ntpath.normcase(ntpath.normpath(text))
+    canonical = ntpath.normpath(text)
+    if not preserve_case:
+        canonical = ntpath.normcase(canonical)
 
     if not _is_absolute_windows_path(canonical):
         raise RepresentedPathAmbiguous(
@@ -2844,7 +2847,19 @@ def rewrite_structured_tool_call_for_workspace_release(
             # Preserve the original for authoritative path evaluation. Never
             # replace an unresolved explicit target with a default directory.
             continue
-        arguments[field_name] = canonical
+        if policy.path_style == "windows":
+            # Fold case for authority comparisons, not for the spelling of the
+            # actual path sent to the executor (including newly created files).
+            # All existing lexical path resolution and authorization remain.
+            release_path = normalize_represented_windows_path(
+                value, base_root=base_root, environment=policy.path_environment(),
+                preserve_case=True,
+            )
+            if ntpath.normcase(release_path) != canonical:
+                raise RuntimeError("Workspace release path normalization disagrees with policy")
+            arguments[field_name] = release_path
+        else:
+            arguments[field_name] = canonical
 
     if not saw_path and contract.default_to_executor_cwd:
         arguments[contract.path_fields[0]] = base_root
