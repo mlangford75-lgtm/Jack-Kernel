@@ -708,3 +708,46 @@ def test_case_preserving_release_retains_never_authority():
     rewritten = policy.rewrite_structured_tool_call_for_workspace_release(active, original)
     assert json.loads(rewritten["function"]["arguments"])["path"].endswith(r"Protected\Secret.txt")
     assert policy.authorize_structured_tool_call(active, rewritten).outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+
+
+@pytest.mark.parametrize("header", [
+    "cat > Filmography.html <<'EOF'",
+    'cat <<"EOF" > Filmography.html',
+    "cat >> Filmography.html <<EOF",
+    "cat <<-'EOF' > Filmography.html",
+])
+def test_passive_heredoc_data_is_not_a_filesystem_operand(header):
+    cmd = header + "\n<p>Artist's work</p>\n> C:/Windows/test.txt\nEOF"
+    extraction = policy.extract_command_paths("bash", {"command": cmd})
+    assert extraction.targets == ("Filmography.html",)
+    decision = policy.authorize_command_tool_call(
+        build(), structured_call("bash", {"command": cmd}),
+        executor_cwd=r"D:\Projects\Jack", command_dialect="bash", executor_platform="win32",
+    )
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+
+
+def test_passive_heredoc_does_not_hide_real_protected_redirect():
+    cmd = "cat > C:/Windows/test.txt <<'EOF'\n<p>ordinary content</p>\nEOF"
+    decision = policy.authorize_command_tool_call(
+        build(), structured_call("bash", {"command": cmd}),
+        executor_cwd=r"D:\Projects\Jack", command_dialect="bash", executor_platform="win32",
+    )
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+
+
+def test_passive_heredoc_does_not_hide_following_protected_command():
+    cmd = "cat > Filmography.html <<'EOF'\n<p>ordinary content</p>\nEOF\nrm C:/Windows/test.txt"
+    extraction = policy.extract_command_paths("bash", {"command": cmd})
+    assert "Filmography.html" in extraction.targets
+    assert "C:/Windows/test.txt" in extraction.targets
+    assert policy.authorize_command_tool_call(
+        build(), structured_call("bash", {"command": cmd}),
+        executor_cwd=r"D:\Projects\Jack", command_dialect="bash", executor_platform="win32",
+    ).outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+
+
+def test_executable_or_expanding_heredoc_is_not_classified_as_passive():
+    for cmd in ("bash <<'EOF'\nrm C:/Windows/test.txt\nEOF",
+                "cat > file <<EOF\n$(rm C:/Windows/test.txt)\nEOF"):
+        assert policy._passive_bash_heredoc_prefix(cmd)[2] is False
