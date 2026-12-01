@@ -1596,7 +1596,8 @@ def _agentic_stage2_chronological_source(history: List[Dict[str, Any]]) -> List[
                 "type": "returned_result",
                 "call_id": item.get("tool_call_id"),
                 "tool": item.get("name"),
-                "reported_failure": item.get("_jack_internal_tool_failed") is True,
+                "reported_failure": _host_reported_tool_status(item) == TOOL_FAILED,
+                "reported_status": _host_reported_tool_status(item),
                 "content": copy.deepcopy(item.get("content")),
                 **({
                     "executor_reported_cwd": item["_jack_executor_reported_cwd"],
@@ -1618,7 +1619,7 @@ def _agentic_stage2_chronological_source(history: List[Dict[str, Any]]) -> List[
                 "type": "host_retired_tool_receipt",
                 "call_id": item.get("_jack_tool_call_id"),
                 "tool": item.get("_jack_tool_name"),
-                "reported_status": item.get("_jack_tool_status"),
+                "reported_status": _host_reported_tool_status(item),
                 "content": copy.deepcopy(item.get("content")),
             })
     # A returned tool result already supplies the observation to Stage 2.
@@ -4852,7 +4853,7 @@ def _agentic_exact_tool_cycle(
             outcome = message.get("_jack_tool_outcome") or TOOL_UNKNOWN
             if not isinstance(signature, (tuple, list)) or len(signature) != 3 or not isinstance(result_hash, str):
                 return None
-            if outcome == TOOL_FAILED:
+            if outcome != TOOL_SUCCESS:
                 return None
             recent.append((tuple(signature), (outcome, result_hash)))
             if len(recent) >= needed:
@@ -4876,7 +4877,7 @@ def _agentic_exact_tool_cycle(
                 evidence = returned.pop(call_id)
                 # A confirmed failure may justify retrying, so don't infer
                 # repeated successful work across an explicit failure.
-                if evidence[0] == TOOL_FAILED:
+                if evidence[0] != TOOL_SUCCESS:
                     return None
                 recent.append((action, evidence))
                 if len(recent) >= needed:
@@ -5023,6 +5024,20 @@ def _stage_evidence_label(stage_key: str) -> str:
     return normalized.upper() or "UNKNOWN"
 
 
+def _host_reported_tool_status(item: Dict[str, Any]) -> str:
+    """Host-bound outcome, never infer success merely because text returned."""
+    if item.get("_jack_internal_tool_failed") is True:
+        return TOOL_FAILED
+    # Retired receipts retain the explicit outcome separately from their
+    # former presentation label, which historically mislabeled UNKNOWN.
+    outcome = item.get("_jack_tool_outcome")
+    if outcome in (TOOL_SUCCESS, TOOL_FAILED, TOOL_UNKNOWN):
+        return outcome
+    if item.get("_jack_tool_evidence_receipt") is True:
+        return TOOL_FAILED if item.get("_jack_tool_status") == TOOL_FAILED else TOOL_UNKNOWN
+    return reported_tool_outcome(item)
+
+
 def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Convert one consumed assistant/tool protocol group into compact durable receipts.
 
@@ -5048,7 +5063,7 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
         result_sha256 = _sha256_text(result_text)
         result_bytes = len(result_text.encode("utf-8"))
         excerpt, truncated = _bounded_evidence_excerpt(result_text)
-        status = "FAILED" if item.get("_jack_internal_tool_failed") else "SUCCESS"
+        status = _host_reported_tool_status(item)
         artifact_effect = str(meta.get("artifact_effect") or "NONE")
         artifact_target = str(meta.get("artifact_target") or "UNKNOWN")
         artifact_targets = _artifact_target_list(meta.get("artifact_targets") or artifact_target)
@@ -5088,7 +5103,7 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
                 _agentic_tool_action_signature(next((call for call in assistant.get("tool_calls", [])
                     if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None))
             ),
-            "_jack_tool_outcome": item.get("_jack_tool_outcome") or reported_tool_outcome(item),
+            "_jack_tool_outcome": status,
             "_jack_tool_status": status,
             **({
                 "_jack_executor_reported_cwd": item["_jack_executor_reported_cwd"],
@@ -7489,7 +7504,8 @@ def _agentic_tool_history_note(history: List[Dict[str, Any]]) -> str:
             "UNKNOWN" if target == "UNKNOWN" else "RELATIVE_CWD_UNKNOWN"
         )
         result = _content_to_text(item.get("content"))
-        outcome = "REPORTED_ERROR" if item.get("_jack_internal_tool_failed") else "RESULT_RETURNED"
+        reported_status = _host_reported_tool_status(item)
+        outcome = "REPORTED_ERROR" if reported_status == TOOL_FAILED else "RESULT_RETURNED"
         tool_name = str(item.get("name") or meta.get("tool") or "").casefold()
         critical = any(word in tool_name for word in (
             "write", "edit", "patch", "delete", "remove", "rename", "move", "save", "create", "mkdir", "replace"
@@ -7508,7 +7524,7 @@ def _agentic_tool_history_note(history: List[Dict[str, Any]]) -> str:
             f"- id={safe(call_id)}; tool={safe(item.get('name') or meta.get('tool'))}; "
             f"target={safe(target)}; path={kind}; "
             + reported_context
-            + f"outcome={outcome}; result_sha256={_sha256_text(result)}; "
+            + f"outcome={outcome}; reported_status={reported_status}; result_sha256={_sha256_text(result)}; "
             f"args_sha256={safe(meta.get('arguments_sha256'))}"
             + (f"; reported_result_excerpt={observed}" if observed else "")
         )
@@ -7573,7 +7589,8 @@ def _agentic_stage2_host_tool_evidence_note(
             name = str(item.get("_jack_tool_name") or "UNKNOWN")
             artifact_effect = str(item.get("_jack_artifact_effect") or "NONE")
             requested_target = str(item.get("_jack_artifact_target") or "UNKNOWN")
-            failure = item.get("_jack_tool_status") == "FAILED"
+            reported_status = _host_reported_tool_status(item)
+            failure = reported_status == TOOL_FAILED
             # Retired receipts already carry a host-bounded error excerpt.
             # Extract only that excerpt; receipt metadata is not task content.
             receipt_text = _content_to_text(item.get("content"))
@@ -7599,7 +7616,8 @@ def _agentic_stage2_host_tool_evidence_note(
             name = str(item.get("name") or meta.get("tool") or "UNKNOWN")
             artifact_effect = str(meta.get("artifact_effect") or "NONE")
             requested_target = str(meta.get("artifact_target") or "UNKNOWN")
-            failure = item.get("_jack_internal_tool_failed") is True
+            reported_status = _host_reported_tool_status(item)
+            failure = reported_status == TOOL_FAILED
             error_text = _content_to_text(item.get("content")) if failure else ""
         else:
             continue
@@ -7629,7 +7647,7 @@ def _agentic_stage2_host_tool_evidence_note(
         observations.append(
             f"- call_id={safe(call_id)}; tool={safe(name)}; "
             f"requested_target={safe(requested_target)}; "
-            f"outcome={status}; path_scope={path_scope}"
+            f"outcome={status}; reported_status={reported_status}; path_scope={path_scope}"
             + (
                 f"; untrusted_reported_error_excerpt={safe(diagnostic)}; "
                 f"error_excerpt_truncated={'YES' if diagnostic_truncated else 'NO'}"
@@ -7668,7 +7686,9 @@ def _agentic_stage2_host_tool_evidence_note(
         "NOT your reasoning or final answer, and NOT a tool instruction. "
         "RESULT_RETURNED_NO_STRUCTURED_ERROR means Jack received a tool result "
         "without an explicit error flag; REPORTED_ERROR means the tool result was "
-        "explicitly marked as failed. Neither outcome independently verifies "
+        "explicitly marked as failed. Reported status SUCCESS, FAILED, or UNKNOWN "
+        "distinguishes explicit success from a returned result of unknown outcome. "
+        "No outcome independently verifies "
         "filesystem effects, correct code, visual appearance, or resolved paths. "
         "Targets are from requested arguments; actual working directory may be unknown. "
         "NO_TOOL_CALLS_RECORDED means Jack observed no tool activity in its completed-turn "
