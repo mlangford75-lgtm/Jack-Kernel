@@ -334,9 +334,9 @@ def test_v4_existing_responses_instruction_authority_evidence(monkeypatch, tmp_p
             ], "stream": streamed}
     chat, _ = compat._chat_body(body)
     sanitized = k.sanitize_agent_request(chat)
-    assert sanitized["messages"][0]["role"] == "developer"
+    assert sanitized["messages"][0]["role"] == "system"
     secondary = k.merged_secondary_system_prompt(sanitized["messages"])
-    assert secondary == ""
+    assert secondary == "Top-level Responses instruction sentinel."
     history = k.strip_secondary_system_messages(sanitized["messages"])
     assert history == [{"role": "user", "content": "Actual user task."}]
     received = []
@@ -358,8 +358,9 @@ def test_v4_existing_responses_instruction_authority_evidence(monkeypatch, tmp_p
     assert len(received) == 1
     wire = json.dumps(received[0]["messages"])
     assert "Actual user task." in wire
-    for sentinel in ("Top-level Responses instruction sentinel.",
-                     "Later system sentinel.", "History developer sentinel."):
+    assert "Top-level Responses instruction sentinel." in wire
+    assert secondary not in k.build_stage_system_prompt(secondary, k.STAGES["extended_reflection"])
+    for sentinel in ("Later system sentinel.", "History developer sentinel."):
         assert sentinel not in wire
     # A directly supplied leading system contract remains the only caller
     # contract under current policy, and must never govern Agentic Stage 2.
