@@ -3798,13 +3798,14 @@ def _coder_planner_mutation_rejected(history: List[Dict[str, Any]]) -> bool:
 def _coder_planner_tools_for_attempt(
     history: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]]
 ) -> List[Dict[str, Any]]:
-    """After one denied Planner action, finish the specification tools-off.
+    """Retain authorized inspections after an ordinary correctable error.
 
-    Successful read-only inspection evidence stays in canonical history.
-    The first rejection must not initiate a second tool gamble or a synthetic
-    assistant-message recovery loop. Coder's full tool access is unchanged.
+    Preserve the original tools-off recovery for an actual role violation or
+    a demonstrated stalled inspection, and the existing bounded handoff.
+    Coder's full tool access and all stage authorization checks are unchanged.
     """
-    if (_coder_planner_rejection_count(history) >= 1
+    if (_coder_planner_mutation_rejected(history)
+            or _coder_planner_rejection_count(history) >= 2
             or _coder_planner_repeated_inspection_pending(history)):
         return []
     return _coder_planner_tools(tools)
@@ -4229,6 +4230,16 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
     # model-supplied tool ID or role alone. Prior-turn protocol is excluded.
     trusted_calls = set()
     trusted_results = set()
+    trusted_recovery = set()
+    if isinstance(source_history, list):
+        canonical_target = active_response_target(source_history)
+        if canonical_target is not None:
+            for original in source_history[int(canonical_target["history_index"]) + 1:]:
+                if (isinstance(original, dict) and original.get("role") == "user"
+                        and isinstance(original.get("content"), str)
+                        and (original.get("_jack_internal_tool_validation_rejection") is True
+                             or original.get("_jack_internal_protocol_recovery") is True)):
+                    trusted_recovery.add(original["content"])
     if profile.allow_tools and isinstance(source_history, list):
         canonical_target = active_response_target(source_history)
         if canonical_target is not None:
@@ -4260,8 +4271,15 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
                         trusted_results.add(original["tool_call_id"])
     trusted_ids = trusted_calls & trusted_results
     for item in stage_messages[active_index:]:
-        if (item.get("_jack_planner_recovery_message") is True
-                or item.get("_jack_internal_tool_validation_checkpoint") is True
+        if item.get("_jack_planner_recovery_message") is True:
+            # Only the host-owned current-turn source can authorize a recovery
+            # projection; lookalike markers and unrelated system text stay out.
+            content = item.get("content")
+            if (item.get("role") == "system" and isinstance(content, str)
+                    and content in trusted_recovery):
+                isolated.append({"role": "system", "content": content})
+            continue
+        if (item.get("_jack_internal_tool_validation_checkpoint") is True
                 or item.get("_jack_internal_tool_validation_rejection") is True
                 or item.get("_jack_internal_protocol_recovery") is True):
             continue
@@ -5314,7 +5332,13 @@ def _tool_call_validation_errors(
         raw_args = function.get("arguments")
         try:
             args = json.loads(raw_args) if isinstance(raw_args, str) else copy.deepcopy(raw_args)
-        except Exception as exc:
+        except json.JSONDecodeError as exc:
+            # Coordinates are useful for repair without disclosing the rejected
+            # argument text or a parser-generated excerpt.
+            errors.append(f"tool call {index} ({name}): arguments are not valid JSON "
+                          f"(JSONDecodeError; line {exc.lineno}, column {exc.colno}, offset {exc.pos})")
+            continue
+        except (TypeError, ValueError) as exc:
             errors.append(f"tool call {index} ({name}): arguments are not valid JSON ({type(exc).__name__})")
             continue
         if not isinstance(args, dict):
@@ -5755,7 +5779,8 @@ def _tool_rejection_notice(
     rejected_planner_mutation = is_planner and any(
         "tool is not read-only" in item for item in items
     )
-    if is_planner:
+    if is_planner and (rejected_planner_mutation or any(
+            "shell command is outside the inspection-only grammar" in item for item in items)):
         if any("shell command is outside the inspection-only grammar" in item for item in items):
             guidance = (
                 "This shell command was rejected, not executed. Any file creation, "
@@ -5802,6 +5827,8 @@ def _tool_rejection_notice(
             guidance += " Do not access a denied target or seek alternate access to it."
         if any("(OUTSIDE_WORKSPACE)" in item for item in items):
             guidance += " For work intended inside the workspace, correct the destination to a workspace-relative filename."
+        if is_planner:
+            guidance += " Remain read-only; correct an authorized inspection using its actual schema, or finish the specification if the evidence is sufficient."
     notice = {
         "role": "user",
         "content": (
@@ -10732,9 +10759,10 @@ class JackQwenKernel:
             span = _coder_planner_inspection_cycle(history, msg["tool_calls"])
             if span is not None:
                 repair = _coder_planner_duplicate_inspection_history(history, msg, span)
+                history[:] = repair
                 LOG.warning("Planner repeated an unchanged read-only cycle length %d; tools-off spec continuation", span)
                 return await self._run_stage(
-                    repair, secondary_system, stage_key, usage,
+                    history, secondary_system, stage_key, usage,
                     tools=tools, tool_choice=tool_choice,
                     append=append, same_stage_resume=True,
                     tool_validation_repair_depth=tool_validation_repair_depth,
@@ -11496,12 +11524,13 @@ class JackQwenKernel:
             span = _coder_planner_inspection_cycle(history, message["tool_calls"])
             if span is not None:
                 repair = _coder_planner_duplicate_inspection_history(history, message, span)
+                history[:] = repair
                 LOG.warning(
                     "Coder Planner duplicate read-only inspection suppressed; "
                     "span=%d; original evidence remains in host history", span,
                 )
                 async with contextlib.aclosing(self._run_stage_streamed(
-                    repair, secondary_system, stage_key, usage,
+                    history, secondary_system, stage_key, usage,
                     tools=tools, tool_choice=tool_choice,
                     append=append, same_stage_resume=True,
                     tool_validation_repair_depth=tool_validation_repair_depth,
