@@ -518,6 +518,7 @@ def test_audit5_schema_recovery_is_bounded_inert_and_lossless(monkeypatch):
     calls = [{"id": "schema-retry", "type": "function",
               "function": {"name": "write", "arguments": raw}}]
     errors = ["tool call 0 (write): missing required property path"]
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: True)
     monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
     assert k._schema_retry_payload(calls, errors, screened=False) is None
     payload = k._schema_retry_payload(calls, errors, screened=True)
@@ -544,3 +545,28 @@ def test_audit5_private_proposal_decodes_all_duplicate_keys():
     values = guard._private_tool_proposal_values(
         [{"function": {"arguments": raw}}])
     assert values[1] == [("key", "first"), ("key", "second"), ("k", "a")]
+
+
+def test_schema_retry_preserves_only_rejected_arguments_and_known_trailing_comma(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    screened = []
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: screened.append(value) or True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    good = call(1, "read", {"path": "completed.py"})
+    bad = call(2, "write", {"path": "index.html", "content": "<html>safe artifact</html>"})
+    raw = bad["function"]["arguments"][:-1] + ",}"
+    bad["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+              for name in ("read", "write")]
+    errors = k._tool_call_validation_errors([good, bad], schema)
+    payload = k._schema_retry_payload([good, bad], errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    assert "completed.py" not in payload
+    assert screened[0][0]["function"]["arguments"] == raw[:-2] + "}"
+    assert screened[1] == payload
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: False)
+    assert k._schema_retry_payload([good, bad], errors, screened=True) is None
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: True)
+    bad["function"]["arguments"] = '{"path":"unfinished'
+    assert k._schema_retry_payload([good, bad], k._tool_call_validation_errors([good, bad], schema),
+                                   screened=True) is None

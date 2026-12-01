@@ -93,6 +93,7 @@ def _material(state, context_type):
         "secondary_system": state.secondary_system,
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
+        "deferred_retry_payload": getattr(state, "deferred_tool_retry_payload", None),
         "frozen_stage1_history": state.frozen_stage1_history,
         "frozen_stage1_answer": state.frozen_stage1_answer,
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8", "surrogatepass")
@@ -194,8 +195,13 @@ class PendingAuthority:
         entry = self._entries[id(state)]
         if state.in_flight or state.accepted_tool_results is not None:
             raise DynamicAuthorityUnavailable("pending transaction already accepted")
+        candidate = copy.copy(state)
+        if hasattr(candidate, "deferred_tool_retry_payload"):
+            candidate.deferred_tool_retry_payload = None
         successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
-                           entry.created_at, entry.in_flight, entry.digest, True)
+                           entry.created_at, entry.in_flight, self._digest(candidate), True)
+        if hasattr(state, "deferred_tool_retry_payload"):
+            state.deferred_tool_retry_payload = None
         self._replace_index({**self._entries, id(state): successor})
 
     def transition(self, state, *, in_flight, accept=None, context=None, recovery=None):
@@ -233,11 +239,15 @@ class PendingAuthority:
         candidate = copy.copy(state)
         candidate.frozen_stage1_history = copy.deepcopy(history)
         candidate.frozen_stage1_answer = answer
+        if hasattr(candidate, "deferred_tool_retry_payload"):
+            candidate.deferred_tool_retry_payload = None
         digest = self._digest(candidate)
         successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
                            entry.created_at, entry.in_flight, digest)
         state.frozen_stage1_history = candidate.frozen_stage1_history
         state.frozen_stage1_answer = candidate.frozen_stage1_answer
+        if hasattr(state, "deferred_tool_retry_payload"):
+            state.deferred_tool_retry_payload = None
         self._replace_index({**self._entries, id(state): successor})
 
     def expire(self, cutoff, live):
@@ -259,5 +269,7 @@ class PendingAuthority:
             self._replace_index({key: value for key, value in self._entries.items()
                                  if key != id(state)})
             self._invalid.discard(id(state))
+            if hasattr(state, "deferred_tool_retry_payload"):
+                state.deferred_tool_retry_payload = None
             return entry.expected
         return ()

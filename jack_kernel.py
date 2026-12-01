@@ -5966,29 +5966,62 @@ _TOOL_RETRY_PAYLOAD_MAX_BYTES = 256 * 1024
 
 
 def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> Optional[str]:
-    """Retain only complete, schema-rejected data, never executable history."""
+    """Retain only independently screened schema-rejected data, not history.
+
+    A single trailing comma is recoverable if removing it at the JSON parser's
+    exact error boundary produces a complete object. The corrected object is
+    used only for screening; the model receives the original argument text.
+    Other malformed representations remain diagnostic-only.
+    """
     if not screened or not isinstance(calls, list) or not calls or not errors:
         return None
-    # Never reproject role violations, path denials, incomplete generation,
-    # unknown tools, ambiguous call identities, or malformed representations.
-    if not all(re.fullmatch(r"tool call \d+ \([^\n]+\): missing required propert(?:y|ies) .+", error)
-               for error in errors):
-        return None
+    indices = set()
+    for error in errors:
+        match = re.fullmatch(
+            r"tool call (\d+) \([^\n]+\): (?:missing required propert(?:y|ies) .+|"
+            r"arguments are not valid JSON \(JSONDecodeError; line \d+, column \d+, offset \d+\))",
+            error,
+        )
+        if match is None or int(match.group(1)) >= len(calls):
+            return None
+        indices.add(int(match.group(1)))
     ids = [call.get("id") if isinstance(call, dict) else None for call in calls]
     if any(not isinstance(ident, str) or not ident.strip() for ident in ids) or len(set(ids)) != len(ids):
         return None
     records = []
+    candidates = []
     size = 0
-    for call in calls:
+    for index in sorted(indices):
+        call = calls[index]
         function = call.get("function")
         if not isinstance(function, dict) or not isinstance(function.get("name"), str):
             return None
         raw = function.get("arguments")
-        if not isinstance(raw, str):
+        if not isinstance(raw, str) or len(raw) > _TOOL_RETRY_PAYLOAD_MAX_BYTES:
             return None
+        candidate_raw = raw
         try:
-            if not isinstance(json.loads(raw), dict):
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                before = raw[:exc.pos].rstrip()
+                if raw[exc.pos:exc.pos + 1] not in ("}", "]") or not before.endswith(","):
+                    return None
+                comma = len(before) - 1
+                candidate_raw = raw[:comma] + raw[comma + 1:]
+                parsed = json.loads(candidate_raw)
+            if not isinstance(parsed, dict):
                 return None
+            # Reject ambiguous duplicate keys for recovery (not for ordinary
+            # execution); path and content interpretations must agree.
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("ambiguous recovery object")
+                    result[key] = value
+                return result
+            json.loads(candidate_raw, object_pairs_hook=unique_object)
             record = json.dumps({"tool": function["name"], "arguments_text": raw},
                                 ensure_ascii=True, allow_nan=False)
         except (ValueError, TypeError, RecursionError):
@@ -5997,17 +6030,20 @@ def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> O
         if size > _TOOL_RETRY_PAYLOAD_MAX_BYTES:
             return None
         records.append(record)
-    # Apply existing represented-target policy without releasing any action.
-    # A path denial must not expose its target through ordinary recovery.
-    _, path_errors = _phase4_partition_structured_tool_calls(calls)
+        candidates.append({**call, "function": {**function, "arguments": candidate_raw}})
+    # Re-screen any newly decoded representation; never use the candidate as
+    # an executable call. Both the original and projected text are screened.
+    if not _screen_private_tool_recovery(candidates):
+        return None
+    _, path_errors = _phase4_partition_structured_tool_calls(candidates)
     if path_errors:
         return None
-    return "\n".join(records)
-
+    payload = "\n".join(records)
+    return payload if _screen_private_tool_recovery(payload) else None
 
 def _tool_retry_request_view(history: List[Dict[str, Any]], payload: Optional[str]) -> List[Dict[str, Any]]:
     """One backend request only; canonical history and pending seals stay clean."""
-    if not payload or not history:
+    if not payload or not history or not _screen_private_tool_recovery(payload):
         return history
     last = history[-1]
     if not isinstance(last, dict) or last.get("_jack_internal_tool_validation_rejection") is not True:
@@ -10397,6 +10433,7 @@ class PendingToolResume:
     debugging_run_id: Optional[str] = None
     deferred_tool_rejection_errors: Tuple[str, ...] = ()
     withheld_tool_call_ids: Tuple[str, ...] = ()
+    deferred_tool_retry_payload: Optional[str] = field(default=None, repr=False)
     in_flight: bool = False
     # First authenticated tool outcomes are immutable across transport retries.
     # A stream disconnect must not allow the caller to substitute new results.
@@ -10868,6 +10905,7 @@ class JackQwenKernel:
         # private field with the same name.
         msg.pop("_jack_phase4_withheld_tool_call_ids", None)
         msg.pop("_jack_phase4_deferred_tool_rejection_errors", None)
+        msg.pop("_jack_private_deferred_tool_retry_payload", None)
         if msg.get("tool_calls"):
             proposed_calls = list(msg.get("tool_calls") or [])
             allowed_calls, path_authorization_errors = (
@@ -10923,6 +10961,15 @@ class JackQwenKernel:
                     and str(call.get("id") or "").strip()
                     and str(call.get("id") or "").strip() not in allowed_ids
                 ]
+                # Preserve only schema-rejected proposals, not a denied
+                # target or any already released sibling. TAS has a separate
+                # orchestrator projection and needs its own qualification.
+                if (not DEEP_REASONING_MODE and schema_rejection_errors
+                        and path_authorization_errors == schema_rejection_errors):
+                    retry_payload = _schema_retry_payload(
+                        proposed_calls, schema_rejection_errors, screened=screened_proposal)
+                    if retry_payload:
+                        msg["_jack_private_deferred_tool_retry_payload"] = retry_payload
                 msg["tool_calls"] = allowed_calls
                 msg["_jack_phase4_deferred_tool_rejection_errors"] = list(
                     path_authorization_errors
@@ -11647,6 +11694,7 @@ class JackQwenKernel:
         # private field explicitly so this path mirrors non-stream semantics.
         message.pop("_jack_phase4_withheld_tool_call_ids", None)
         message.pop("_jack_phase4_deferred_tool_rejection_errors", None)
+        message.pop("_jack_private_deferred_tool_retry_payload", None)
         if message.get("tool_calls"):
             proposed_calls = list(message.get("tool_calls") or [])
             allowed_calls, path_authorization_errors = (
@@ -11714,6 +11762,15 @@ class JackQwenKernel:
                     and str(call.get("id") or "").strip()
                     and str(call.get("id") or "").strip() not in allowed_ids
                 ]
+                # Preserve only schema-rejected proposals, not a denied
+                # target or any already released sibling. TAS has a separate
+                # orchestrator projection and needs its own qualification.
+                if (not DEEP_REASONING_MODE and schema_rejection_errors
+                        and path_authorization_errors == schema_rejection_errors):
+                    retry_payload = _schema_retry_payload(
+                        proposed_calls, schema_rejection_errors, screened=screened_proposal)
+                    if retry_payload:
+                        message["_jack_private_deferred_tool_retry_payload"] = retry_payload
                 message["tool_calls"] = allowed_calls
                 message["_jack_phase4_deferred_tool_rejection_errors"] = list(
                     path_authorization_errors
@@ -12616,6 +12673,10 @@ class JackQwenKernel:
                 status_code=500,
                 detail="Jack checkpoint provenance overlaps released and withheld tool_call ids.",
             )
+        retry_payload = msg.pop("_jack_private_deferred_tool_retry_payload", None)
+        if (not withheld_ids or not deferred_errors or not isinstance(retry_payload, str)
+                or len(retry_payload) > _TOOL_RETRY_PAYLOAD_MAX_BYTES):
+            retry_payload = None
         state = PendingToolResume(
             resume_id=f"jack-resume-{uuid.uuid4().hex}",
             tool_recovery=copy.deepcopy(_TOOL_RECOVERY_STATE.get()),
@@ -12630,6 +12691,7 @@ class JackQwenKernel:
             debugging_run_id=debugging_run_id,
             deferred_tool_rejection_errors=deferred_errors,
             withheld_tool_call_ids=withheld_ids,
+            deferred_tool_retry_payload=retry_payload,
         )
         async with self._pending_tool_resume_lock:
             await self._expire_pending_tool_resumes_locked()
@@ -13391,6 +13453,8 @@ class JackQwenKernel:
                 tool_choice=state.tool_choice,
                 append=False,
                 same_stage_resume=True,
+                **({"rejected_tool_payload": state.deferred_tool_retry_payload}
+                   if state.deferred_tool_retry_payload else {}),
             )
             if self._tool_interrupt(stage, usage):
                 successor = await self._register_stage_tool_resume(
@@ -14653,6 +14717,10 @@ class JackQwenKernel:
                         tool_choice=tool_choice,
                         append=False,
                         same_stage_resume=same_stage_resume,
+                        **({"rejected_tool_payload": pending_state.deferred_tool_retry_payload}
+                           if (same_stage_resume and pending_state is not None
+                               and pending_state.stage_key == stage_key
+                               and pending_state.deferred_tool_retry_payload) else {}),
                     )) as stage_packets:
                         async for packet in stage_packets:
                             kind = packet.get("kind")
@@ -15184,6 +15252,10 @@ class JackQwenKernel:
                         tool_choice=debug_tool_choice,
                         append=False,
                         same_stage_resume=same_stage_resume,
+                        **({"rejected_tool_payload": pending_state.deferred_tool_retry_payload}
+                           if (same_stage_resume and pending_state is not None
+                               and pending_state.stage_key == stage_key
+                               and pending_state.deferred_tool_retry_payload) else {}),
                     )) as stage_packets:
                         async for packet in stage_packets:
                             kind = packet.get("kind")
@@ -15350,6 +15422,10 @@ class JackQwenKernel:
                             resume_stage_key == "thesis" or
                             (ULTRA_REVIEW_MODE and phase > 0)
                         ),
+                        **({"rejected_tool_payload": pending_state.deferred_tool_retry_payload}
+                           if (phase == 0 and resume_stage_key == "thesis"
+                               and pending_state is not None
+                               and pending_state.deferred_tool_retry_payload) else {}),
                     )) as packets:
                         async for packet in packets:
                             kind = packet.get("kind")

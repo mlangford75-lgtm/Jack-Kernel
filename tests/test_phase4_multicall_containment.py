@@ -562,3 +562,44 @@ def test_schema_sibling_partition_never_splits_ambiguous_ids():
         call("same", "read", {"path": "a.txt"}),
         call("same", "read", {}),
     ], tools())
+
+
+def test_mixed_batch_retry_payload_is_private_sealed_and_retired(monkeypatch):
+    monkeypatch.setattr(kernel, "_screen_private_tool_recovery", lambda value: True)
+    schema = tools() + [{
+        "type": "function", "function": {"name": "write", "parameters": {
+            "type": "object", "required": ["path", "content", "encoding"],
+            "properties": {"path": {"type": "string"}, "content": {"type": "string"},
+                           "encoding": {"type": "string"}},
+        }},
+    }]
+    calls = [call("safe-sibling", "read", {"path": "a.txt"}),
+             call("withheld-artifact", "write", {"path": "index.html", "content": "<html>preserve this</html>"})]
+    jack = kernel.JackQwenKernel(FakeBackend(stage_data(calls)), kernel.CFG)
+    history = [{"role": "user", "content": "Read and create the artifact."}]
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    async def run():
+        data = await jack._run_stage(history, "", active_tool_stage(), usage,
+                                     tools=schema, tool_choice="auto", append=False)
+        result = await jack._register_stage_tool_resume(stage_key=active_tool_stage(),
+            history=history, secondary_system="", usage=usage, tools=schema,
+            tool_choice="auto", data=data)
+        assert [item["id"] for item in result.tool_calls] == ["safe-sibling"]
+        state = jack._pending_tool_resumes["safe-sibling"]
+        payload = state.deferred_tool_retry_payload
+        assert json.loads(payload)["arguments_text"] == calls[1]["function"]["arguments"]
+        assert "preserve this" not in repr(state.history)
+        jack._pending_authority.verify(state)
+        resumed = jack._pending_tool_resume_history(state, [
+            {"role": "tool", "tool_call_id": "safe-sibling", "content": "read completed"}
+        ])
+        view = kernel._tool_retry_request_view(resumed, payload)
+        assert "preserve this" in view[-1]["content"]
+        assert "preserve this" not in repr(resumed)
+        assert "withheld-artifact" not in view[-1]["content"]
+        state.deferred_tool_retry_payload = "tampered"
+        with pytest.raises(kernel.DynamicAuthorityUnavailable):
+            jack._pending_authority.verify(state)
+        await jack._retire_pending_tool_resume(state)
+        assert state.deferred_tool_retry_payload is None
+    asyncio.run(run())
