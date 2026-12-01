@@ -4853,7 +4853,9 @@ def _agentic_exact_tool_cycle(
             outcome = message.get("_jack_tool_outcome") or TOOL_UNKNOWN
             if not isinstance(signature, (tuple, list)) or len(signature) != 3 or not isinstance(result_hash, str):
                 return None
-            if outcome != TOOL_SUCCESS:
+            # Repetition is evidence of a stable action/return pattern, not
+            # evidence of successful execution. Preserve UNKNOWN as UNKNOWN.
+            if outcome == TOOL_FAILED:
                 return None
             recent.append((tuple(signature), (outcome, result_hash)))
             if len(recent) >= needed:
@@ -4875,9 +4877,10 @@ def _agentic_exact_tool_cycle(
                 if not isinstance(call_id, str) or not call_id or action is None or call_id not in returned:
                     return None
                 evidence = returned.pop(call_id)
-                # A confirmed failure may justify retrying, so don't infer
-                # repeated successful work across an explicit failure.
-                if evidence[0] != TOOL_SUCCESS:
+                # A confirmed failure may justify retrying. An unknown return
+                # can still establish a repeated action/return pattern without
+                # asserting that the mutation succeeded.
+                if evidence[0] == TOOL_FAILED:
                     return None
                 recent.append((action, evidence))
                 if len(recent) >= needed:
@@ -5793,7 +5796,7 @@ def _tool_rejection_notice(
     items = [str(item) for item in errors if str(item).strip()]
     is_planner = stage_name == "Agentic Coder Planner"
     rejected_planner_mutation = is_planner and any(
-        ("tool is not read-only" in item or "shell command is outside the inspection-only grammar" in item) for item in items
+        "tool is not read-only" in item for item in items
     )
     if is_planner and (rejected_planner_mutation or any(
             "shell command is outside the inspection-only grammar" in item for item in items)):
@@ -12812,11 +12815,12 @@ class JackQwenKernel:
                     path_notice = "Restricted Paths / Workspace Lock" in error
                     if not path_notice and any(
                         item.get("tool_call_id") in state.expected_tool_call_ids
-                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) == TOOL_SUCCESS
+                        and (item.get("_jack_tool_outcome") or TOOL_UNKNOWN) != TOOL_FAILED
                         for item in tool_messages if isinstance(item, dict)
                     ):
-                        # A valid sibling returned. Keep schema correction in the
-                        # notice but do not erase this batch's recovery progress.
+                        # An admitted sibling returned without an explicit
+                        # failure. Do not count a schema-withheld sibling as a
+                        # failed execution or assert the returning sibling succeeded.
                         continue
                     tracker.fail(
                         "phase4_withheld_action" if path_notice else "schema_withheld_action", error,
