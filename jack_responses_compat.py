@@ -100,9 +100,10 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
 def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
-        # Preserve Jack's existing authority rule. This stays developer context;
-        # Jack's normal history policy decides whether it reaches a model stage.
-        out.append({"role": "developer", "content": str(body["instructions"])})
+        # Explicit top-level instructions are the caller-owned leading
+        # cognitive contract, not historical developer/model prose. Route them
+        # through Jack's existing leading-system contract and stage isolation.
+        out.append({"role": "system", "content": str(body["instructions"])})
     inp = body.get("input")
     if isinstance(inp, str):
         return out + [{"role": "user", "content": inp}]
