@@ -685,3 +685,26 @@ def test_workspace_release_leaves_relative_structured_target_unchanged_when_lock
     )
 
     assert json.loads(rewritten["function"]["arguments"])["path"] == r"src\engine.py"
+
+
+@pytest.mark.parametrize("raw, expected", (
+    (r"src\UserProfile.tsx", r"d:\projects\jack\src\UserProfile.tsx"),
+    (r"D:\Projects\Jack\src\README.md", r"D:\Projects\Jack\src\README.md"),
+))
+def test_workspace_release_preserves_windows_filename_case(raw, expected):
+    active = build()
+    original = structured_call("write", {"path": raw, "content": "unchanged"})
+    rewritten = policy.rewrite_structured_tool_call_for_workspace_release(active, original)
+    args = json.loads(rewritten["function"]["arguments"])
+    assert args == {"path": expected, "content": "unchanged"}
+    assert json.loads(original["function"]["arguments"])["path"] == raw
+    assert active.normalize(expected) == active.normalize(raw, base_root=active.workspace_root)
+    assert policy.authorize_structured_tool_call(active, rewritten).outcome is policy.PathAuthorizationOutcome.ALLOW
+
+
+def test_case_preserving_release_retains_never_authority():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    original = structured_call("write", {"path": r"Protected\Secret.txt", "content": "x"})
+    rewritten = policy.rewrite_structured_tool_call_for_workspace_release(active, original)
+    assert json.loads(rewritten["function"]["arguments"])["path"].endswith(r"Protected\Secret.txt")
+    assert policy.authorize_structured_tool_call(active, rewritten).outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
