@@ -109,11 +109,10 @@ class ToolRecoveryState:
         self._reset_failure_streak()
 
     def observed_return(self, *, call_id: str) -> None:
-        """Reset recovery pressure for a new admitted result, not verified success."""
+        """Record an admitted but unclassified return without guessing progress."""
         if not call_id or call_id in self.seen_tool_ids:
             return
         self.seen_tool_ids.add(call_id)
-        self._reset_failure_streak()
 
     def _reset_failure_streak(self) -> None:
         self.consecutive_failures = 0
@@ -135,6 +134,38 @@ class ToolRecoveryState:
                 "destination is valid if it fulfills the user's request. Preserve completed "
                 "work and continue authorized operations or report the restriction."
             )
+        # Two actual failed exact-match edits warrant guidance, not revocation.
+        # Only explicit failure events are present here; no text-only status
+        # inference, and a successful result resets the event sequence.
+        if len(self.events) >= 2:
+            recent = self.events[-2:]
+            edit_match = re.compile(
+                r"(?i)(?:could not find (?:the )?exact text|exact (?:text|match).{0,90}(?:not found|not match|must match)|"
+                r"oldtext.{0,90}(?:not found|not match)|(?:cannot|could not) find.{0,60}oldtext)"
+            )
+            if all(event["operation"].startswith("edit:") and edit_match.search(event["error"])
+                   for event in recent):
+                return (
+                    "Two edit calls reported exact-text matching failures. Inspect the current file, "
+                    "then consider an authorized patch/script tool or a verified read-and-rewrite. "
+                    "Keep unrelated content intact and verify the resulting file. "
+                    "Do not bypass a denied target."
+                )
+        if self.events:
+            last = self.events[-1]
+            if last["operation"].split(":", 1)[0] in {"bash", "shell", "terminal", "command", "exec", "cmd", "powershell", "pwsh"}:
+                launcher_error = re.compile(
+                    r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
+                    r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"
+                    r"\bpython was not found\b)"
+                )
+                if launcher_error.search(last["error"]):
+                    return (
+                        "The executor reported a Python launcher resolution failure. "
+                        "Inspect interpreter availability in that executor and use an available "
+                        "compatible launcher if it satisfies the task's version requirements. "
+                        "Do not infer availability from Jack's host or rewrite unrelated command data."
+                    )
         n = self.consecutive_failures
         if n == SOFT_ATTEMPTS:
             return (
