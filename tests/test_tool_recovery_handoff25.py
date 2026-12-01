@@ -105,7 +105,7 @@ def test_explicit_tool_failures_and_duplicate_replays(monkeypatch, tmp_path):
     assert tracker.consecutive_failures == 0
 
 
-def test_unknown_admitted_return_resets_recovery_without_certifying_success(monkeypatch, tmp_path):
+def test_unknown_admitted_return_preserves_failure_count_without_certifying_success(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, "agentic")
     tracker = k.ToolRecoveryState()
     calls = [{"id": "new-call", "function": {"name": "read", "arguments": '{"path":"file"}'}}]
@@ -117,10 +117,27 @@ def test_unknown_admitted_return_resets_recovery_without_certifying_success(monk
     k._tool_recovery_record_results(pending, [dict(unknown, tool_call_id="foreign")])
     assert tracker.consecutive_failures == 1
     k._tool_recovery_record_results(pending, [unknown])
-    assert tracker.consecutive_failures == tracker.consecutive_policy_denials == 0
-    assert tracker.policy_denial_key == ""
+    assert tracker.consecutive_failures == tracker.consecutive_policy_denials == 1
+    assert tracker.policy_denial_key == "same"
     assert tracker.successful_calls == []
     tracker.fail("read", "new failure")
     k._tool_recovery_record_results(pending, [unknown])
-    assert tracker.consecutive_failures == 1
+    assert tracker.consecutive_failures == 2
     assert tracker.successful_calls == []
+
+
+def test_reactive_edit_and_launcher_assistance_preserves_authority():
+    from jack_tool_recovery import ToolRecoveryState
+    state = ToolRecoveryState()
+    state.fail("edit:example.py", "Could not find the exact text")
+    assert state.advice() == ""
+    state.fail("edit:example.py", "Could not find the exact text")
+    assert "Two edit calls" in state.advice()
+    assert not state.exhausted
+    state.progress("read:example.py", call_id="ok")
+    assert state.advice() == ""
+    state.fail("bash:command:python", "bash: python: command not found")
+    assert "executor" in state.advice()
+    assert not state.exhausted
+    state.fail("bash:command:python", "denied", policy_denial=True, policy_key="never")
+    assert "Do not retry" in state.advice()
