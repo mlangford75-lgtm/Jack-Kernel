@@ -346,6 +346,7 @@ def main() -> None:
         # sealing. Optional model/provider dependencies are not preloaded.
         protected_sources = jack_phase9b_enforcement.protected_source_inventory(
             include_policy=True,
+            deep_reasoning=bool(jk.DEEP_REASONING_MODE),
         )
         authority = jack_source_drift_guard.install(
             jk,

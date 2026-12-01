@@ -282,7 +282,7 @@ def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
     return tuple((label, found[label]) for label in required.values())
 
 
-def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
+def _policy_source_modules(*, deep_reasoning: bool = False) -> tuple[tuple[Any, str], ...]:
     """Required security modules of the secured host, not optional providers.
 
     Keep their source and executable module registrations on one declaration.
@@ -302,8 +302,14 @@ def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
     import jack_tool_outcomes as outcomes
     import jack_agentic_forensics as forensics
     import deep_reasoning_pi_stream as reasoning_stream
+    import jack_loop_detector as loop_detector
+    import jack_loop_shadow as loop_shadow
+    import jack_tool_lifecycle as lifecycle
 
-    return (
+    # These modules are already used by the universal Kernel. The loop
+    # detectors can change model release/retry decisions; lifecycle reporting
+    # is observational and must not unnecessarily govern executor authority.
+    active = (
         (static, "shared"), (path_gate, "shared"),
         (canary_gate, "model"), (credential_gate, "authority"),
         (dynamic, "authority"), (privacy, "shared"),
@@ -311,7 +317,23 @@ def _policy_source_modules() -> tuple[tuple[Any, str], ...]:
         (diagnostic, "shared"),
         (recovery, "model"), (outcomes, "model"), (forensics, "model"),
         (reasoning_stream, "model"),
+        (loop_detector, "model"), (loop_shadow, "model"),
+        (lifecycle, "observation"),
     )
+    if deep_reasoning:
+        # Only the active TAS topology loads and seals these additional
+        # first-party authority components. No optional provider is imported.
+        import jack_deep_reasoning_kernel as tas_kernel
+        import jack_deep_reasoning_orchestrator as tas_orchestrator
+        import jack_deep_reasoning_context as tas_context
+        import jack_deep_reasoning_bridge as tas_bridge
+        import jack_tas_r3_owner as tas_owner
+        active += (
+            (tas_kernel, "model"), (tas_orchestrator, "model"),
+            (tas_context, "model"), (tas_bridge, "model"),
+            (tas_owner, "model"),
+        )
+    return active
 
 
 def _source_registration_manifest(
@@ -327,13 +349,15 @@ def _source_registration_manifest(
     )
 
 
-def protected_source_inventory(*, include_policy: bool) -> tuple[tuple[str, Path, str], ...]:
+def protected_source_inventory(*, include_policy: bool,
+                               deep_reasoning: bool = False) -> tuple[tuple[str, Path, str], ...]:
     """Return the same source inventory used by the executable verifier.
 
     This pre-seal startup preparation does not authorize source substitution,
     rebaselining, or reduced measurement cadence.
     """
-    return _source_registration_manifest(_policy_source_modules() if include_policy else ())
+    return _source_registration_manifest(
+        _policy_source_modules(deep_reasoning=deep_reasoning) if include_policy else ())
 
 
 def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = None) -> RuntimeCodeAuthority:
@@ -596,7 +620,8 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
     # Consolidation requires actual equal-or-stronger sealed coverage;
     # do not silently skip a missing or differently scoped source.
     secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
-    policy_modules = _policy_source_modules() if secured else ()
+    policy_modules = (_policy_source_modules(
+        deep_reasoning=bool(getattr(jk, "DEEP_REASONING_MODE", False))) if secured else ())
     for label, path, scope in _source_registration_manifest(policy_modules):
         if consolidated_source is None:
             guard.register_source(name=label, path=path, scope=scope)
