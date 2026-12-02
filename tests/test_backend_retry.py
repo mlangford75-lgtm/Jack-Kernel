@@ -116,3 +116,85 @@ def test_backend_errors_are_explicit_in_both_transports():
                     pass
             assert streamed.value.status_code == 502
     asyncio.run(run())
+
+
+def test_optional_backend_rejection_must_identify_exact_field():
+    payload = {"id_slot": 1, "stream_options": {"include_usage": True}, "min_p": 0.0}
+    check = m._rejected_optional_backend_fields
+    assert check("Unknown model", payload) == ()
+    assert check("unsupported tool_choice", payload) == ()
+    assert check("unsupported request; id_slot=1", payload) == ()
+    assert check("unknown parameter 'id_slot'", payload) == ("id_slot",)
+    assert check("stream_options is not supported", payload) == ("stream_options",)
+    assert check('{"error":{"param":"min_p","code":"unknown_parameter"}}', payload) == ("min_p",)
+    assert check("min_p is unsupported", {**payload, "min_p": 0.05}) == ()
+    assert check("unknown parameter min_p_override", payload) == ()
+
+
+def test_optional_retries_preserve_other_fields_in_both_transports(monkeypatch):
+    import copy
+    from types import SimpleNamespace
+    import pytest
+
+    class SelectiveClient(Client):
+        def __init__(self, responses):
+            super().__init__()
+            self.responses = list(responses)
+            self.requests = []
+
+        def reply(self, payload, streamed):
+            self.requests.append(copy.deepcopy(payload))
+            if self.responses:
+                return Response(400, self.responses.pop(0))
+            if streamed:
+                return Response(200, lines=['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
+                                            "", "data: [DONE]", ""])
+            return Response(200, data={"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]})
+
+        async def post(self, *args, **kwargs):
+            return self.reply(kwargs["json"], False)
+
+        def build_request(self, *args, **kwargs):
+            return kwargs["json"]
+
+        async def send(self, request, stream=False):
+            return self.reply(request, True)
+
+    async def run():
+        backend = m.OpenAICompatibleBackend(m.CFG)
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        payload = {"id_slot": 1, "min_p": 0.0, "stream_options": {"include_usage": True},
+                   "messages": [{"role":"user","content":"unchanged"}], "temperature": 0.7}
+        decision = SimpleNamespace(base_url="http://test", primary_base_url="http://test",
+                                   alternate_endpoint=False)
+        monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (copy.deepcopy(payload), decision))
+        disabled = []
+        monkeypatch.setattr(backend._cache_router, "disable_unsupported_hint", lambda: disabled.append(True))
+        args = dict(messages=[], secondary_system="", profile=m.STAGES["extended_initial"])
+        async def invoke(streamed):
+            if streamed:
+                return [chunk async for chunk in backend.chat_stream(**args)]
+            return await backend.chat(**args)
+        for streamed in (False, True):
+            disabled.clear()
+            client = SelectiveClient(["unsupported parameter id_slot", "unknown field min_p"])
+            backend._client = client
+            await invoke(streamed)
+            assert client.requests == [payload,
+                {k:v for k,v in payload.items() if k != "id_slot"},
+                {k:v for k,v in payload.items() if k not in {"id_slot", "min_p"}}]
+            assert disabled == [True]
+            disabled.clear()
+            backend._client = client = SelectiveClient(["unknown model"])
+            with pytest.raises(m.HTTPException):
+                await invoke(streamed)
+            assert client.requests == [payload]
+            assert disabled == []
+            payload["min_p"] = 0.05
+            backend._client = client = SelectiveClient(["unsupported parameter min_p"])
+            with pytest.raises(m.HTTPException):
+                await invoke(streamed)
+            assert client.requests == [payload]
+            payload["min_p"] = 0.0
+    asyncio.run(run())

@@ -9022,6 +9022,60 @@ def _match_loaded_lmstudio_model(candidates: List[Dict[str, Any]], configured: s
     ]
 
 
+def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tuple[str, ...]:
+    """Only retry a specifically rejected optional, semantics-neutral field.
+
+    An unrelated HTTP 400 must not disable a cache capability or change the
+    configured sampling policy. Never strip a nonzero min_p.
+    """
+    allowed = {"id_slot", "stream_options"}
+    min_p = payload.get("min_p")
+    if type(min_p) in (int, float) and min_p == 0:
+        allowed.add("min_p")
+    allowed.intersection_update(payload)
+    if not allowed:
+        return ()
+    try:
+        envelope = json.loads(body)
+    except (ValueError, TypeError, RecursionError):
+        envelope = None
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    if isinstance(error, dict):
+        parameter = error.get("param")
+        code = str(error.get("code") or error.get("type") or "").lower()
+        if isinstance(parameter, str) and parameter in allowed and code in {
+            "unknown_parameter", "unsupported_parameter", "unrecognized_parameter",
+            "extra_forbidden", "unexpected_parameter",
+        }:
+            return (parameter,)
+        message = error.get("message")
+        if not isinstance(message, str):
+            return ()
+    elif isinstance(error, str):
+        message = error
+    elif isinstance(envelope, dict):
+        message = envelope.get("message")
+        if not isinstance(message, str):
+            return ()
+    else:
+        message = body
+    # Require a local, explicit field rejection, not a keyword anywhere in
+    # a message or in an echoed request. Accept common backend phrasings.
+    found = []
+    for field in sorted(allowed):
+        name = r"(?<![\w])['\"\x60]?" + re.escape(field) + r"['\"\x60]?(?![\w])"
+        rejection = r"(?:unknown|unsupported|unrecognized|unexpected|not supported|not allowed|not permitted|extra forbidden)"
+        kind = r"(?:parameter|field|argument|option|key|property)"
+        patterns = (
+            rejection + r"\s+(?:" + kind + r"\s*[:=]?\s+)?" + name,
+            name + r"\s*(?:(?:is|was|are)\s+|:\s*)?" + rejection,
+            r"(?:does not support|doesn't support|cannot accept)\s+(?:" + kind + r"\s+)?" + name,
+        )
+        if any(re.search(pattern, message, re.IGNORECASE) for pattern in patterns):
+            found.append(field)
+    return tuple(found)
+
+
 class OpenAICompatibleBackend:
     def __init__(self, cfg: KernelConfig):
         self.cfg = cfg
@@ -10284,23 +10338,21 @@ class OpenAICompatibleBackend:
             self._cache_router.disable_unavailable_aux()
             url = primary_url
             response = await post_primary_or_retry(current_payload)
-        if (response.status_code == 400 and "id_slot" in current_payload
-                and ("id_slot" in response.text.lower() or "unknown" in response.text.lower()
-                     or "unsupported" in response.text.lower())):
-            LOG.warning("Optional backend slot hint rejected; disabling hint and retrying unchanged inference")
-            self._cache_router.disable_unsupported_hint()
-            current_payload = self._cache_router.strip_hint(current_payload)
+        # At most one removal per optional field; preserve every other
+        # request field, including nonzero configured sampling parameters.
+        for _ in range(3):
+            if response.status_code != 400:
+                break
+            rejected = _rejected_optional_backend_fields(response.text, current_payload)
+            if not rejected:
+                break
+            current_payload = {key: value for key, value in current_payload.items()
+                               if key not in rejected}
+            if "id_slot" in rejected:
+                self._cache_router.disable_unsupported_hint()
+            LOG.warning("Explicit optional backend field rejection; retrying with only %s removed",
+                        ", ".join(rejected))
             response = await post_primary_or_retry(current_payload)
-
-        # min_p is a Qwen-recommended no-op at 0.0, but some OpenAI-compatible
-        # implementations reject the field. Retry once without only that no-op.
-        if response.status_code == 400 and "min_p" in current_payload:
-            body_lower = response.text.lower()
-            if "min_p" in body_lower or "unknown" in body_lower or "unsupported" in body_lower:
-                retry_payload = dict(current_payload)
-                retry_payload.pop("min_p", None)
-                current_payload = retry_payload
-                response = await post_primary_or_retry(current_payload)
 
         if response.status_code >= 500:
             LOG.warning("Backend returned HTTP %d during %s; retrying once", response.status_code, profile.name)
@@ -10394,39 +10446,26 @@ class OpenAICompatibleBackend:
             self._cache_router.disable_unavailable_aux()
             url = primary_url
             response = await send_stream(current_payload)
-        # Compatibility retry: min_p=0 is a recommended no-op but may be
-        # rejected by some OpenAI-compatible builds. Some builds also reject
-        # stream_options; usage streaming is optional, live token streaming is not.
-        if response.status_code == 400:
+        # Use the same field-specific, bounded compatibility rules as chat.
+        # A removed stream_options field affects usage reporting, not SSE.
+        for _ in range(3):
+            if response.status_code != 400:
+                break
             raw = (await response.aread()).decode("utf-8", errors="replace")
             await response.aclose()
-            retry_payload = dict(current_payload)
-            changed = False
-            lower = raw.lower()
-            if "id_slot" in retry_payload and (
-                    "id_slot" in lower or "unknown" in lower or "unsupported" in lower
-            ):
-                self._cache_router.disable_unsupported_hint()
-                retry_payload.pop("id_slot", None)
-                changed = True
-            if "min_p" in retry_payload and (
-                "min_p" in lower or "unknown" in lower or "unsupported" in lower
-            ):
-                retry_payload.pop("min_p", None)
-                changed = True
-            if "stream_options" in retry_payload and (
-                "stream_options" in lower or "unknown" in lower or "unsupported" in lower
-            ):
-                retry_payload.pop("stream_options", None)
-                changed = True
-            if changed:
-                current_payload = retry_payload
-                response = await send_stream(current_payload)
-            else:
+            rejected = _rejected_optional_backend_fields(raw, current_payload)
+            if not rejected:
                 raise HTTPException(
                     status_code=502,
                     detail=f"Backend rejected streaming stage {profile.name}: {_upstream_diagnostic(raw)}",
                 )
+            current_payload = {key: value for key, value in current_payload.items()
+                               if key not in rejected}
+            if "id_slot" in rejected:
+                self._cache_router.disable_unsupported_hint()
+            LOG.warning("Explicit optional streaming field rejection; retrying with only %s removed",
+                        ", ".join(rejected))
+            response = await send_stream(current_payload)
 
         if response.status_code >= 500:
             raw = (await response.aread()).decode("utf-8", errors="replace")
