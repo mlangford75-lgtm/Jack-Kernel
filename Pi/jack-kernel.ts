@@ -8,7 +8,11 @@ const DEFAULT_JACK_URL = "http://127.0.0.1:8001";
 // Pi's documented default output allowance. LM Studio's model-list API
 // reports context capacity, not a separate generation-output ceiling.
 const PI_DEFAULT_MAX_TOKENS = 16384;
-const CONFIG_PATH = path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
+// Match the Kernel's explicit control-configuration override. Portable
+// sessions supply a Jack-owned path and never read the user's legacy file.
+const explicitConfigPath = String(process.env.JACK_PI_CONTROL_CONFIG || "").trim();
+const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
+  : path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
 const EXECUTOR_ADMISSION_PROTOCOL_VERSION = 1;
 const STRUCTURED_PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
 const COMMAND_DIALECT_BY_TOOL = new Map([
