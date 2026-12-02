@@ -5825,6 +5825,7 @@ def _phase4_executor_admission_decision(
         executor_cwd=executor_cwd,
         command_dialect=command_dialect,
         executor_platform=executor_platform,
+        at_executor_admission=True,
     )
 
     result = {
