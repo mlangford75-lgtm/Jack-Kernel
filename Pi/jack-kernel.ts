@@ -294,6 +294,7 @@ async function fetchJackModels(url, token, health) {
 
 export default async function (pi) {
   let activeRuntimeBinding = null;
+  let managedProviderReady = false;
   let coderInspectionEnabled = false;
   const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
@@ -310,6 +311,7 @@ export default async function (pi) {
 
   async function refreshProvider() {
     let verifiedSameBinding = false;
+    if (MANAGED_LOCAL) managedProviderReady = false;
     try {
       const { url, token, expectedRuntimeId } = resolveJackTarget();
       const root = String(url || DEFAULT_JACK_URL).replace(/\/+$/, "").replace(/\/v1$/, "");
@@ -340,6 +342,7 @@ export default async function (pi) {
         models,
       };
       pi.registerProvider(PROVIDER_NAME, provider);
+      if (MANAGED_LOCAL) managedProviderReady = true;
     } catch (error) {
       if (!verifiedSameBinding) {
         activeRuntimeBinding = null;
@@ -363,7 +366,7 @@ export default async function (pi) {
     pi.on("input", async (event, ctx) => {
       if (String(ctx?.model?.provider || "") === PROVIDER_NAME) {
         await syncProvider();
-        if (activeRuntimeBinding) return { action: "continue" };
+        if (activeRuntimeBinding && managedProviderReady) return { action: "continue" };
       }
       const message = "Managed Jack connection unavailable or a different provider is selected. Reconnect or select Jack before submitting a prompt.";
       if (ctx?.hasUI) ctx.ui.notify(message, "warning");
