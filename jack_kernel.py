@@ -19178,39 +19178,56 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
         cfg["log_reasoning"] = False
 
 
+_BACKEND_PROBE_SELF = "another Jack endpoint (not an inference backend)"
+
+
 def _probe_backend_models(base: str, headers: Dict[str, str], *,
                           local_discovery: bool = False) -> Tuple[str, List[str]]:
     """Read-only preflight; no redirects or generation."""
+    from urllib.parse import urlsplit
+
     try:
+        target = urlsplit(base)
+        if target.scheme not in {"http", "https"} or not target.hostname:
+            return "invalid backend URL", []
+        loopback = target.hostname.lower() in {"127.0.0.1", "localhost", "::1"}
+        if local_discovery and (not loopback or target.username is not None
+                                or target.password is not None or headers):
+            return "invalid local discovery target", []
+        deadline = time.monotonic() + 4.0
         with httpx.Client(timeout=2.0, follow_redirects=False,
-                          trust_env=not local_discovery) as client:
+                          trust_env=not (local_discovery or loopback)) as client:
             with client.stream("GET", base.rstrip("/") + "/models", headers=headers) as response:
                 if response.status_code in (401, 403):
                     return "authentication required or rejected", []
                 if response.status_code != 200:
                     return f"HTTP {response.status_code}", []
                 raw = bytearray()
-                for chunk in response.iter_bytes(chunk_size=65536):
-                    raw.extend(chunk)
-                    if len(raw) > 1024 * 1024:
+                for chunk in response.iter_bytes():
+                    if time.monotonic() > deadline:
+                        return "model discovery timed out", []
+                    if len(chunk) > 1024 * 1024 - len(raw):
                         return "model metadata too large", []
+                    raw.extend(chunk)
                 payload = json.loads(raw)
     except (httpx.ConnectError, httpx.TimeoutException):
         return "unreachable", []
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError, RecursionError):
         return "model discovery unavailable", []
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         return "not an OpenAI-compatible model list", []
     models = []
+    seen = set()
     for item in data:
         if not isinstance(item, dict):
             continue
         model_id = item.get("id")
-        if item.get("owned_by") == "jack-kernel" or model_id == "jack-kernel":
-            return "another Jack endpoint (not an inference backend)", []
-        if isinstance(model_id, str) and model_id.strip() and model_id not in models:
+        if item.get("owned_by") == "jack-kernel":
+            return _BACKEND_PROBE_SELF, []
+        if isinstance(model_id, str) and model_id.strip() and model_id not in seen:
             models.append(model_id)
+            seen.add(model_id)
     if data and not models:
         return "model list contains no usable identifiers", []
     return "available", models
@@ -19252,19 +19269,24 @@ def _prepare_backend_for_start(cfg: Dict[str, Any]) -> bool:
               f" ({len(model_ids)} advertised models)")
     if not choices:
         print("No compatible alternative discovered. Check Model Selection (2) or Test backend (7).")
-    print("  0) Keep the configured backend and start anyway")
+    if status != _BACKEND_PROBE_SELF:
+        print("  0) Keep the configured backend and start anyway")
     print("  B) Return to launcher without starting")
     try:
         selection = _cli_input("Select backend explicitly [B]: ").strip().lower()
     except EOFError:
-        # Scripted starts have no authority to choose a different backend.
-        print("No selection supplied; keeping the configured backend for this launch.")
+        # Preserve deferred startup for scripts, but never knowingly route Jack
+        # to another Jack wrapper or infer authority to change the backend.
+        if status == _BACKEND_PROBE_SELF:
+            print("Select an inference server instead of a Jack endpoint.")
+            return False
+        print("No selection supplied; backend remains unverified and unchanged for this launch.")
         return True
     except _ReturnToMainMenu:
         return False
     if selection == "0":
-        return True
-    if not selection.isdecimal() or not 1 <= int(selection) <= len(choices):
+        return status != _BACKEND_PROBE_SELF
+    if not selection.isdecimal() or len(selection) > 4 or not 1 <= int(selection) <= len(choices):
         return False
     profile, url, model_ids = choices[int(selection) - 1]
     candidate = copy.deepcopy(cfg)
@@ -19281,7 +19303,7 @@ def _prepare_backend_for_start(cfg: Dict[str, Any]) -> bool:
             selected_model = _cli_input("Model number [B to cancel]: ").strip()
         except (EOFError, _ReturnToMainMenu):
             return False
-        if not selected_model.isdecimal() or not 1 <= int(selected_model) <= len(model_ids):
+        if not selected_model.isdecimal() or len(selected_model) > 9 or not 1 <= int(selected_model) <= len(model_ids):
             return False
         candidate["backend_model"] = model_ids[int(selected_model) - 1]
     else:
@@ -19292,6 +19314,16 @@ def _prepare_backend_for_start(cfg: Dict[str, Any]) -> bool:
     except (EOFError, _ReturnToMainMenu):
         return False
     if confirmed not in {"y", "yes"}:
+        return False
+    # Confirm the exact endpoint still responds without credentials. Never
+    # promote a stale discovery result or an implicitly authenticated candidate.
+    if _profile_env_api_key(profile):
+        print("Backend has an environment credential configured. Use Model Selection to configure it explicitly.")
+        return False
+    confirmed_status, confirmed_models = _probe_backend_models(url, {}, local_discovery=True)
+    if (confirmed_status != "available" or not confirmed_models
+            or (profile != "lmstudio" and candidate["backend_model"] not in confirmed_models)):
+        print("The selected backend or model is no longer available. Retry discovery or use Model Selection.")
         return False
     cfg.update(candidate)
     return True
