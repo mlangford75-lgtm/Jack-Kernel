@@ -326,3 +326,25 @@ def test_planner_custom_inspection_preserves_normal_path_gates(monkeypatch):
         assert not kernel._coder_planner_tool_errors([candidate])
         decision, applied = path.authorize_executor_tool_call(active, candidate, executor_cwd="/work")
         assert applied and decision.outcome is expected
+
+
+def test_registered_mutation_capability_is_recognized_by_replay_guard(monkeypatch):
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([
+        custom_contract("perform_operation", "mutate"),
+        custom_contract("inspect_format"),
+    ]))
+    args = json.dumps({"filename": "clock.html", "limit": 2})
+    assert kernel._tool_call_artifact_effect("perform_operation", args) == ("MUTATION", "clock.html")
+    assert kernel._tool_call_artifact_effect("inspect_format", args) == ("NONE", "clock.html")
+    call = {"id": "old", "type": "function", "function": {
+        "name": "perform_operation", "arguments": args}}
+    signature = kernel._agentic_tool_action_signature(call)
+    assert signature[2] is True
+    for outcome in (kernel.TOOL_SUCCESS, kernel.TOOL_UNKNOWN, kernel.TOOL_FAILED):
+        history = [{"role": "user", "content": "Perform the operation"},
+                   {"role": "assistant", "tool_calls": [call], "_jack_internal_tool_exchange": True},
+                   {"role": "tool", "tool_call_id": "old", "content": "receipt",
+                    "_jack_internal_tool_exchange": True, "_jack_tool_outcome": outcome}]
+        fresh = dict(call, id="new")
+        assert kernel._recovery_repeats_completed_mutation(history, [fresh]) is (outcome != kernel.TOOL_FAILED)

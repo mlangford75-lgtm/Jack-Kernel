@@ -4764,6 +4764,16 @@ def _tool_call_artifact_effect(tool_name: str, arguments_text: str) -> Tuple[str
     normalized = str(tool_name or "").strip().lower().replace("-", "_")
     base = normalized.rsplit(".", 1)[-1]
     target = _artifact_target_from_arguments(arguments_text)
+    # Operator-owned capabilities are authoritative for custom tools.
+    # Keep the legacy classifier for existing native and unregistered tools.
+    if _RUNTIME_PATH_POLICY is not None:
+        for contract in _runtime_path_policy().custom_tool_contracts:
+            if contract.tool_name == tool_name:
+                args = _tool_argument_object(arguments_text)
+                targets = tuple(args[field] for field in contract.path_fields
+                                if isinstance(args.get(field), str) and args[field])
+                return ("MUTATION" if contract.operation == "mutate" else "NONE",
+                        " | ".join(targets) if targets else "UNKNOWN")
     if base in _ARTIFACT_MUTATOR_TOOLS:
         return "MUTATION", target
     if base in {"bash", "shell", "run_command", "execute"}:
