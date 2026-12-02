@@ -7,7 +7,11 @@ import { randomUUID, timingSafeEqual } from "crypto";
 const HOST = "127.0.0.1";
 const DEFAULT_CONTROL_PORT = 8013;
 const AGENT_DIR = path.join(os.homedir(), ".pi", "agent");
-const CONFIG_PATH = path.join(AGENT_DIR, "jack-kernel.json");
+// Match the Kernel's explicit control-configuration override. Portable
+// sessions supply a Jack-owned path and never read the user's legacy file.
+const explicitConfigPath = String(process.env.JACK_PI_CONTROL_CONFIG || "").trim();
+const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
+  : path.join(AGENT_DIR, "jack-kernel.json");
 const DEFAULT_REGISTRY_DIR = path.join(AGENT_DIR, "jack-kernel-bridges");
 const CONTROL_MARKER_PREFIX = "\u2063JACK_CONTROL_RUN:";
 const CONTROL_MARKER_SUFFIX = "\u2063";
