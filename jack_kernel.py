@@ -6053,7 +6053,26 @@ def _tool_recovery_record_results(
         status = item.get("_jack_tool_outcome") or TOOL_UNKNOWN
         op = operation_key(calls_by_id.get(call_id, {}))
         if status == TOOL_FAILED:
-            tracker.fail(op, _content_to_text(item.get("content")), call_id=call_id)
+            # Match only the exact represented target of an admitted single
+            # native edit. Multi-tool result order cannot prove consecutiveness.
+            edit_target = ""
+            context = getattr(state, "accepted_executor_context", None)
+            if (item.get("_jack_reported_native_edit_match_failure") is True
+                    and getattr(context, "adapter", None) == "pi"
+                    and tuple(getattr(state, "expected_tool_call_ids", ())) == (call_id,)):
+                function = calls_by_id.get(call_id, {}).get("function", {})
+                if function.get("name") == "edit":
+                    try:
+                        raw = function.get("arguments")
+                        args = json.loads(raw) if isinstance(raw, str) else raw
+                        target = args.get("path") if isinstance(args, dict) else None
+                        if isinstance(target, str) and target:
+                            edit_target = _sha256_text(json.dumps(
+                                [context.platform, context.cwd, target], ensure_ascii=True))
+                    except (ValueError, TypeError, RecursionError):
+                        pass
+            tracker.fail(op, _content_to_text(item.get("content")), call_id=call_id,
+                         native_edit_target=edit_target)
         elif status == TOOL_SUCCESS:
             tracker.progress(op, call_id=call_id)
         elif status == TOOL_UNKNOWN and call_id in state.expected_tool_call_ids and call_id in calls_by_id:
@@ -13038,6 +13057,11 @@ class JackQwenKernel:
             # was supplied; explicit statuses alone enter kernel-owned state.
             if reported_outcome != TOOL_UNKNOWN:
                 item["_jack_tool_outcome"] = reported_outcome
+            if (reported_outcome == TOOL_FAILED
+                    and raw.get("jack_native_edit_match_failure") is True):
+                # Caller-reported advisory classification. The accepted
+                # executor context and exact pending call are checked before use.
+                item["_jack_reported_native_edit_match_failure"] = True
             if raw.get("name") is not None:
                 item["name"] = raw.get("name")
             if self._tool_result_explicitly_failed(raw):

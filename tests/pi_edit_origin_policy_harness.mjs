@@ -60,7 +60,8 @@ const { default: install } = await import(pathToFileURL(modulePath).href);
 await install(pi);
 const start = handlers.get("before_agent_start")[0];
 const call = handlers.get("tool_call")[0];
-const jackCtx = {model:{provider:"jack-kernel"},cwd:"D:\\Projects"};
+const jackCtx = {model:{provider:"jack-kernel"},cwd:"D:\\Projects",
+  sessionManager:{getSessionId:()=>"edit-test-session"}};
 const otherCtx = {model:{provider:"other"},cwd:"D:\\Projects"};
 const editRequest = {toolName:"edit",toolCallId:"edit-1",input:{path:"file.py",oldText:"a",newText:"b"}};
 
@@ -151,6 +152,19 @@ assert.equal(active.includes("edit"),true);
 assert.equal(await call(editRequest,jackCtx),undefined);
 assert.equal(await call({...editRequest,toolCallId:"edit-2"},jackCtx),undefined);
 assert.equal(admission.length,6);
+const endHandlers = handlers.get("tool_execution_end");
+const beforeRequest = handlers.get("before_provider_request")[0];
+const mismatch = {toolName:"edit",toolCallId:"edit-2",isError:true,
+  result:{content:[{type:"text",text:"Could not find the exact text in file.py. The old text must match exactly including all whitespace and newlines."}]}};
+// Exercise only the outcome handler; lifecycle telemetry is tested separately.
+endHandlers[endHandlers.length-1](mismatch,jackCtx);
+const payload = {messages:[{role:"tool",tool_call_id:"edit-2",content:"unchanged result"}]};
+assert.equal(beforeRequest({payload},jackCtx).messages[0].jack_native_edit_match_failure,true);
+assert.equal(beforeRequest({payload},jackCtx).messages[0].content,"unchanged result");
+assert.equal(beforeRequest({payload:{messages:[{role:"tool",tool_call_id:"edit-1"}]}},jackCtx),undefined);
+endHandlers[endHandlers.length-1]({...mismatch,toolCallId:"unadmitted"},jackCtx);
+const unadmitted = beforeRequest({payload:{messages:[{role:"tool",tool_call_id:"unadmitted"}]}},jackCtx);
+assert.equal(unadmitted.messages[0].jack_native_edit_match_failure,undefined);
 admissionStatus=409;
 assert.equal((await call({...editRequest,toolCallId:"stale-edit"},jackCtx))?.block,true);
 admissionStatus=200;

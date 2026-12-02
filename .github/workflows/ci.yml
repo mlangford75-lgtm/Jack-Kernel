@@ -89,6 +89,9 @@ jobs:
         run: python -m pytest -q tests/test_coder_planner_history_isolation.py tests/test_coder_planner_failed_inspection_handoff.py
 
       - name: Verify Coder specification and tool-resume contract
+        # Preserve the failure status of earlier checks, but collect independent
+        # Coder evidence even when an Architect assertion fails.
+        if: ${{ !cancelled() && steps.install_test_environment.outcome == 'success' && steps.compile_runtime.outcome == 'success' }}
         shell: pwsh
         run: python -m pytest -q tests/test_agentic_coder_planner_executor.py
 

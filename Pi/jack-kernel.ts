@@ -565,6 +565,30 @@ export default async function (pi) {
   // Both are observational and bound to tool-call ID and Pi session.
   const failedToolCalls = new Map();
   const successfulToolCalls = new Map();
+  // Exact, admitted native-origin invocations only. Classifications are
+  // advisory executor reports, never security authority or success evidence.
+  const nativeEditAdmissions = new Map();
+  const nativeEditMatchFailures = new Map();
+  function clearNativeEditReports() {
+    nativeEditAdmissions.clear();
+    nativeEditMatchFailures.clear();
+  }
+  pi.on("agent_start", clearNativeEditReports);
+  pi.on("agent_end", clearNativeEditReports);
+  pi.on("session_shutdown", clearNativeEditReports);
+  function nativeEditMismatch(event, admission) {
+    if (event?.isError !== true || event?.toolName !== "edit") return false;
+    const content = event?.result?.content;
+    if (!Array.isArray(content) || content.length !== 1 ||
+        content[0]?.type !== "text" || typeof content[0]?.text !== "string") return false;
+    const text = content[0].text;
+    const target = admission.path;
+    if (text === "Could not find the exact text in " + target +
+        ". The old text must match exactly including all whitespace and newlines.") return true;
+    const multi = /^Could not find edits\[(\d+)\] in /.exec(text);
+    return !!multi && text === multi[0] + target +
+        ". The oldText must match exactly including all whitespace and newlines.";
+  }
   let outcomeSessionId = null;
   let outcomeRuntimeBinding = null;
   pi.on("tool_execution_end", (event, ctx) => {
@@ -577,6 +601,17 @@ export default async function (pi) {
       successfulToolCalls.clear();
       outcomeSessionId = sessionId;
       outcomeRuntimeBinding = activeRuntimeBinding;
+    }
+    const admittedEdit = nativeEditAdmissions.get(callId);
+    nativeEditAdmissions.delete(callId);
+    nativeEditMatchFailures.delete(callId);
+    if (admittedEdit && admittedEdit.binding === activeRuntimeBinding &&
+        admittedEdit.session === sessionId && nativeEditExperiment() &&
+        editToolOrigin() === "builtin" && nativeEditMismatch(event, admittedEdit)) {
+      nativeEditMatchFailures.set(callId, admittedEdit);
+      while (nativeEditMatchFailures.size > 128) {
+        nativeEditMatchFailures.delete(nativeEditMatchFailures.keys().next().value);
+      }
     }
     if (event?.isError === true) {
       successfulToolCalls.delete(callId);
@@ -612,7 +647,11 @@ export default async function (pi) {
       if (!id) return message;
       if (failedToolCalls.get(id) === sessionId) {
         tagged = true;
-        return { ...message, is_error: true };
+        const nativeFailure = nativeEditMatchFailures.get(id);
+        return { ...message, is_error: true,
+          ...(nativeFailure?.session === sessionId && nativeFailure.binding === activeRuntimeBinding &&
+              nativeEditExperiment() && editToolOrigin() === "builtin"
+              ? { jack_native_edit_match_failure: true } : {}) };
       }
       if (successfulToolCalls.get(id) === sessionId) {
         tagged = true;
@@ -664,6 +703,8 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
+    const nativeAtProposal = toolName === "edit" && nativeEditExperiment() &&
+      editToolOrigin() === "builtin";
     if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditExperiment()) {
       // Guard stale native calls even if a model still has an old declaration.
       // Never deny SDK, third-party or unidentifiable editors by name alone.
@@ -708,6 +749,17 @@ export default async function (pi) {
         };
       }
       if (outcome === "ALLOW") {
+        const session = String(ctx?.sessionManager?.getSessionId?.() || "");
+        const id = String(event?.toolCallId || "");
+        const target = event?.input?.path;
+        if (nativeAtProposal && nativeEditExperiment() && editToolOrigin() === "builtin" &&
+            binding === activeRuntimeBinding && session && id &&
+            typeof target === "string" && target.length > 0) {
+          nativeEditAdmissions.set(id, { session, binding, path: target });
+          while (nativeEditAdmissions.size > 128) {
+            nativeEditAdmissions.delete(nativeEditAdmissions.keys().next().value);
+          }
+        }
         return undefined;
       }
       if (outcome === "HARD_INTERRUPT") {

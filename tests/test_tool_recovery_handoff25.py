@@ -153,3 +153,24 @@ def test_generic_edit_failure_text_cannot_trigger_native_advisory():
     assert not state.exhausted
     state.progress("edit:example.py", call_id="verified")
     assert state.advice() == ""
+
+
+def test_confirmed_native_edit_advice_requires_two_consecutive_matching_targets():
+    from jack_tool_recovery import ToolRecoveryState
+    state = ToolRecoveryState()
+    state.fail("edit:a", "matching failure", call_id="a", native_edit_target="case-sensitive-A")
+    assert state.advice() == ""
+    state.observed_return(call_id="unknown")
+    assert state.consecutive_failures == 1
+    state.fail("edit:a", "matching failure", call_id="b", native_edit_target="case-sensitive-A")
+    assert state.advice() == ""
+    state.fail("edit:a", "matching failure", call_id="c", native_edit_target="case-sensitive-a")
+    assert state.advice() == ""
+    state.fail("edit:a", "matching failure", call_id="d", native_edit_target="case-sensitive-a")
+    assert "Two native edit calls" in state.advice()
+    state.fail("edit:a", "matching failure", call_id="e", native_edit_target="case-sensitive-a")
+    assert "Two native edit calls" not in state.advice()
+    assert not state.exhausted
+    state.progress("read:a", call_id="verified")
+    assert state.native_edit_streak == 0
+    assert state.advice() == ""
