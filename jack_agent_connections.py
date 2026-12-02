@@ -85,6 +85,8 @@ def _identity_request(host: str, port: int, path: str, token: str = "") -> dict:
         if not isinstance(payload, dict):
             raise ValueError("Invalid runtime identity response.")
         return payload
+    except (http.client.HTTPException, UnicodeError, RecursionError) as exc:
+        raise ValueError("Invalid runtime identity response.") from exc
     finally:
         connection.close()
 
@@ -146,6 +148,7 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
         raise ValueError("Jack's bundled Pi provider is missing.")
     env = _pi_environment(token)
     env["JACK_PI_MANAGED_LOCAL"] = "1"
+    env["JACK_PI_EXPECTED_LANE_ID"] = runtime.lane_id
     # On Windows use the bundled PowerShell launcher rather than constructing
     # a cmd.exe command string around an npm shim and user paths.
     if os.name == "nt":
@@ -156,7 +159,8 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
         args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                 str(script), "-JackRuntimeId", runtime.runtime_id,
                 "-Model", runtime.model, "-Workspace", str(workspace),
-                "-JackRuntimeRegistryDir", str(registry)]
+                "-JackRuntimeRegistryDir", str(registry),
+                "-PiExecutable", installation.executable]
         return subprocess.run(args, cwd=workspace, env=env, check=False).returncode
 
     with tempfile.TemporaryDirectory(prefix="jack-pi-") as temporary:
@@ -170,6 +174,7 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
             "JACK_PI_JACK_RUNTIME_ID": runtime.runtime_id,
             "JACK_PI_JACK_RUNTIME_REGISTRY_DIR": str(registry),
         })
-        args = [installation.executable, "--no-extensions", "-e", str(provider),
-                "--no-session", "--provider", "jack-kernel", "--model", runtime.model]
+        args = [installation.executable, "--no-extensions", "--no-mcp", "-e", str(provider),
+                "--no-session", "--provider", "jack-kernel", "--model", runtime.model,
+                "--models", "jack-kernel/*"]
         return subprocess.run(args, cwd=workspace, env=env, check=False).returncode
