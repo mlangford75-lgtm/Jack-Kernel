@@ -2022,6 +2022,8 @@ def _literal_shell_words(command: str, dialect: str) -> Optional[list[Tuple[str,
 def _literal_command_statement(
     command: str,
     dialect: str,
+    *,
+    path_style: str = "windows",
 ) -> Optional[CommandPathExtraction]:
     words = _literal_shell_words(command, dialect)
     if not words or words[0][0] != words[0][1]:
@@ -2054,6 +2056,23 @@ def _literal_command_statement(
     # is used. Do not interpret environment/tilde syntax as literal paths.
     def literal_path(value):
         return bool(value) and not any(c in value for c in "$%~*?\"'<>|\r\n\x00")
+
+    # An exact Git status invocation with a literal absolute -C target
+    # does not depend on the shell's starting cwd for its represented repo.
+    # Do not infer this for arbitrary Git options/subcommands, chained -C,
+    # redirects, relative targets, or commands with other path operands.
+    if (name == "git" and len(args) >= 3 and args[0] == "-C"
+            and args[2] == "status" and literal_path(args[1])
+            and all(flag in {"--short", "-s", "--branch", "-b", "--porcelain", "-uno", "-uall"}
+                    for flag in args[3:])):
+        target = args[1]
+        absolute = (
+            target.startswith("/") and not target.startswith("//")
+            if path_style == "posix"
+            else _is_absolute_windows_path(target.replace("/", chr(92)))
+        )
+        if absolute:
+            return result((target,))
 
     if dialect == "powershell":
         if (
@@ -2110,6 +2129,8 @@ def _literal_command_statement(
 def _literal_command_extraction(
     command: str,
     dialect: str,
+    *,
+    path_style: str = "windows",
 ) -> Optional[CommandPathExtraction]:
     """Classify independent literal statements without flattening newlines.
 
@@ -2124,7 +2145,7 @@ def _literal_command_extraction(
     for statement in normalized.split("\n"):
         if not statement.strip():
             continue
-        facts = _literal_command_statement(statement, dialect)
+        facts = _literal_command_statement(statement, dialect, path_style=path_style)
         if facts is None:
             return None
         targets.extend(facts.targets)
@@ -2233,7 +2254,7 @@ def extract_command_paths(
             )
             return replace(tail, targets=tuple(dict.fromkeys((*passive_targets, *tail.targets))))
 
-    literal = _literal_command_extraction(command, dialect)
+    literal = _literal_command_extraction(command, dialect, path_style=path_style)
     if literal is not None:
         return literal
 

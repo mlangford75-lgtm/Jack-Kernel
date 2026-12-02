@@ -751,3 +751,43 @@ def test_executable_or_expanding_heredoc_is_not_classified_as_passive():
     for cmd in ("bash <<'EOF'\nrm C:/Windows/test.txt\nEOF",
                 "cat > file <<EOF\n$(rm C:/Windows/test.txt)\nEOF"):
         assert policy._passive_bash_heredoc_prefix(cmd)[2] is False
+
+
+@pytest.mark.parametrize("dialect,target,path_style", [
+    ("bash", "D:/Projects/Jack", "windows"),
+    ("powershell", "D:/Projects/Jack", "windows"),
+    ("bash", "/home/operator/project", "posix"),
+])
+def test_literal_absolute_git_status_does_not_depend_on_initial_cwd(dialect, target, path_style):
+    extraction = policy.extract_command_paths(
+        "bash", {"command": f"git -C '{target}' status --short"},
+        command_dialect=dialect, path_style=path_style,
+    )
+    assert extraction.targets == (target,)
+    assert not extraction.uses_executor_cwd
+    assert not extraction.ambiguous
+
+
+@pytest.mark.parametrize("command", [
+    "git -C relative status",
+    "git -C D:/Projects/Jack -C relative status",
+    "git -C D:/Projects/Jack status > result.txt",
+    "git -C D:/Projects/Jack status -- relative.txt",
+    "git -C D:/Projects/Jack commit",
+    "git -C D:/Projects/Jack status && git status",
+])
+def test_other_git_invocations_retain_existing_cwd_dependency(command):
+    extraction = policy.extract_command_paths("bash", {"command": command})
+    assert extraction.uses_executor_cwd
+
+
+def test_absolute_git_status_target_retains_path_authority():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    def decision(target):
+        return policy.authorize_command_tool_call(
+            active, structured_call("bash", {"command": f"git -C '{target}' status --short"}),
+            executor_cwd=r"D:\Outside", command_dialect="bash", executor_platform="win32",
+        ).outcome
+    assert decision("D:/Projects/Jack") is policy.PathAuthorizationOutcome.ALLOW
+    assert decision("D:/Projects/Jack/Protected") is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert decision("D:/Other") is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
