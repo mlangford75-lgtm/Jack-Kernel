@@ -348,3 +348,21 @@ def test_registered_mutation_capability_is_recognized_by_replay_guard(monkeypatc
                     "_jack_internal_tool_exchange": True, "_jack_tool_outcome": outcome}]
         fresh = dict(call, id="new")
         assert kernel._recovery_repeats_completed_mutation(history, [fresh]) is (outcome != kernel.TOOL_FAILED)
+
+
+def test_replay_guard_uses_explicit_failure_in_legacy_receipts_and_live_exchanges(monkeypatch):
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([]))
+    call = {"id": "old", "type": "function", "function": {
+        "name": "write", "arguments": json.dumps({"path": "clock.html", "content": "body"})}}
+    signature = kernel._agentic_tool_action_signature(call)
+    user = {"role": "user", "content": "Write file"}
+    assistant = {"role": "assistant", "tool_calls": [call], "_jack_internal_tool_exchange": True}
+    fresh = dict(call, id="new")
+    for state, expected in (("FAILED", False), ("SUCCESS", True), ("RETURNED", True)):
+        receipt = {"role": "assistant", "_jack_tool_evidence_receipt": True,
+                   "_jack_tool_action_signature": signature, "_jack_tool_status": state}
+        assert kernel._recovery_repeats_completed_mutation([user, receipt], [fresh]) is expected
+    result = {"role": "tool", "tool_call_id": "old", "content": "tool returned",
+              "_jack_internal_tool_exchange": True, "_jack_internal_tool_failed": True}
+    assert not kernel._recovery_repeats_completed_mutation([user, assistant, result], [fresh])

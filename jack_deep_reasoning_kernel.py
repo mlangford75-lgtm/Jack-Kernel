@@ -34,6 +34,13 @@ _TAS_NUMERIC_TERMS = re.compile(
     r"averages?|mean|median|variance|expected\s+(?:value|count|rate)|error\s+rate)\b",
     re.IGNORECASE,
 )
+# Narrow linguistic disambiguation, not a new quantitative policy. These
+# fixed phrases use "mean" as an ordinary verb/interjection rather than a
+# statistic. All independent numerical evidence still takes precedence.
+_TAS_INCIDENTAL_MEAN = re.compile(
+    r"\b(?:what do you mean|what does (?:this|that|it) mean|I mean)\b",
+    re.IGNORECASE,
+)
 _TAS_PERCENT_VALUE = re.compile(r"\b\d+(?:[.,]\d+)?\s*%")
 _TAS_QUANT_CONTEXT = re.compile(
     r"\b(?:datasets?|data|samples?|labels?|errors?|noise|costs?|prices?|"
@@ -60,7 +67,7 @@ def _requires_antithesis_python_verification(
     if not python_available:
         return False
     return bool(
-        _TAS_NUMERIC_TERMS.search(user_request)
+        _TAS_NUMERIC_TERMS.search(_TAS_INCIDENTAL_MEAN.sub(" ", user_request))
         or _TAS_ARITHMETIC.search(user_request)
         or (
             _TAS_PERCENT_VALUE.search(user_request)

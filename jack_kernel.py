@@ -4984,7 +4984,7 @@ def _recovery_repeats_completed_mutation(
             continue
         if item.get("_jack_tool_evidence_receipt"):
             stored = item.get("_jack_tool_action_signature")
-            outcome = item.get("_jack_tool_outcome") or TOOL_UNKNOWN
+            outcome = _host_reported_tool_status(item)
             if (
                 isinstance(stored, (tuple, list))
                 and tuple(stored) in candidates
@@ -4994,7 +4994,7 @@ def _recovery_repeats_completed_mutation(
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "tool":
             call_id = item.get("tool_call_id")
             if (isinstance(call_id, str)
-                    and (item.get("_jack_tool_outcome") or reported_tool_outcome(item)) != TOOL_FAILED):
+                    and _host_reported_tool_status(item) != TOOL_FAILED):
                 returned.add(call_id)
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "assistant":
             calls = item.get("tool_calls")

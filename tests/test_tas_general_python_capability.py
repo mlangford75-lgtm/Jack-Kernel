@@ -45,3 +45,16 @@ def test_kernel_does_not_narrow_authorized_antithesis_tools_to_numeric_helper():
     # full surface must still cross both backend dispatches unchanged.
     assert src.count("tools=offered, tool_choice=choice") == 2
     assert 'offered = params["tools"]' in src
+
+
+def test_incidental_mean_is_not_quantitative_verification():
+    for request in ("What do you mean?", "What does this mean?",
+                    "What does that mean in this context?", "I mean the blue button."):
+        assert not _requires_antithesis_python_verification(request, [tool("bash")])
+
+
+def test_incidental_mean_does_not_suppress_independent_quantitative_evidence():
+    for request in ("I mean calculate the probability.", "What do you mean by mean variance?",
+                    "I mean 12 * 34", "I mean 20% reduction in costs.",
+                    "Find the mean of these observations."):
+        assert _requires_antithesis_python_verification(request, [tool("bash")])
