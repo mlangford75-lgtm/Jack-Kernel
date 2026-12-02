@@ -174,3 +174,39 @@ def test_confirmed_native_edit_advice_requires_two_consecutive_matching_targets(
     state.progress("read:a", call_id="verified")
     assert state.native_edit_streak == 0
     assert state.advice() == ""
+
+
+def test_native_edit_advice_is_bound_to_pending_call_and_executor_context(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, "agentic")
+    tracker = k.ToolRecoveryState()
+    ctx = SimpleNamespace(adapter="pi", platform="linux", cwd="/workspace")
+    def report(call_id, path, *, context=ctx, classified=True, outcome=None, parallel=False):
+        args = k.json.dumps({"path": path, "oldText": "old", "newText": "new"})
+        call = {"id": call_id, "function": {"name": "edit", "arguments": args}}
+        state = SimpleNamespace(tool_recovery=tracker,
+            accepted_executor_context=context,
+            expected_tool_call_ids=(call_id, "sibling") if parallel else (call_id,),
+            history=[{"role": "assistant", "tool_calls": [call]}])
+        result = {"role": "tool", "tool_call_id": call_id,
+            "_jack_tool_outcome": outcome or k.TOOL_FAILED,
+            "_jack_reported_native_edit_match_failure": classified,
+            "content": "reported mismatch"}
+        k._tool_recovery_record_results(state, [result])
+    report("one", "File.py")
+    assert not tracker.native_edit_advisory_due
+    report("two", "file.py")
+    assert not tracker.native_edit_advisory_due
+    report("three", "file.py")
+    assert tracker.native_edit_advisory_due
+    report("unknown", "file.py", outcome=k.TOOL_UNKNOWN)
+    assert tracker.native_edit_streak == 0 and tracker.consecutive_failures == 3
+    report("four", "file.py", context=None)
+    assert tracker.native_edit_streak == 0
+    report("five", "file.py", classified=False)
+    assert tracker.native_edit_streak == 0
+    report("six", "file.py", parallel=True)
+    assert tracker.native_edit_streak == 0
+    report("seven", "file.py")
+    report("eight", "file.py")
+    assert tracker.native_edit_advisory_due
+    assert not tracker.exhausted

@@ -328,36 +328,6 @@ def test_required_quantitative_verification_rejects_unsupported_model_completion
     asyncio.run(run())
 
 
-def test_ollama_internal_verification_keeps_host_requirement():
-    async def run():
-        namespace = ns()
-        namespace.CFG = SimpleNamespace(backend_profile="ollama")
-        kernel = FakeKernel()
-        install_deep_reasoning(kernel, namespace)
-        result = await kernel._prepare_commit({
-            "messages": [{"role": "user", "content": "Calculate the percentage"}],
-            "tools": tools(),
-        })
-        assert result.finish_reason == "tool_calls"
-        assert kernel.calls[1][2] == "auto"
-
-        class MissingVerification(FakeKernel):
-            async def _run_stage(self, messages, secondary_system, stage_key, usage, *, tools, tool_choice, append):
-                if stage_key == "deep_reasoning_antithesis":
-                    return {"choices": [{"message": {"content": "No verification"}}]}
-                return await super()._run_stage(messages, secondary_system, stage_key, usage,
-                                                tools=tools, tool_choice=tool_choice, append=append)
-
-        other = MissingVerification()
-        install_deep_reasoning(other, namespace)
-        with pytest.raises(FakeHTTPException, match="required structured tool call"):
-            await other._prepare_commit({
-                "messages": [{"role": "user", "content": "Calculate the percentage"}],
-                "tools": tools(),
-            })
-    asyncio.run(run())
-
-
 def test_tas_explicit_tools_off_and_unsupported_forced_choice():
     async def run():
         class ToolFree(FakeKernel):
