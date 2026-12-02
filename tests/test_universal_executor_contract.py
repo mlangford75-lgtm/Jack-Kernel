@@ -410,3 +410,86 @@ def test_recovery_frontier_requires_authenticated_successful_mutation(
                 history, [dict(latest, id="fresh-latest")], stage_key=stage)
     finally:
         kernel._TOOL_RECOVERY_PENDING.reset(token)
+
+
+def codex_command(cmd, **kwargs):
+    return {"id": "codex-synthetic", "type": "function", "function": {
+        "name": "exec_command", "arguments": json.dumps({"cmd": cmd, **kwargs}),
+    }}
+
+
+@pytest.mark.parametrize("cmd, kwargs, dialect, expected, applied", [
+    ("Write-Output ready", {"workdir": r"D:\Projects\Jack"}, None, "ALLOW", True),
+    ("Write-Output ready", {"workdir": r"D:\Other"}, None, "DENY_AND_CONTINUE", True),
+    ("Write-Output ready", {"workdir": r"D:\Sensitive"}, None, "HARD_INTERRUPT", True),
+    ('Get-Content "D:/Other/file.txt"', {}, "powershell", "DENY_AND_CONTINUE", True),
+    ('Get-Content "D:/Sensitive/file.txt"', {}, "powershell", "HARD_INTERRUPT", True),
+    ('cat ../file.txt', {"workdir": r"D:\Projects\Jack", "shell": "bash"}, None, "DENY_AND_CONTINUE", True),
+    ('Get-Content "D:/Sensitive/file.txt"', {"workdir": r"D:\Other"}, "powershell", "HARD_INTERRUPT", True),
+    ('Get-Content "D:/Other/file.txt"', {"shell": "pwsh.exe"}, None, "DENY_AND_CONTINUE", True),
+    ('cat "D:/Other/file.txt"', {"shell": "bash"}, "powershell", "DENY_AND_CONTINUE", True),
+    ("unknown-developer-tool", {}, "powershell", "ALLOW", True),
+    ("unknown-developer-tool", {}, None, "ALLOW", False),
+    ("unknown-developer-tool", {"shell": "unrecognized"}, "powershell", "ALLOW", False),
+])
+def test_codex_native_command_represented_release(cmd, kwargs, dialect, expected, applied):
+    active = policy("represented")
+    call = codex_command(cmd, **kwargs)
+    before = json.dumps(call)
+    decision, contract = path.authorize_executor_tool_call(active, call, command_dialect=dialect)
+    assert (decision.outcome.value, contract) == (expected, applied)
+    assert json.dumps(call) == before
+
+
+def test_codex_admission_uses_actual_effective_cwd_and_dialect():
+    active = policy("represented")
+    call = codex_command("Write-Output ready", workdir="sub", shell="bash")
+    for actual, expected in ((r"D:\Projects\Jack\sub", "ALLOW"),
+                             (r"D:\Other", "DENY_AND_CONTINUE"),
+                             (r"D:\Sensitive", "HARD_INTERRUPT")):
+        decision, applied = path.authorize_executor_tool_call(
+            active, call, executor_cwd=actual, command_dialect="powershell",
+            executor_platform="win32", at_executor_admission=True,
+        )
+        assert applied and decision.outcome.value == expected
+
+
+def test_codex_release_contract_uses_transport_dialect_and_preserves_unknown_tools(monkeypatch):
+    import jack_kernel as kernel
+    active = replace(policy("represented"), runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    context = kernel.Phase4ExecutorRequestContext(
+        protocol_version=1, runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID,
+        cwd=r"D:\Projects\Jack", platform="win32", adapter="codex",
+        command_dialect="powershell",
+    )
+    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(context)
+    try:
+        allowed_call = codex_command("Write-Output ready", workdir=r"D:\Projects\Jack")
+        denied = codex_command('Get-Content "D:/Other/file.txt"')
+        denied["id"] = "outside"
+        unknown = {"id": "other", "type": "function", "function": {
+            "name": "unrelated_tool", "arguments": '{"cmd":"Get-Content D:/Sensitive/file.txt"}',
+        }}
+        released, errors = kernel._phase4_partition_structured_tool_calls([denied, allowed_call, unknown])
+        assert released == [allowed_call, unknown]
+        assert len(errors) == 1 and "OUTSIDE_WORKSPACE" in errors[0]
+        with pytest.raises(kernel.Phase4RestrictedPathInterrupt):
+            kernel._phase4_partition_structured_tool_calls([
+                allowed_call, codex_command('Get-Content "D:/Sensitive/file.txt"')])
+    finally:
+        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+def test_codex_workdir_relative_uses_release_base_without_double_resolution():
+    active = policy("represented")
+    call = codex_command("Write-Output ready", workdir="..")
+    release, applied = path.authorize_executor_tool_call(
+        active, call, executor_cwd=r"D:\Projects\Jack\sub", command_dialect="powershell",
+    )
+    assert applied and release.outcome is path.PathAuthorizationOutcome.ALLOW
+    admitted, applied = path.authorize_executor_tool_call(
+        active, call, executor_cwd=r"D:\Projects\Jack", command_dialect="powershell",
+        at_executor_admission=True,
+    )
+    assert applied and admitted.outcome is path.PathAuthorizationOutcome.ALLOW
