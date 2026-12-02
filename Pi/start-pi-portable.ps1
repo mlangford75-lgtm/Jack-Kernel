@@ -20,6 +20,8 @@ param(
 
     [string]$JackRuntimeRegistryDir = '',
 
+    [string]$PiExecutable = '',
+
     [switch]$Worker,
 
     [string]$BridgeId = '',
@@ -35,7 +37,10 @@ $ErrorActionPreference = 'Stop'
 # Use only executable commands, not aliases/functions in the user's profile.
 # On Windows prefer the npm command shim rather than the PowerShell shim.
 $Pi = $null
-if ($env:OS -eq 'Windows_NT') {
+if ($PiExecutable) {
+    $Pi = Get-Command -Name $PiExecutable -CommandType Application -ErrorAction Stop
+}
+if (-not $Pi -and $env:OS -eq 'Windows_NT') {
     $Pi = Get-Command pi.cmd -CommandType Application -ErrorAction SilentlyContinue
     if (-not $Pi) {
         $Pi = Get-Command pi.exe -CommandType Application -ErrorAction SilentlyContinue
@@ -89,7 +94,9 @@ function Set-SessionEnvironment([string]$Name, [AllowNull()][string]$Value) {
 }
 
 try {
-    New-Item -ItemType Directory -Path $AgentDir | Out-Null
+    New-Item -ItemType Directory -Path $SessionRoot -ErrorAction Stop | Out-Null
+    New-Item -ItemType Directory -Path $AgentDir -ErrorAction Stop | Out-Null
+    Set-SessionEnvironment 'JACK_PI_MANAGED_LOCAL' '1'
     Set-SessionEnvironment 'PI_CODING_AGENT_DIR' $AgentDir
     Set-SessionEnvironment 'PI_CODING_AGENT_SESSION_DIR' (Join-Path $AgentDir 'sessions')
     # The explicit path is intentionally absent: no legacy provider or worker
@@ -102,8 +109,9 @@ try {
     }
     # Preserve an explicit provider credential; do not borrow a legacy Pi
     # config credential. The operator may supply JACK_PI_JACK_TOKEN in env.
-    $PiArgs = @('--no-extensions', '-e', $Provider, '--no-session',
-                '--provider', 'jack-kernel', '--model', $Model)
+    $PiArgs = @('--no-extensions', '--no-mcp', '-e', $Provider, '--no-session',
+                '--provider', 'jack-kernel', '--model', $Model,
+                '--models', 'jack-kernel/*')
     if ($Worker) {
         Set-SessionEnvironment 'JACK_PI_CONTROL_BRIDGE_ID' $BridgeId
         Set-SessionEnvironment 'JACK_PI_CONTROL_PORT' ([string]$ControlPort)
