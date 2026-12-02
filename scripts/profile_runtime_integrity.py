@@ -30,17 +30,25 @@ def git(repo, *args):
 def samples(fn, count):
     for _ in range(30):
         fn()
-    cpu, wall = [], []
-    for _ in range(count):
-        start_wall = time.perf_counter_ns()
+    # Measure CPU over blocks to avoid quantization of individual Windows
+    # thread CPU readings. Wall time remains measured for every sweep.
+    block_size = 100
+    blocks = []
+    wall = []
+    for offset in range(0, count, block_size):
+        size = min(block_size, count - offset)
         start_cpu = time.thread_time_ns()
-        fn()
-        cpu.append(time.thread_time_ns() - start_cpu)
-        wall.append(time.perf_counter_ns() - start_wall)
-    return {"thread_cpu_ns": cpu, "wall_ns": wall,
-            "median_thread_cpu_us": statistics.median(cpu) / 1000,
+        for _ in range(size):
+            start_wall = time.perf_counter_ns()
+            fn()
+            wall.append(time.perf_counter_ns() - start_wall)
+        blocks.append({"sweeps": size,
+                       "thread_cpu_ns": time.thread_time_ns() - start_cpu})
+    cpu_per_sweep = sum(b["thread_cpu_ns"] for b in blocks) / count
+    return {"cpu_blocks": blocks, "wall_ns": wall,
+            "mean_thread_cpu_us": cpu_per_sweep / 1000,
             "median_wall_us": statistics.median(wall) / 1000,
-            "p95_thread_cpu_us": sorted(cpu)[(95 * count + 99) // 100 - 1] / 1000}
+            "p95_wall_us": sorted(wall)[(95 * count + 99) // 100 - 1] / 1000}
 
 
 def main():
@@ -48,7 +56,7 @@ def main():
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--sweeps", type=int, default=200)
+    parser.add_argument("--sweeps", type=int, default=1000)
     args = parser.parse_args()
     if not 100 <= args.sweeps <= 10000:
         parser.error("sweeps must be between 100 and 10000")
@@ -170,7 +178,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({name: {"coverage": data["coverage"],
-                            "median_thread_cpu_us": data["sweep"]["median_thread_cpu_us"]}
+                            "mean_thread_cpu_us": data["sweep"]["mean_thread_cpu_us"]}
                       for name, data in measurements.items()}, indent=2))
     return 0
 
