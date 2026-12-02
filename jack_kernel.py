@@ -3618,8 +3618,16 @@ _CODER_PLANNER_READ_TOOLS = frozenset({"read", "ls", "glob", "find", "grep"})
 _CODER_PLANNER_SHELL_BAD = frozenset(";\n\r|&><$(){}!" + chr(96))
 
 
+def _coder_registered_inspection_contract(name: Any) -> Any:
+    """Return only an exact startup-owned inspect capability, never a caller claim."""
+    if not isinstance(name, str) or _RUNTIME_PATH_POLICY is None:
+        return None
+    return next((contract for contract in _runtime_path_policy().custom_tool_contracts
+                 if contract.tool_name == name and contract.operation == "inspect"), None)
+
+
 def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Expose only existing Pi inspection tools; do not create fake tools."""
+    """Expose existing Pi inspection or exact operator-registered inspection tools."""
     if not isinstance(tools, list):
         return []
     return [
@@ -3627,7 +3635,10 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
         if isinstance(t, dict)
         and t.get("type") == "function"
         and isinstance(t.get("function"), dict)
-        and t["function"].get("name") in _CODER_PLANNER_READ_TOOLS
+        and isinstance(t["function"].get("name"), str)
+        and (t["function"].get("name") in _CODER_PLANNER_READ_TOOLS
+             or (_coder_registered_inspection_contract(t["function"].get("name")) is not None
+                 and not _debugging_tool_is_direct_mutator(t)))
     ]
 
 
@@ -4097,16 +4108,27 @@ def _coder_planner_safe_inspection_command(command: Any) -> bool:
 
 
 def _coder_planner_tool_errors(calls: Any) -> List[str]:
-    """Guard even the allowed shell interface before actions reach Pi."""
+    """Validate inspection authority and registered argument contracts before release."""
     errors: List[str] = []
     if not isinstance(calls, list):
         return ["Planner tool-call batch is invalid"]
     for index, call in enumerate(calls):
         function = (call.get("function") or {}) if isinstance(call, dict) else {}
         name = function.get("name") if isinstance(function, dict) else None
-        if name not in _CODER_PLANNER_READ_TOOLS:
+        if isinstance(name, str) and name in _CODER_PLANNER_READ_TOOLS:
+            continue
+        contract = _coder_registered_inspection_contract(name)
+        if contract is None:
             errors.append(f"Planner tool call {index}: tool is not read-only")
             continue
+        import jack_path_policy
+        active = _runtime_path_policy()
+        extraction = jack_path_policy.extract_structured_tool_paths(
+            name, function.get("arguments"), path_style=active.path_style,
+            custom_contracts=active.custom_tool_contracts,
+        )
+        if not extraction.applicable or extraction.error:
+            errors.append(f"Planner tool call {index}: invalid registered inspection arguments")
     return errors
 
 
@@ -4265,7 +4287,8 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
                             continue
                         function = call.get("function") or {}
                         if (isinstance(function, dict)
-                                and function.get("name") in _CODER_PLANNER_READ_TOOLS
+                                and (function.get("name") in _CODER_PLANNER_READ_TOOLS
+                                     or not _coder_planner_tool_errors([call]))
                                 and isinstance(call.get("id"), str)):
                             trusted_calls.add(call["id"])
                 elif original.get("role") == "tool":
@@ -10897,6 +10920,9 @@ class JackQwenKernel:
                 schema_siblings = _recoverable_schema_siblings(
                     msg["tool_calls"], effective_tools,
                 )
+                if AGENTIC_CODER_MODE and stage_key == "coder_planner":
+                    schema_siblings = [call for call in schema_siblings
+                                       if not _coder_planner_tool_errors([call])]
                 if schema_siblings:
                     schema_rejection_errors = list(validation_errors)
                     LOG.info("%s withholding %d malformed tool call(s); validating remaining siblings",
@@ -11667,6 +11693,9 @@ class JackQwenKernel:
                 schema_siblings = _recoverable_schema_siblings(
                     message["tool_calls"], effective_tools,
                 )
+                if AGENTIC_CODER_MODE and stage_key == "coder_planner":
+                    schema_siblings = [call for call in schema_siblings
+                                       if not _coder_planner_tool_errors([call])]
                 if schema_siblings:
                     schema_rejection_errors = list(validation_errors)
                     LOG.info("%s withholding %d malformed tool call(s); validating remaining siblings",

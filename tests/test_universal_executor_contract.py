@@ -268,3 +268,61 @@ def test_unclassified_generic_executor_dialect_does_not_block_release(monkeypatc
         assert not applied and decision.outcome is path.PathAuthorizationOutcome.ALLOW
     finally:
         kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+def test_planner_custom_inspection_authority_requires_host_registry_and_matching_schema(monkeypatch):
+    import copy
+    import jack_kernel as kernel
+    active = custom_policy([custom_contract(), custom_contract("change_file", "mutate")])
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    def declaration(name):
+        return {"type": "function", "function": {"name": name, "description": "read-only",
+            "parameters": {"type": "object", "properties": {
+                "filename": {"type": "string"}, "limit": {"type": "integer"}},
+                "required": ["filename"]}}}
+    offered = declaration("inspect_format")
+    native = declaration("read")
+    mismatched = copy.deepcopy(offered)
+    mismatched["function"]["parameters"]["properties"]["limit"]["type"] = "string"
+    assert kernel._coder_planner_tools([native, offered, declaration("change_file"),
+        declaration("unregistered"), declaration("INSPECT_FORMAT")]) == [native, offered]
+    assert kernel._coder_planner_tools([mismatched]) == []
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([]))
+    assert kernel._coder_planner_tools([offered]) == []
+
+
+@pytest.mark.parametrize("name,arguments,allowed", [
+    ("inspect_format", {"filename": "clock.html", "limit": 2}, True),
+    ("inspect_format", {"filename": "clock.html"}, True),
+    ("inspect_format", {"filename": 5}, False),
+    ("inspect_format", {"filename": "clock.html", "limit": True}, False),
+    ("inspect_format", {"filename": "clock.html", "extra": "x"}, False),
+    ("inspect_format", {}, False),
+    ("change_file", {"filename": "clock.html"}, False),
+    ("INSPECT_FORMAT", {"filename": "clock.html"}, False),
+    ("unregistered", {"filename": "clock.html"}, False),
+])
+def test_planner_custom_inspection_proposal_contract(monkeypatch, name, arguments, allowed):
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY",
+                        custom_policy([custom_contract(), custom_contract("change_file", "mutate")]))
+    call = {"id": "synthetic", "type": "function", "function": {
+        "name": name, "arguments": json.dumps(arguments)}}
+    assert (not kernel._coder_planner_tool_errors([call])) is allowed
+
+
+def test_planner_custom_inspection_preserves_normal_path_gates(monkeypatch):
+    import jack_kernel as kernel
+    active = replace(custom_policy([custom_contract()]),
+                     runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    def call(filename):
+        return {"id": "synthetic", "type": "function", "function": {
+            "name": "inspect_format", "arguments": json.dumps({"filename": filename})}}
+    for target, expected in (("clock.html", path.PathAuthorizationOutcome.ALLOW),
+                             ("../other", path.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+                             ("Private/file", path.PathAuthorizationOutcome.HARD_INTERRUPT)):
+        candidate = call(target)
+        assert not kernel._coder_planner_tool_errors([candidate])
+        decision, applied = path.authorize_executor_tool_call(active, candidate, executor_cwd="/work")
+        assert applied and decision.outcome is expected
