@@ -7,6 +7,8 @@ on:
       - 'jack_*.py'
       - 'deep_reasoning_pi_stream.py'
       - 'scripts/qualify_streaming_baseline.py'
+      - 'scripts/profile_runtime_integrity.py'
+      - 'tests/test_runtime_shape_fastpath_equivalence.py'
       - 'tests/test_audit4*.py'
       - 'Documentation/Audit5_Remediation_Status.md'
       - '.github/workflows/audit4-candidate.yml'
@@ -78,6 +80,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code HEAD --
           exit $LASTEXITCODE
+      - name: Paired runtime integrity CPU profiles (ABBA)
+        if: always() && github.head_ref == 'experimental/backend-discovery'
+        shell: pwsh
+        run: |
+          $candidate = (Get-Location).Path
+          $baseline = Join-Path $candidate 'audit5-baseline'
+          $probe = Join-Path $candidate 'scripts/profile_runtime_integrity.py'
+          $out = Join-Path $candidate 'bench_results'
+          $expected = '9a2deea45ba1501acfd9d79b80121e4f307092e5'
+          $candidateSha = (git rev-parse HEAD).Trim()
+          if ($candidateSha -ne '${{ github.event.pull_request.head.sha }}') { throw 'Incorrect candidate' }
+          $baselineSha = (git -C $baseline rev-parse HEAD).Trim()
+          if ($baselineSha -ne $expected) { throw 'Incorrect pinned parent' }
+          # Both revisions use the identical diagnostic, dependencies and host.
+          # Fresh processes and ABBA order reduce warm-up/order bias.
+          $runs = @(
+            @{ name = 'baseline-A1'; root = $baseline; sha = $baselineSha },
+            @{ name = 'candidate-B1'; root = $candidate; sha = $candidateSha },
+            @{ name = 'candidate-B2'; root = $candidate; sha = $candidateSha },
+            @{ name = 'baseline-A2'; root = $baseline; sha = $baselineSha }
+          )
+          foreach ($run in $runs) {
+            Push-Location -LiteralPath $run.root
+            try {
+              python $probe --repo $run.root --commit $run.sha --sweeps 2000 --output (Join-Path $out ("integrity-" + $run.name + ".json"))
+              if ($LASTEXITCODE -ne 0) { throw "Integrity profile failed: $($run.name)" }
+            } finally {
+              Pop-Location
+            }
+          }
       - name: Verify clean tracked production tree
         if: always()
         shell: pwsh
