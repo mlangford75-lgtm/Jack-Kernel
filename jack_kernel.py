@@ -19505,10 +19505,79 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
         pass
 
 
+def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
+    """Connect to an explicitly selected, already-running local Jack runtime."""
+    from jack_agent_connections import discover_agents, launch_pi, verify_runtime
+
+    installations = discover_agents()
+    print("\nAgent Connections (experimental)")
+    print("Stock agents remain independently installed. No extension installation is required.")
+    if not installations:
+        print("No supported agent executables were found on PATH.")
+        return
+    for index, installation in enumerate(installations, 1):
+        availability = "portable Pi candidate" if installation.name == "Pi" else "detected; adapter not implemented"
+        print(f"  {index}  {installation.name} [{availability}]")
+    print("  0  Back")
+    choice = _cli_input("Agent: ").strip()
+    if not choice.isascii() or not choice.isdecimal() or len(choice) > 4:
+        return
+    selected = int(choice)
+    if not 1 <= selected <= len(installations):
+        return
+    installation = installations[selected - 1]
+    if installation.name != "Pi":
+        print("This agent is detected, but its connection adapter is not implemented.")
+        return
+
+    runtimes = [item for item in _list_runtime_manifests()
+                if item.get("status") == "ready" and item.get("process_alive")]
+    if not runtimes:
+        print("No running Jack runtime was found. Start Kernel in another terminal first.")
+        return
+    print("Select the running Jack instance (the actual endpoint may differ from the preferred port):")
+    for index, item in enumerate(runtimes, 1):
+        endpoint = item.get("endpoint") or {}
+        if not isinstance(endpoint, dict):
+            endpoint = {}
+        print(f"  {index}  {item.get('runtime_id')}  {endpoint.get('actual_host')}:{endpoint.get('actual_port')}")
+    print("  0  Back")
+    choice = _cli_input("Runtime: ").strip()
+    if not choice.isascii() or not choice.isdecimal() or len(choice) > 4:
+        return
+    selected = int(choice)
+    if not 1 <= selected <= len(runtimes):
+        return
+    token = str(cfg.get("api_key") or "")
+    try:
+        runtime = verify_runtime(runtimes[selected - 1], token)
+        raw = _cli_input(f"Workspace [{Path.cwd()}]: ").strip()
+        workspace = Path(raw).expanduser() if raw else Path.cwd()
+        workspace = workspace.resolve(strict=True)
+        if not workspace.is_dir():
+            print("Select an existing workspace directory.")
+            return
+        print(f"Connecting Pi to {runtime.runtime_id} / {runtime.model}.")
+        print("This clean-test connection uses session-local Pi settings and does not start a private worker.")
+        if _cli_input("Launch Pi? [y/N]: ").strip().lower() not in {"y", "yes"}:
+            return
+        # Reverify the chosen identity immediately before launch.
+        runtime = verify_runtime(runtimes[selected - 1], token)
+        code = launch_pi(installation, runtime, _runtime_registry_root(), workspace,
+                         token, Path(__file__).resolve().parent)
+        print(f"Pi session ended (exit code {code}).")
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        # Never print exception text that may contain credentials or payloads.
+        print("Agent connection could not be established. Check the selected runtime, Jack API key, Pi installation and workspace.")
+    except KeyboardInterrupt:
+        print("\nAgent connection interrupted.")
+
+
 def _print_main_menu_options() -> None:
     print(_ansi_rgb("  1", _JACK_ICE, bold=True) + "  Start Kernel")
     print(_ansi_rgb("  2", _JACK_STEEL, bold=True) + "  Model Selection")
     print(_ansi_rgb("  3", _JACK_STEEL, bold=True) + "  Agents")
+    print(_ansi_rgb("  A", _JACK_STEEL, bold=True) + "  Agent Connections (Experimental)")
     print(_ansi_rgb("  4", _JACK_STEEL, bold=True) + "  Sampling settings")
     print(_ansi_rgb("  5", _JACK_STEEL, bold=True) + "  Server / agent endpoint")
     print(_ansi_rgb("  6", _JACK_STEEL, bold=True) + "  Advanced settings")
@@ -19531,7 +19600,7 @@ def _print_compact_main_commands() -> None:
     print()
     print(_ansi_rgb("Main:", _JACK_MUTED) +
           " 1 Start  2 Models  3 Agents  4 Sampling  5 Endpoint  6 Advanced")
-    print("      7 Test  8 Reset  P Thinking  F Forensic  L Loop  B Budgets  C Context  K Security  S Save  M Main screen  Q Quit")
+    print("      7 Test  8 Reset  A Connections  P Thinking  F Forensic  L Loop  B Budgets  C Context  K Security  S Save  M Main screen  Q Quit")
     print(_ansi_rgb("Use M only when you want the full status screen redrawn.", _JACK_MUTED))
     print()
 
@@ -19591,6 +19660,8 @@ def run_cli() -> None:
                     if session_canaries is not None:
                         cfg["_security_session_canaries"] = session_canaries
                     print("Defaults restored; security policy retained. Use Security Center to change it.")
+            elif choice == "a":
+                _connect_agent_from_cli(cfg)
             elif choice == "p":
                 _run_transactional_editor(_edit_preserve_thinking, cfg)
             elif choice == "f":
