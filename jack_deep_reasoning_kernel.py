@@ -38,7 +38,8 @@ _TAS_NUMERIC_TERMS = re.compile(
 # fixed phrases use "mean" as an ordinary verb/interjection rather than a
 # statistic. All independent numerical evidence still takes precedence.
 _TAS_INCIDENTAL_MEAN = re.compile(
-    r"\b(?:what do you mean|what does (?:this|that|it) mean|I mean)\b",
+    r"\b(?:what do you mean|what does (?:this|that|it) mean|I mean|"
+    r"average Joe|not your average)\b",
     re.IGNORECASE,
 )
 _TAS_PERCENT_VALUE = re.compile(r"\b\d+(?:[.,]\d+)?\s*%")

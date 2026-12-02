@@ -4961,12 +4961,17 @@ def _agentic_exact_tool_cycle(
 def _recovery_repeats_completed_mutation(
     history: List[Dict[str, Any]],
     candidate_calls: List[Dict[str, Any]],
+    *,
+    stage_key: Optional[str] = None,
 ) -> bool:
-    """Detect a byte-identical completed mutation proposed during one recovery.
+    """Protect the verified recovery frontier, and all unresolved prior effects.
 
-    Only the authenticated current user turn counts. Read-only repetition is
-    allowed; a prior confirmed failure does not count as completed work.
-    New tool operations remain authorized. The guard never executes a tool.
+    A live, same-stage pending checkpoint with a complete, successful
+    mutation-bearing result set can establish a new transaction frontier.
+    Only earlier confirmed-success receipts are then outside the replay
+    guard. UNKNOWN remains unresolved regardless of age; missing or
+    inconsistent ownership/evidence retains the conservative turn-wide guard.
+    This policy does not authorize execution or assert physical mutation.
     """
     candidates = {
         signature
@@ -4978,31 +4983,67 @@ def _recovery_repeats_completed_mutation(
         return False
     target = active_response_target(history)
     boundary = int(target["history_index"]) if target is not None else -1
-    returned: set[str] = set()
-    for item in reversed(history[boundary + 1:]):
+    current = history[boundary + 1:]
+    frontier_ids = set()
+    pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
+    if (pending is not None and pending.in_flight and pending.stage_key == stage_key
+            and pending.history and pending.accepted_tool_results and pending.expected_tool_call_ids):
+        expected = set(pending.expected_tool_call_ids)
+        accepted = {item.get("tool_call_id"): item for item in pending.accepted_tool_results}
+        last_call = next((item for item in reversed(current)
+                         if isinstance(item, dict) and item.get("_jack_internal_tool_exchange")
+                         and item.get("role") == "assistant"), None)
+        if (last_call is not None and last_call.get("_jack_stage_key") == stage_key
+                and last_call == pending.history[-1]
+                and set(accepted) == expected
+                and all(_host_reported_tool_status(item) == TOOL_SUCCESS
+                        for item in accepted.values())):
+            calls = last_call.get("tool_calls") or []
+            observed = {item.get("tool_call_id"): item for item in current
+                        if isinstance(item, dict) and item.get("role") == "tool"
+                        and item.get("_jack_internal_tool_exchange")
+                        and item.get("tool_call_id") in expected}
+            if (len(calls) == len(expected)
+                    and {call.get("id") for call in calls} == expected
+                    and set(observed) == expected
+                    and all(_host_reported_tool_status(observed[i]) == TOOL_SUCCESS
+                            and observed[i].get("content") == accepted[i].get("content")
+                            for i in expected)
+                    and any((signature := _agentic_tool_action_signature(call)) is not None
+                            and signature[2] for call in calls)):
+                frontier_ids = expected
+
+    def protected(outcome, call_id, owner_stage):
+        if outcome == TOOL_FAILED:
+            return False
+        # No new frontier is inferred for compact receipts without stable IDs,
+        # other stages, or an UNKNOWN outcome.
+        return not (frontier_ids and outcome == TOOL_SUCCESS
+                    and isinstance(call_id, str) and call_id
+                    and owner_stage == stage_key and call_id not in frontier_ids)
+
+    returned: Dict[str, str] = {}
+    for item in reversed(current):
         if not isinstance(item, dict):
             continue
         if item.get("_jack_tool_evidence_receipt"):
             stored = item.get("_jack_tool_action_signature")
-            outcome = _host_reported_tool_status(item)
-            if (
-                isinstance(stored, (tuple, list))
-                and tuple(stored) in candidates
-                and outcome != TOOL_FAILED
-            ):
+            if (isinstance(stored, (tuple, list)) and tuple(stored) in candidates
+                    and protected(_host_reported_tool_status(item),
+                                  item.get("_jack_tool_call_id"), item.get("_jack_stage_key"))):
                 return True
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "tool":
             call_id = item.get("tool_call_id")
-            if (isinstance(call_id, str)
-                    and _host_reported_tool_status(item) != TOOL_FAILED):
-                returned.add(call_id)
+            if isinstance(call_id, str):
+                returned[call_id] = _host_reported_tool_status(item)
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "assistant":
             calls = item.get("tool_calls")
             if isinstance(calls, list):
                 for call in calls:
-                    if (isinstance(call, dict)
-                            and call.get("id") in returned
-                            and _agentic_tool_action_signature(call) in candidates):
+                    if (isinstance(call, dict) and call.get("id") in returned
+                            and _agentic_tool_action_signature(call) in candidates
+                            and protected(returned[call["id"]], call["id"],
+                                          item.get("_jack_stage_key"))):
                         return True
     return False
 
@@ -11862,7 +11903,7 @@ class JackQwenKernel:
         # The empty-stream retry may propose tools, but must not replay an
         # already completed mutation under a fresh tool-call ID.
         if (empty_stream_retry_depth > 0 and message.get("tool_calls")
-                and _recovery_repeats_completed_mutation(history, message["tool_calls"])):
+                and _recovery_repeats_completed_mutation(history, message["tool_calls"], stage_key=stage_key)):
             repair_history = _tool_recovery_check(
                 history, message,
                 ["This exact mutation already returned a tool result in the current turn; its effect may be unverified. "

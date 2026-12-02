@@ -307,3 +307,20 @@ def test_diagnostic_canary_fragments_respect_configured_threshold():
     assert not b.permits_archive({fragment: "diagnostic"})
     assert b.redact("safe " + fragment + " tail") == ""
     assert b.permits_diagnostic(below)
+
+
+
+def test_formatter_identifies_withheld_fragment_without_releasing_it():
+    from jack_evidence_guard import CanaryPattern, CanaryTier, DeterministicCanarySet
+    pattern = CanaryPattern("diagnostic", next(iter(CanaryTier)), "abcdefghijklmnoqrstuvwxyz", 40)
+    b = PrivacyBoundary(SimpleNamespace(credentials=[]),
+        SimpleNamespace(canaries=DeterministicCanarySet([pattern], max_window=100)))
+    fragment = pattern.value[3:3 + pattern.match_chars]
+    record = logging.LogRecord("test", logging.INFO, "", 0, fragment, (), None)
+    formatter = ProtectedDiagnosticFormatter(logging.Formatter("%(message)s"), b)
+    assert formatter.format(record) == "[DIAGNOSTIC WITHHELD]"
+    assert b.permits_diagnostic(formatter.format(record))
+    blocked_marker = PrivacyBoundary(
+        SimpleNamespace(credentials=[SimpleNamespace(value="DIAGNOSTIC")]),
+        SimpleNamespace(canaries=DeterministicCanarySet([pattern], max_window=100)))
+    assert ProtectedDiagnosticFormatter(logging.Formatter("%(message)s"), blocked_marker).format(record) == ""

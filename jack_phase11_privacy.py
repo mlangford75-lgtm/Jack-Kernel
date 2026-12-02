@@ -90,7 +90,14 @@ class ProtectedDiagnosticFormatter(logging.Formatter):
     def format(self, record):
         try:
             # After formatting: includes arguments and exception text.
-            return self.boundary.redact(self.original.format(record))
+            rendered = self.original.format(record)
+            redacted = self.boundary.redact(rendered)
+            if redacted or not rendered:
+                return redacted
+            # A withheld diagnostic is distinct from an originally empty one.
+            # Screen the fixed marker too: custom Canaries may match its text.
+            marker = "[DIAGNOSTIC WITHHELD]"
+            return marker if self.boundary.permits_diagnostic(marker) else ""
         except Exception:
             return ""
 

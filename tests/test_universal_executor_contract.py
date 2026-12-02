@@ -366,3 +366,47 @@ def test_replay_guard_uses_explicit_failure_in_legacy_receipts_and_live_exchange
     result = {"role": "tool", "tool_call_id": "old", "content": "tool returned",
               "_jack_internal_tool_exchange": True, "_jack_internal_tool_failed": True}
     assert not kernel._recovery_repeats_completed_mutation([user, assistant, result], [fresh])
+
+
+@pytest.mark.parametrize("older_outcome,latest_outcome,latest_name,valid_owner,expected", [
+    ("SUCCESS", "SUCCESS", "write", True, False),
+    ("UNKNOWN", "SUCCESS", "write", True, True),
+    ("FAILED", "SUCCESS", "write", True, False),
+    ("SUCCESS", "UNKNOWN", "write", True, True),
+    ("SUCCESS", "SUCCESS", "read", True, True),
+    ("SUCCESS", "SUCCESS", "write", False, True),
+])
+@pytest.mark.parametrize("compact", [False, True])
+def test_recovery_frontier_requires_authenticated_successful_mutation(
+        monkeypatch, older_outcome, latest_outcome, latest_name, valid_owner, expected, compact):
+    import copy
+    from types import SimpleNamespace
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([]))
+    stage = "extended_initial"
+    def exchange(ident, name, filename, outcome):
+        call = {"id": ident, "type": "function", "function": {"name": name,
+            "arguments": json.dumps({"path": filename, **({"content": "body"} if name == "write" else {})})}}
+        proposal = {"role": "assistant", "tool_calls": [call],
+            "_jack_internal_tool_exchange": True, "_jack_stage_key": stage}
+        result = {"role": "tool", "tool_call_id": ident, "content": "receipt-" + ident,
+            "_jack_internal_tool_exchange": True, "_jack_tool_outcome": outcome}
+        return call, proposal, result
+    old, proposal, result = exchange("old", "write", "old.txt", older_outcome)
+    latest, checkpoint, accepted = exchange("latest", latest_name, "new.txt", latest_outcome)
+    earlier = (kernel._tool_evidence_receipts_from_group([proposal, result])
+               if compact else [proposal, result])
+    prior = [{"role": "user", "content": "Work on files"}, *earlier, checkpoint]
+    state = SimpleNamespace(in_flight=valid_owner, stage_key=stage,
+        expected_tool_call_ids=("latest",), accepted_tool_results=(copy.deepcopy(accepted),),
+        history=copy.deepcopy(prior))
+    token = kernel._TOOL_RECOVERY_PENDING.set(state)
+    try:
+        history = [*prior, accepted]
+        assert kernel._recovery_repeats_completed_mutation(
+            history, [dict(old, id="fresh-old")], stage_key=stage) is expected
+        if latest_name == "write":
+            assert kernel._recovery_repeats_completed_mutation(
+                history, [dict(latest, id="fresh-latest")], stage_key=stage)
+    finally:
+        kernel._TOOL_RECOVERY_PENDING.reset(token)
