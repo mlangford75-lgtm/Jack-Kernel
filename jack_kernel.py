@@ -15282,9 +15282,10 @@ class JackQwenKernel:
                                     # observable token-by-token just like the other Jack stages.
                                     yield event({"reasoning_content": packet["text"]})
                                 elif kind == "content":
-                                    # Hold only enough leading content to hide Jack's internal
-                                    # completion prefix. Once classified, public intake output
-                                    # is forwarded token-by-token without EOS buffering.
+                                    # Hold only enough leading content to classify the
+                                    # completion prefix. Genuine intake questions remain live
+                                    # content; completed intake acknowledgments are provisional
+                                    # reasoning, never part of the final report.
                                     text = str(packet.get("text") or "")
                                     if intake_content_classified is None:
                                         intake_probe += text
@@ -15296,14 +15297,15 @@ class JackQwenKernel:
                                             remainder = stripped[len(intake_prefix):].lstrip()
                                             intake_probe = ""
                                             if remainder:
-                                                yield event({"content": remainder})
+                                                yield event({"reasoning_content": remainder})
                                         else:
                                             intake_content_classified = False
                                             if intake_probe:
                                                 yield event({"content": intake_probe})
                                             intake_probe = ""
                                     elif text:
-                                        yield event({"content": text})
+                                        channel = "reasoning_content" if intake_content_classified else "content"
+                                        yield event({channel: text})
                                 elif kind == "keepalive":
                                     label = str(packet.get("event") or "backend.activity")
                                     yield f": jack-keepalive {label}\n\n".encode("utf-8")
