@@ -591,3 +591,43 @@ def test_retry_trailing_comma_parser_offset_variants(monkeypatch, tmp_path, offs
     ])
     payload = k._schema_retry_payload([proposal], errors, screened=True)
     assert genuine_loads(payload)["arguments_text"] == raw
+
+
+@pytest.mark.parametrize("control", ["\n", "\r", "\t"])
+def test_literal_json_string_control_recovery_is_inert_and_screened(monkeypatch, tmp_path, control):
+    k = load(monkeypatch, tmp_path)
+    raw = '{"path":"index.html","content":"first' + control + 'second"}'
+    proposal = call(1, "write", {"path": "index.html"})
+    proposal["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]
+    errors = k._tool_call_validation_errors([proposal], schema)
+    seen = []
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: seen.append(value) or True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    payload = k._schema_retry_payload([proposal], errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    assert json.loads(seen[0][0]["function"]["arguments"]) == {
+        "path": "index.html", "content": "first" + control + "second"}
+    assert proposal["function"]["arguments"] == raw
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: False)
+    assert k._schema_retry_payload([proposal], errors, screened=True) is None
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: ([], ["path denied"]))
+    assert k._schema_retry_payload([proposal], errors, screened=True) is None
+
+
+@pytest.mark.parametrize("raw", [
+    '{"path":"a","path":"b","content":"first\nsecond"}',
+    '{"path":"a","content":"first\nsecond\\q"}',
+    '{"path":"a","content":"first\nsecond',
+    '{"path":"a","content":"first\nsecond\u0000"}',
+])
+def test_literal_control_recovery_rejects_ambiguity_and_other_invalid_json(monkeypatch, tmp_path, raw):
+    k = load(monkeypatch, tmp_path)
+    proposal = call(1, "write", {"path": "a"})
+    proposal["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    assert k._schema_retry_payload([proposal], k._tool_call_validation_errors([proposal], schema),
+                                   screened=True) is None

@@ -6072,10 +6072,11 @@ _TOOL_RETRY_PAYLOAD_MAX_BYTES = 256 * 1024
 def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> Optional[str]:
     """Retain only independently screened schema-rejected data, not history.
 
-    A single trailing comma is recoverable if removing it at the JSON parser's
-    exact error boundary produces a complete object. The corrected object is
-    used only for screening; the model receives the original argument text.
-    Other malformed representations remain diagnostic-only.
+    A single trailing comma or literal tab/newline inside a JSON string can
+    be screened when the entire object has an unambiguous interpretation.
+    The corrected representation is used only for screening; the model receives
+    the original argument text. Ambiguous escapes and incomplete objects remain
+    diagnostic-only.
     """
     if not screened or not isinstance(calls, list) or not calls or not errors:
         return None
@@ -6105,25 +6106,6 @@ def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> O
             return None
         candidate_raw = raw
         try:
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                # CPython versions report either the comma itself or the
-                # following closing delimiter. Accept only that exact local
-                # syntax error; a successful complete parse is still required.
-                if raw[exc.pos:exc.pos + 1] == ",":
-                    comma = exc.pos
-                    if raw[comma + 1:].lstrip()[:1] not in ("}", "]"):
-                        return None
-                else:
-                    before = raw[:exc.pos].rstrip()
-                    if raw[exc.pos:exc.pos + 1] not in ("}", "]") or not before.endswith(","):
-                        return None
-                    comma = len(before) - 1
-                candidate_raw = raw[:comma] + raw[comma + 1:]
-                parsed = json.loads(candidate_raw)
-            if not isinstance(parsed, dict):
-                return None
             # Reject ambiguous duplicate keys for recovery (not for ordinary
             # execution); path and content interpretations must agree.
             def unique_object(pairs):
@@ -6133,7 +6115,34 @@ def _schema_retry_payload(calls: Any, errors: List[str], *, screened: bool) -> O
                         raise ValueError("ambiguous recovery object")
                     result[key] = value
                 return result
-            json.loads(candidate_raw, object_pairs_hook=unique_object)
+
+            try:
+                parsed = json.loads(raw, object_pairs_hook=unique_object)
+            except json.JSONDecodeError as exc:
+                if (exc.msg.startswith("Invalid control character")
+                        and raw[exc.pos:exc.pos + 1] in ("\t", "\n", "\r")
+                        and not any(ord(char) < 32 and char not in "\t\n\r" for char in raw)):
+                    # JSON's relaxed string decoder preserves the literal
+                    # character value. No repair of escapes, missing quotes,
+                    # delimiters, or any other ambiguous syntax is permitted.
+                    parsed = json.loads(raw, strict=False, object_pairs_hook=unique_object)
+                    candidate_raw = json.dumps(parsed, ensure_ascii=True, allow_nan=False)
+                else:
+                    # CPython versions report either the trailing comma or
+                    # the following closing delimiter. Require a full parse.
+                    if raw[exc.pos:exc.pos + 1] == ",":
+                        comma = exc.pos
+                        if raw[comma + 1:].lstrip()[:1] not in ("}", "]"):
+                            return None
+                    else:
+                        before = raw[:exc.pos].rstrip()
+                        if raw[exc.pos:exc.pos + 1] not in ("}", "]") or not before.endswith(","):
+                            return None
+                        comma = len(before) - 1
+                    candidate_raw = raw[:comma] + raw[comma + 1:]
+                    parsed = json.loads(candidate_raw, object_pairs_hook=unique_object)
+            if not isinstance(parsed, dict):
+                return None
             record = json.dumps({"tool": function["name"], "arguments_text": raw},
                                 ensure_ascii=True, allow_nan=False)
         except (ValueError, TypeError, RecursionError):

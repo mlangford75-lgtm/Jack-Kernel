@@ -134,30 +134,10 @@ class ToolRecoveryState:
                 "destination is valid if it fulfills the user's request. Preserve completed "
                 "work and continue authorized operations or report the restriction."
             )
-        # Two actual failed exact-match edits warrant guidance, not revocation.
-        # Only explicit failure events are present here; no text-only status
-        # inference, and a successful result resets the event sequence.
-        if len(self.events) >= 2:
-            recent = self.events[-2:]
-            edit_match = re.compile(
-                r"(?i)(?:could not find (?:the )?exact text|exact (?:text|match).{0,90}(?:not found|not match|must match)|"
-                r"oldtext.{0,90}(?:not found|not match)|(?:cannot|could not) find.{0,60}oldtext)"
-            )
-            same_target = recent[0]["operation"] == recent[1]["operation"]
-            matching = same_target and all(
-                event["operation"].startswith("edit:") and edit_match.search(event["error"])
-                for event in recent
-            )
-            already_advised = (len(self.events) >= 3
-                and self.events[-3]["operation"] == recent[0]["operation"]
-                and edit_match.search(self.events[-3]["error"]) is not None)
-            if matching and not already_advised:
-                return (
-                    "Two edit calls reported exact-text matching failures. Inspect the current file, "
-                    "then consider an authorized patch/script tool or a verified read-and-rewrite. "
-                    "Keep unrelated content intact and verify the resulting file. "
-                    "Do not bypass a denied target."
-                )
+        # Native Pi edit advice requires executor-owned origin and a typed
+        # matching-failure classification. Generic edit names and free-text
+        # errors establish neither. Keep ordinary recovery available until an
+        # adapter can supply that evidence; never infer it from result prose.
         if self.events:
             last = self.events[-1]
             if last["operation"].split(":", 1)[0] in {"bash", "shell", "terminal", "command", "exec", "cmd", "powershell", "pwsh"}:

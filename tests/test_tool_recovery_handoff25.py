@@ -132,7 +132,7 @@ def test_reactive_edit_and_launcher_assistance_preserves_authority():
     state.fail("edit:example.py", "Could not find the exact text")
     assert state.advice() == ""
     state.fail("edit:example.py", "Could not find the exact text")
-    assert "Two edit calls" in state.advice()
+    assert state.advice() == ""  # No typed native Pi match-failure evidence.
     assert not state.exhausted
     state.progress("read:example.py", call_id="ok")
     assert state.advice() == ""
@@ -143,21 +143,13 @@ def test_reactive_edit_and_launcher_assistance_preserves_authority():
     assert "Do not retry" in state.advice()
 
 
-def test_exact_edit_assistance_is_target_local_and_not_repeated():
+def test_generic_edit_failure_text_cannot_trigger_native_advisory():
     from jack_tool_recovery import ToolRecoveryState
     state = ToolRecoveryState()
-    state.fail("edit:a.py", "Could not find the exact text")
-    state.fail("edit:b.py", "Could not find the exact text")
+    for n in range(1, 6):
+        state.fail("edit:example.py", "Could not find the exact text")
+        assert "Two edit calls" not in state.advice()
+        assert bool(state.advice()) == (n == 5)
+    assert not state.exhausted
+    state.progress("edit:example.py", call_id="verified")
     assert state.advice() == ""
-    state.fail("edit:b.py", "Could not find the exact text")
-    assert "Two edit calls" in state.advice()
-    state.fail("edit:b.py", "Could not find the exact text")
-    assert state.advice() == ""
-    state.fail("edit:b.py", "Could not find the exact text")
-    assert "failed repeatedly" in state.advice()
-    state.progress("edit:b.py", call_id="verified")
-    assert state.advice() == ""
-    state.fail("edit:b.py", "Could not find the exact text")
-    assert state.advice() == ""
-    state.fail("edit:b.py", "Could not find the exact text")
-    assert "Two edit calls" in state.advice()
