@@ -4,6 +4,8 @@ import os from "os";
 import path from "path";
 
 const PROVIDER_NAME = "jack-kernel";
+const MANAGED_LOCAL = process.env.JACK_PI_MANAGED_LOCAL === "1";
+const MANAGED_LANE = String(process.env.JACK_PI_EXPECTED_LANE_ID || "").trim();
 const DEFAULT_JACK_URL = "http://127.0.0.1:8001";
 // Pi's documented default output allowance. LM Studio's model-list API
 // reports context capacity, not a separate generation-output ceiling.
@@ -99,7 +101,16 @@ function runtimeUrlFromRegistry(runtimeId, registryDir) {
   if (!host || !(Number.isInteger(port) && port > 0 && port <= 65535)) {
     throw new Error(`Jack runtime ${runtimeId} has no usable actual endpoint`);
   }
-  if (["0.0.0.0", "::", "[::]"].includes(host)) host = "127.0.0.1";
+  if (MANAGED_LOCAL) {
+    if (["0.0.0.0", "localhost"].includes(host.toLowerCase())) host = "127.0.0.1";
+    if (["::", "[::]"].includes(host)) host = "::1";
+    if (!["127.0.0.1", "::1", "[::1]"].includes(host)) {
+      throw new Error("Managed Pi connection requires a loopback Jack endpoint");
+    }
+    if (MANAGED_LANE && String(manifest?.lane_id || "") !== MANAGED_LANE) {
+      throw new Error("Managed Pi connection lane identity mismatch");
+    }
+  } else if (["0.0.0.0", "::", "[::]"].includes(host)) host = "127.0.0.1";
   if (host.includes(":") && !host.startsWith("[")) host = `[${host}]`;
 
   return `http://${host}:${port}`;
@@ -107,6 +118,9 @@ function runtimeUrlFromRegistry(runtimeId, registryDir) {
 
 function resolveJackTarget() {
   const config = loadConfig();
+  if (MANAGED_LOCAL && !config.runtimeId) {
+    throw new Error("Managed Pi connection requires an explicit Jack runtime");
+  }
   if (config.runtimeId) {
     return {
       url: runtimeUrlFromRegistry(config.runtimeId, config.runtimeRegistryDir),
@@ -134,6 +148,7 @@ async function fetchJson(url, token, timeoutMs = 5000) {
     const response = await fetch(url, {
       signal: controller.signal,
       headers: authHeaders(token),
+      ...(MANAGED_LOCAL ? { redirect: "error" } : {}),
     });
     if (!response.ok) {
       const error = new Error(`Jack Kernel HTTP status ${response.status}: ${await response.text()}`);
@@ -158,6 +173,7 @@ async function postJson(url, token, payload, timeoutMs = 5000) {
         ...authHeaders(token),
       },
       body: JSON.stringify(payload),
+      ...(MANAGED_LOCAL ? { redirect: "error" } : {}),
     });
     if (!response.ok) {
       throw new Error(`Jack Kernel HTTP status ${response.status}: ${await response.text()}`);
@@ -178,6 +194,10 @@ async function verifyRuntimeIdentity(url, token, expectedRuntimeId) {
     // failures and malformed identity responses must remain failures.
     if (error?.status !== 404) throw error;
     health = await fetchJson(`${root}/health`, token);
+  }
+  if (MANAGED_LOCAL && (health?.name !== "Jack Kernel" ||
+      (MANAGED_LANE && String(health?.lane_id || "") !== MANAGED_LANE))) {
+    throw new Error("Managed Pi connection received unexpected Jack identity");
   }
   const actualRuntimeId = String(health?.runtime_id || "");
   if (!actualRuntimeId) {
@@ -325,11 +345,32 @@ export default async function (pi) {
         activeRuntimeBinding = null;
         coderInspectionEnabled = false;
       }
-      console.error("[jack-kernel] Context/model sync skipped:", error);
+      if (MANAGED_LOCAL) {
+        console.error("[jack-kernel] Managed runtime or model metadata unavailable.");
+      } else {
+        console.error("[jack-kernel] Context/model sync skipped:", error);
+      }
     }
   }
 
   await syncProvider();
+
+  // A clean managed session must never present a different provider as
+  // Jack. The input hook handles a user prompt before starting cognition.
+  // This is a cooperating-agent safeguard, not an OS sandbox or a claim
+  // that arbitrary user commands or malicious extensions are contained.
+  if (MANAGED_LOCAL) {
+    pi.on("input", async (event, ctx) => {
+      if (String(ctx?.model?.provider || "") === PROVIDER_NAME) {
+        await syncProvider();
+        if (activeRuntimeBinding) return { action: "continue" };
+      }
+      const message = "Managed Jack connection unavailable or a different provider is selected. Reconnect or select Jack before submitting a prompt.";
+      if (ctx?.hasUI) ctx.ui.notify(message, "warning");
+      else console.error("[jack-kernel] " + message);
+      return { action: "handled" };
+    });
+  }
 
   // Pi extensions may override built-in "edit" under the same name.
   // Never block by tool name alone: only a POSITIVE, exact Pi-origin match
@@ -703,7 +744,7 @@ export default async function (pi) {
 
   pi.on("tool_call", async (event, ctx) => {
     if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) {
-      return undefined;
+      return MANAGED_LOCAL ? { block: true, reason: "This managed session is not connected to Jack." } : undefined;
     }
 
     const toolName = String(event?.toolName || "");
