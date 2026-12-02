@@ -135,5 +135,9 @@ def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     assert 'String(ctx?.model?.provider || "") !== PROVIDER_NAME' in source
     assert "failedToolCalls.get(id) === sessionId" in source
     assert "successfulToolCalls.get(id) === sessionId" in source
-    assert 'return { ...message, is_error: true }' in source
+    # The result may carry separately authenticated native-edit advisory metadata.
+    # Keep the explicit failure field invariant; exercise the actual mapping in
+    # pi_edit_origin_policy_harness.mjs.
+    import re
+    assert re.search(r"return\s*\{\s*\.\.\.message,\s*is_error:\s*true\s*[,}]", source)
     assert 'return { ...message, is_error: false }' in source

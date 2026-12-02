@@ -161,6 +161,27 @@ endHandlers[endHandlers.length-1](mismatch,jackCtx);
 const payload = {messages:[{role:"tool",tool_call_id:"edit-2",content:"unchanged result"}]};
 assert.equal(beforeRequest({payload},jackCtx).messages[0].jack_native_edit_match_failure,true);
 assert.equal(beforeRequest({payload},jackCtx).messages[0].content,"unchanged result");
+assert.deepEqual(beforeRequest({payload},jackCtx).messages[0],{
+  ...payload.messages[0],is_error:true,jack_native_edit_match_failure:true
+});
+const ordinaryPayload = {messages:[
+  {role:"tool",tool_call_id:"plain-failure",content:"all done"},
+  {role:"tool",tool_call_id:"plain-success",content:"ERROR in documentation"},
+  {role:"tool",tool_call_id:"plain-unknown",content:"error"},
+]};
+const outcomeHandler = endHandlers[endHandlers.length-1];
+outcomeHandler({toolName:"read",toolCallId:"plain-failure",isError:true},jackCtx);
+outcomeHandler({toolName:"read",toolCallId:"plain-success",isError:false},jackCtx);
+outcomeHandler({toolName:"read",toolCallId:"plain-unknown"},jackCtx);
+assert.deepEqual(beforeRequest({payload:ordinaryPayload},jackCtx).messages,[
+  {...ordinaryPayload.messages[0],is_error:true},
+  {...ordinaryPayload.messages[1],is_error:false},
+  ordinaryPayload.messages[2],
+],"explicit host outcomes must survive unchanged, irrespective of result text");
+assert.equal(beforeRequest({payload:ordinaryPayload},otherCtx),undefined);
+assert.equal(beforeRequest({payload:ordinaryPayload},{...jackCtx,
+  sessionManager:{getSessionId:()=>"different-session"}}),undefined);
+
 assert.equal(beforeRequest({payload:{messages:[{role:"tool",tool_call_id:"edit-1"}]}},jackCtx),undefined);
 endHandlers[endHandlers.length-1]({...mismatch,toolCallId:"unadmitted"},jackCtx);
 const unadmitted = beforeRequest({payload:{messages:[{role:"tool",tool_call_id:"unadmitted"}]}},jackCtx);
