@@ -152,9 +152,13 @@ def test_r1_streamed_completion_matches_authenticated_run(monkeypatch, tmp_path:
         assert len(backend.calls) == 7, f"Expected 7 stages (intake+5 passes+summary), got {len(backend.calls)}"
         assert not jk._DEBUGGING_RUNS, "Completed run should be retired from _DEBUGGING_RUNS"
         assembled = _extract_sse_content(frames)
-        assert assembled == intake_ack + final_report_text, (
+        # Audit 5 separates completed intake from authoritative report content.
+        # The acknowledgment remains observable, but cannot change report identity.
+        assert assembled == final_report_text, (
             f"Unexpected streamed assistant.content shape: {assembled!r}"
         )
+        assert intake_ack in _extract_sse_reasoning(frames)
+        assert intake_ack not in assembled
 
         # Positive control: exact raw final_report_text DOES match the completed run
         control_followup = [
