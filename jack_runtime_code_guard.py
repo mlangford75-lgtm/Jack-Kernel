@@ -304,7 +304,20 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
         # dispatch is needed for the common identical code reference.
         if obj is not plan[1] or obj.__code__ is not plan[2][1]:
             return False
-        if not _matches_shape_plan(obj.__defaults__, plan[3]) or not _matches_shape_plan(obj.__kwdefaults__, plan[4]):
+        # Inline exact-identity edges while reading the same live attributes.
+        # A different but value-equivalent replacement still reaches the full
+        # fingerprint; no mutable function binding is treated as immutable.
+        defaults, default_plan = obj.__defaults__, plan[3]
+        if default_plan[0] == 0:
+            if defaults is not default_plan[1]:
+                return False
+        elif not _matches_shape_plan(defaults, default_plan):
+            return False
+        kwdefaults, kw_plan = obj.__kwdefaults__, plan[4]
+        if kw_plan[0] == 0:
+            if kwdefaults is not kw_plan[1]:
+                return False
+        elif not _matches_shape_plan(kwdefaults, kw_plan):
             return False
         closure, expected = obj.__closure__, plan[5]
         if closure is None or expected is None:
@@ -318,7 +331,12 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
                 if edge is not None:
                     return False
             else:
-                if edge is None or not _matches_shape_plan(value, edge):
+                if edge is None:
+                    return False
+                if edge[0] == 0:
+                    if value is not edge[1]:
+                        return False
+                elif not _matches_shape_plan(value, edge):
                     return False
         return True
     if tag == 3:
@@ -326,8 +344,15 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
                 and _matches_shape_plan(obj.__func__, plan[2]))
     if tag == 4:
         edges = plan[1]
-        return (type(obj) is tuple and len(obj) == len(edges)
-                and all(_matches_shape_plan(value, edge) for value, edge in zip(obj, edges)))
+        if type(obj) is not tuple or len(obj) != len(edges):
+            return False
+        for value, edge in zip(obj, edges):
+            if edge[0] == 0:
+                if value is not edge[1]:
+                    return False
+            elif not _matches_shape_plan(value, edge):
+                return False
+        return True
     if tag == 5:
         if obj is not plan[1]:
             return False
@@ -375,7 +400,17 @@ def _resolve(owner: Any, name: str, code_memo: dict | None = None,
         raise _ProtectedSlotMissing("protected executable binding is absent") from exc
     except Exception as exc:
         raise RuntimeCodeIntegrityUnavailable("protected executable is not measurable") from exc
-    if isinstance(value, types.MethodType):
+    # Exact Python functions and methods are the common live bindings.
+    # Preserve the original isinstance dispatch for nonexact objects, which
+    # may expose a dynamic __class__. Never cache a resolved bound method.
+    kind = type(value)
+    if kind is types.FunctionType:
+        receiver = None
+        fn = value
+    elif kind is types.MethodType:
+        receiver = value.__self__
+        fn = value.__func__
+    elif isinstance(value, types.MethodType):
         receiver = value.__self__
         fn = value.__func__
     elif isinstance(value, types.FunctionType):
