@@ -113,3 +113,29 @@ def test_source_manifest_is_sealed_and_does_not_accept_late_components(tmp_path)
     guard = _guard(path)
     with pytest.raises(RuntimeError):
         guard.register_source(name="late", path=path)
+
+
+def test_audit5_active_authority_inventory_is_scoped_and_mode_specific():
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    native = {path.name: scope for _, path, scope in
+              protected_source_inventory(include_policy=True)}
+    assert native["jack_loop_detector.py"] == "model"
+    assert native["jack_loop_shadow.py"] == "model"
+    assert native["jack_tool_lifecycle.py"] == "observation"
+    tas_names = {
+        "jack_deep_reasoning_kernel.py",
+        "jack_deep_reasoning_orchestrator.py",
+        "jack_deep_reasoning_context.py",
+        "jack_deep_reasoning_bridge.py",
+        "jack_tas_r3_owner.py",
+    }
+    assert tas_names.isdisjoint(native)
+    tas_inventory = protected_source_inventory(include_policy=True, deep_reasoning=True)
+    tas = {path.name: scope for _, path, scope in tas_inventory}
+    assert set(tas) - set(native) == tas_names
+    assert all(tas[name] == "model" for name in tas_names)
+    assert all(tas[name] == scope for name, scope in native.items())
+    assert len({path.resolve() for _, path, _ in tas_inventory}) == len(tas_inventory)
+    standalone = protected_source_inventory(include_policy=False)
+    assert len(standalone) == 2

@@ -28,7 +28,7 @@ def test_codex_request_mapping_preserves_client_tools_and_jack_authority_boundar
         "tool_choice": "auto",
         "stream": True,
     })
-    assert chat["messages"][0] == {"role": "developer", "content": "caller developer instructions"}
+    assert chat["messages"][0] == {"role": "system", "content": "caller developer instructions"}
     assert chat["messages"][1] == {"role": "user", "content": "hello"}
     assert kinds == {"shell_command": "function", "apply_patch": "custom"}
     assert [tool["function"]["name"] for tool in chat["tools"]] == ["shell_command", "apply_patch"]

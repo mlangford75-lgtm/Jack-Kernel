@@ -350,3 +350,25 @@ follows their actual results. No missing arguments are invented, no denied
 target is retried, and no completed action should be repeated. An ambiguous
 batch identity requires correction before release. Tool-free Architect and
 positive security interrupts retain their existing authority.
+
+
+### Codex native command release coverage
+
+The native `exec_command` identity uses `cmd`, optional `workdir`
+and optional `shell`. Jack checks the proposed working directory as a
+represented target, including explicit NEVER roots, and checks command
+operands under a recognized shell contract. A proposed working directory
+is not proof of the effective execution cwd. At executor admission the
+effective cwd is checked without resolving a relative workdir twice.
+
+For a dedicated Codex client/lane, supply the existing executor transport
+context (runtime/lane identity, base cwd, platform, adapter and supported
+command dialect) through the client integration. A recognized per-call
+shell selection describes the proposed shell, not attestation of the shell
+that actually starts. Without known shell semantics, Jack checks a
+determinable workdir but does not guess a parser, reject unrelated tools,
+or claim coverage of unclassified command effects.
+
+Stock Codex without a cooperating admission adapter is not qualified for
+Jack-mediated execution-time protection. No strict OS containment is
+asserted. The ordinary Pi and generic executor contracts remain unchanged.

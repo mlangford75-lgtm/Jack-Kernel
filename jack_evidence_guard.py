@@ -149,6 +149,84 @@ def resolve_tool_fragment_index(identities: Dict[int, Optional[str]], call: Dict
     return index
 
 
+def tool_argument_text(value: Any) -> str:
+    """Serialize a complete object losslessly; never use Python repr as JSON."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        try:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            raise StreamingIRQProtocolError("Invalid object-valued tool arguments") from None
+    raise StreamingIRQProtocolError("Invalid streamed tool argument type")
+
+
+def merge_tool_argument_fragment(function: Dict[str, Any], value: Any) -> None:
+    """Keep a complete object distinct from a stream of textual JSON fragments.
+
+    Empty text or absent values are ordinary transport placeholders. Never
+    invent a merge between an object snapshot and nonempty textual fragments.
+    """
+    if value is None or (isinstance(value, str) and not value):
+        return
+    prior = function.get("arguments", "")
+    if isinstance(value, dict):
+        if not isinstance(prior, str) or prior:
+            raise StreamingIRQProtocolError("Ambiguous mixed tool argument encodings")
+        # Validate serialization here, and keep the representation distinct
+        # until distribution. In particular, an empty object is not absent.
+        tool_argument_text(value)
+        function["arguments"] = value
+    elif isinstance(value, str) and isinstance(prior, str):
+        function["arguments"] = prior + value
+    else:
+        raise StreamingIRQProtocolError("Ambiguous or invalid tool argument fragments")
+
+
+async def iter_backend_sse_payloads(lines: AsyncIterator[str]) -> AsyncIterator[Tuple[str, str]]:
+    """Frame SSE events, including multi-line data and legacy single-line events.
+
+    Some compatible backends omit the blank event separator. Split adjacent
+    data lines only when the earlier payload is already a complete JSON
+    object, or a known standalone sentinel. Never split incomplete JSON.
+    """
+    event = ""
+    parts: list[str] = []
+    async for line in lines:
+        if line == "":
+            if parts:
+                yield event, "\n".join(parts)
+            parts = []
+            event = ""
+            continue
+        if line.startswith(":"):
+            continue
+        field, separator, value = line.partition(":")
+        if not separator:
+            value = ""
+        elif value.startswith(" "):
+            value = value[1:]
+        if field == "event":
+            event = value
+        elif field == "data":
+            if parts and not event:
+                prior = "\n".join(parts)
+                complete = prior.strip() in {"[DONE]", "ping"}
+                if not complete:
+                    try:
+                        complete = isinstance(json.loads(prior), dict)
+                    except json.JSONDecodeError:
+                        pass
+                if complete:
+                    yield "", prior
+                    parts = []
+            parts.append(value)
+    if parts:
+        # A provider may omit a final blank line. Parse the buffered payload;
+        # the caller still requires explicit generation completion evidence.
+        yield event, "\n".join(parts)
+
+
 def native_reasoning_delta(delta: Dict[str, Any]) -> Tuple[Optional[str], Any]:
     """Select one native reasoning alias, preserving existing Qwen precedence."""
     for field in ("reasoning_content", "reasoning", "thinking"):
@@ -1168,6 +1246,10 @@ async def _guarded_stream(
     ] = {}
 
     tool_identities: Dict[int, Dict[int, Optional[str]]] = {}
+    # Name fragments and complete identities are separate channels; never
+    # flush their look-behind into argument deltas or concatenate repeated IDs.
+    tool_name_canaries: Dict[Tuple[int, int], StreamingCanaryDetector] = {}
+    scanned_tool_ids: set[Tuple[int, int]] = set()
     # A tool proposal is consequential, unlike a text prefix. With active
     # Canaries, keep its original fragments until a normal tool-call finish.
     pending_tool_frames: Dict[int, list] = {}
@@ -1366,36 +1448,36 @@ async def _guarded_stream(
                             fragment_count=len(tool_calls),
                         )
 
+                        key = (choice_index, tool_index)
                         function = call.get("function")
-
-                        if not isinstance(function, dict):
-                            continue
-
-                        arguments = function.get(
-                            "arguments"
-                        )
-
-                        # OpenAI streaming function arguments are
-                        # string fragments. Do not stringify or
-                        # reinterpret non-string protocol values.
-                        if not isinstance(arguments, str):
-                            continue
-
-                        key = (
-                            choice_index,
-                            tool_index,
-                        )
-
-                        detector = (
-                            tool_canary_detectors.setdefault(
-                                key,
-                                StreamingCanaryDetector(
-                                    canaries
-                                ),
-                            )
-                        )
-
-                        _, detection = detector.feed_guarded(arguments)
+                        function = function if isinstance(function, dict) else {}
+                        detection = None
+                        ident = call.get("id")
+                        if isinstance(ident, str) and ident.strip() and key not in scanned_tool_ids:
+                            scanned_tool_ids.add(key)
+                            identity_detector = StreamingCanaryDetector(canaries)
+                            _, detection = identity_detector.feed_guarded(ident)
+                            identity_detector.flush()
+                        name = function.get("name")
+                        if detection is None and isinstance(name, str) and name:
+                            name_detector = tool_name_canaries.get(key)
+                            if name_detector is None:
+                                name_detector = tool_name_canaries[key] = StreamingCanaryDetector(canaries)
+                            _, detection = name_detector.feed_guarded(name)
+                        arguments = function.get("arguments")
+                        if detection is None and isinstance(arguments, dict):
+                            # JSON escaping can conceal a literal value from
+                            # the serialized-text detector. Match decoded
+                            # nested values as the non-stream gate does.
+                            match = _find_canary_in_release_value(canaries, arguments)
+                            if match is not None:
+                                raise StreamingIRQCanaryInterrupt(match)
+                        if detection is None and arguments is not None:
+                            argument_text = tool_argument_text(arguments)
+                            detector = tool_canary_detectors.get(key)
+                            if detector is None:
+                                detector = tool_canary_detectors[key] = StreamingCanaryDetector(canaries)
+                            _, detection = detector.feed_guarded(argument_text)
 
                         if detection is not None:
                             tool_detections.append(
@@ -1772,6 +1854,9 @@ async def _guarded_stream(
                     for key, detector in tool_canary_detectors.items():
                         if key[0] == choice_index:
                             detector.flush()
+                    for key, detector in tool_name_canaries.items():
+                        if key[0] == choice_index:
+                            detector.flush()
                     if choice.get("finish_reason") == "tool_calls":
                         # Preserve the original fragment ordering and indices.
                         # All fragments in this choice have now been inspected.
@@ -1996,6 +2081,56 @@ def _find_canary_in_evidence_value(canaries: DeterministicCanarySet, value: Any)
     return canaries.find(value) if isinstance(value, str) else None
 
 
+def _private_tool_proposal_values(calls: Any) -> List[Any]:
+    """Both wire text and decoded arguments, preserving duplicate JSON keys."""
+    values = [calls]
+    if isinstance(calls, list):
+        for call in calls:
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict):
+                continue
+            raw = function.get("arguments")
+            if isinstance(raw, str):
+                try:
+                    values.append(json.loads(raw, object_pairs_hook=list))
+                except (ValueError, TypeError, RecursionError):
+                    pass
+    return values
+
+
+def _contains_reserved_recovery_marker(value: Any) -> bool:
+    if isinstance(value, str):
+        return sanitize_model_text(value) != value
+    if isinstance(value, dict):
+        return any(_contains_reserved_recovery_marker(key) or _contains_reserved_recovery_marker(item)
+                   for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_reserved_recovery_marker(item) for item in value)
+    return False
+
+
+def _install_private_tool_recovery_screen(jk: Any, canary_policy: RuntimeCanaryPolicy, credential_policy: Any) -> None:
+    if not callable(getattr(jk, "_screen_private_tool_recovery", None)):
+        return
+    if credential_policy is None:
+        return
+    from jack_credential_guard import ProtectedCredentialInterrupt
+    from jack_diagnostic_guard import _policy_match
+
+    def screen(calls: Any) -> bool:
+        values = _private_tool_proposal_values(calls)
+        match = _policy_match(credential_policy, values, boundary="private_tool_proposal",
+                              direction="model_bound")
+        if match is not None:
+            raise ProtectedCredentialInterrupt(match)
+        match = _find_canary_in_evidence_value(canary_policy.canaries, values)
+        if match is not None:
+            raise StreamingIRQCanaryInterrupt(match)
+        return not _contains_reserved_recovery_marker(values)
+
+    jk._screen_private_tool_recovery = screen
+
+
 def _install_tool_evidence_release(jk: Any, canary_policy: RuntimeCanaryPolicy, credential_policy: Any) -> None:
     """Protect the caller-bound endpoint without modifying host-owned evidence."""
     if not callable(getattr(jk, "_project_tool_evidence_release", None)):
@@ -2196,3 +2331,4 @@ def install(
     _install_receipt_provenance(jk)
     _install_recovery_provenance(jk)
     _install_tool_evidence_release(jk, canary_policy, credential_policy)
+    _install_private_tool_recovery_screen(jk, canary_policy, credential_policy)

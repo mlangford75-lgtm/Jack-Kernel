@@ -188,12 +188,23 @@ def test_independent_http_executor_client_uses_kernel_owned_admission(monkeypatc
             "name": "inspect_format", "arguments": json.dumps({"filename": filename, "limit": 5}),
         }}
 
-    async def snapshot(ident):
-        if ident not in pending:
-            raise kernel.HTTPException(status_code=409, detail="No pending call")
-        return pending[ident]
-
-    monkeypatch.setattr(kernel.KERNEL, "_phase4_pending_tool_call_snapshot", snapshot)
+    # Exercise real admission ownership and atomic terminal settlement rather
+    # than substituting a snapshot function that bypasses the pending seal.
+    import time
+    monkeypatch.setattr(kernel.KERNEL, "_pending_authority", kernel.PendingAuthority(
+        context_type=kernel.Phase4ExecutorRequestContext))
+    monkeypatch.setattr(kernel.KERNEL, "_pending_tool_resumes", {})
+    monkeypatch.setattr(kernel.KERNEL, "_pending_tool_resume_lock", asyncio.Lock())
+    for ident, call in pending.items():
+        state = kernel.PendingToolResume(
+            resume_id="independent-" + ident, stage_key="thesis",
+            history=[{"role": "user", "content": "Inspect a file"},
+                     {"role": "assistant", "tool_calls": [call]}],
+            secondary_system="", usage={}, tools=None, tool_choice="auto",
+            expected_tool_call_ids=(ident,), created_at=time.time(),
+        )
+        kernel.KERNEL._pending_authority.register(state)
+        kernel.KERNEL._pending_tool_resumes[ident] = state
 
     def body(ident):
         return {
@@ -218,6 +229,8 @@ def test_independent_http_executor_client_uses_kernel_owned_admission(monkeypatc
                 assert result["contract_applied"] is True
                 assert result["outcome"] == expected
                 assert result["tool_call_id"] == ident
+            # The restricted transaction cannot be admitted again or resumed.
+            assert (await client.post(route, json=body("restricted"), headers=headers)).status_code == 409
             changed = body("allowed")
             changed["arguments"]["filename"] = "Private/file"
             assert (await client.post(route, json=changed, headers=headers)).status_code == 409
@@ -255,3 +268,228 @@ def test_unclassified_generic_executor_dialect_does_not_block_release(monkeypatc
         assert not applied and decision.outcome is path.PathAuthorizationOutcome.ALLOW
     finally:
         kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+def test_planner_custom_inspection_authority_requires_host_registry_and_matching_schema(monkeypatch):
+    import copy
+    import jack_kernel as kernel
+    active = custom_policy([custom_contract(), custom_contract("change_file", "mutate")])
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    def declaration(name):
+        return {"type": "function", "function": {"name": name, "description": "read-only",
+            "parameters": {"type": "object", "properties": {
+                "filename": {"type": "string"}, "limit": {"type": "integer"}},
+                "required": ["filename"]}}}
+    offered = declaration("inspect_format")
+    native = declaration("read")
+    mismatched = copy.deepcopy(offered)
+    mismatched["function"]["parameters"]["properties"]["limit"]["type"] = "string"
+    assert kernel._coder_planner_tools([native, offered, declaration("change_file"),
+        declaration("unregistered"), declaration("INSPECT_FORMAT")]) == [native, offered]
+    assert kernel._coder_planner_tools([mismatched]) == []
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([]))
+    assert kernel._coder_planner_tools([offered]) == []
+
+
+@pytest.mark.parametrize("name,arguments,allowed", [
+    ("inspect_format", {"filename": "clock.html", "limit": 2}, True),
+    ("inspect_format", {"filename": "clock.html"}, True),
+    ("inspect_format", {"filename": 5}, False),
+    ("inspect_format", {"filename": "clock.html", "limit": True}, False),
+    ("inspect_format", {"filename": "clock.html", "extra": "x"}, False),
+    ("inspect_format", {}, False),
+    ("change_file", {"filename": "clock.html"}, False),
+    ("INSPECT_FORMAT", {"filename": "clock.html"}, False),
+    ("unregistered", {"filename": "clock.html"}, False),
+])
+def test_planner_custom_inspection_proposal_contract(monkeypatch, name, arguments, allowed):
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY",
+                        custom_policy([custom_contract(), custom_contract("change_file", "mutate")]))
+    call = {"id": "synthetic", "type": "function", "function": {
+        "name": name, "arguments": json.dumps(arguments)}}
+    assert (not kernel._coder_planner_tool_errors([call])) is allowed
+
+
+def test_planner_custom_inspection_preserves_normal_path_gates(monkeypatch):
+    import jack_kernel as kernel
+    active = replace(custom_policy([custom_contract()]),
+                     runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    def call(filename):
+        return {"id": "synthetic", "type": "function", "function": {
+            "name": "inspect_format", "arguments": json.dumps({"filename": filename})}}
+    for target, expected in (("clock.html", path.PathAuthorizationOutcome.ALLOW),
+                             ("../other", path.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+                             ("Private/file", path.PathAuthorizationOutcome.HARD_INTERRUPT)):
+        candidate = call(target)
+        assert not kernel._coder_planner_tool_errors([candidate])
+        decision, applied = path.authorize_executor_tool_call(active, candidate, executor_cwd="/work")
+        assert applied and decision.outcome is expected
+
+
+def test_registered_mutation_capability_is_recognized_by_replay_guard(monkeypatch):
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([
+        custom_contract("perform_operation", "mutate"),
+        custom_contract("inspect_format"),
+    ]))
+    args = json.dumps({"filename": "clock.html", "limit": 2})
+    assert kernel._tool_call_artifact_effect("perform_operation", args) == ("MUTATION", "clock.html")
+    assert kernel._tool_call_artifact_effect("inspect_format", args) == ("NONE", "clock.html")
+    call = {"id": "old", "type": "function", "function": {
+        "name": "perform_operation", "arguments": args}}
+    signature = kernel._agentic_tool_action_signature(call)
+    assert signature[2] is True
+    for outcome in (kernel.TOOL_SUCCESS, kernel.TOOL_UNKNOWN, kernel.TOOL_FAILED):
+        history = [{"role": "user", "content": "Perform the operation"},
+                   {"role": "assistant", "tool_calls": [call], "_jack_internal_tool_exchange": True},
+                   {"role": "tool", "tool_call_id": "old", "content": "receipt",
+                    "_jack_internal_tool_exchange": True, "_jack_tool_outcome": outcome}]
+        fresh = dict(call, id="new")
+        assert kernel._recovery_repeats_completed_mutation(history, [fresh]) is (outcome != kernel.TOOL_FAILED)
+
+
+def test_replay_guard_uses_explicit_failure_in_legacy_receipts_and_live_exchanges(monkeypatch):
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([]))
+    call = {"id": "old", "type": "function", "function": {
+        "name": "write", "arguments": json.dumps({"path": "clock.html", "content": "body"})}}
+    signature = kernel._agentic_tool_action_signature(call)
+    user = {"role": "user", "content": "Write file"}
+    assistant = {"role": "assistant", "tool_calls": [call], "_jack_internal_tool_exchange": True}
+    fresh = dict(call, id="new")
+    for state, expected in (("FAILED", False), ("SUCCESS", True), ("RETURNED", True)):
+        receipt = {"role": "assistant", "_jack_tool_evidence_receipt": True,
+                   "_jack_tool_action_signature": signature, "_jack_tool_status": state}
+        assert kernel._recovery_repeats_completed_mutation([user, receipt], [fresh]) is expected
+    result = {"role": "tool", "tool_call_id": "old", "content": "tool returned",
+              "_jack_internal_tool_exchange": True, "_jack_internal_tool_failed": True}
+    assert not kernel._recovery_repeats_completed_mutation([user, assistant, result], [fresh])
+
+
+@pytest.mark.parametrize("older_outcome,latest_outcome,latest_name,valid_owner,expected", [
+    ("SUCCESS", "SUCCESS", "write", True, False),
+    ("UNKNOWN", "SUCCESS", "write", True, True),
+    ("FAILED", "SUCCESS", "write", True, False),
+    ("SUCCESS", "UNKNOWN", "write", True, True),
+    ("SUCCESS", "SUCCESS", "read", True, True),
+    ("SUCCESS", "SUCCESS", "write", False, True),
+])
+@pytest.mark.parametrize("compact", [False, True])
+def test_recovery_frontier_requires_authenticated_successful_mutation(
+        monkeypatch, older_outcome, latest_outcome, latest_name, valid_owner, expected, compact):
+    import copy
+    from types import SimpleNamespace
+    import jack_kernel as kernel
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", custom_policy([]))
+    stage = "extended_initial"
+    def exchange(ident, name, filename, outcome):
+        call = {"id": ident, "type": "function", "function": {"name": name,
+            "arguments": json.dumps({"path": filename, **({"content": "body"} if name == "write" else {})})}}
+        proposal = {"role": "assistant", "tool_calls": [call],
+            "_jack_internal_tool_exchange": True, "_jack_stage_key": stage}
+        result = {"role": "tool", "tool_call_id": ident, "content": "receipt-" + ident,
+            "_jack_internal_tool_exchange": True, "_jack_tool_outcome": outcome}
+        return call, proposal, result
+    old, proposal, result = exchange("old", "write", "old.txt", older_outcome)
+    latest, checkpoint, accepted = exchange("latest", latest_name, "new.txt", latest_outcome)
+    earlier = (kernel._tool_evidence_receipts_from_group([proposal, result])
+               if compact else [proposal, result])
+    prior = [{"role": "user", "content": "Work on files"}, *earlier, checkpoint]
+    state = SimpleNamespace(in_flight=valid_owner, stage_key=stage,
+        expected_tool_call_ids=("latest",), accepted_tool_results=(copy.deepcopy(accepted),),
+        history=copy.deepcopy(prior))
+    token = kernel._TOOL_RECOVERY_PENDING.set(state)
+    try:
+        history = [*prior, accepted]
+        assert kernel._recovery_repeats_completed_mutation(
+            history, [dict(old, id="fresh-old")], stage_key=stage) is expected
+        if latest_name == "write":
+            assert kernel._recovery_repeats_completed_mutation(
+                history, [dict(latest, id="fresh-latest")], stage_key=stage)
+    finally:
+        kernel._TOOL_RECOVERY_PENDING.reset(token)
+
+
+def codex_command(cmd, **kwargs):
+    return {"id": "codex-synthetic", "type": "function", "function": {
+        "name": "exec_command", "arguments": json.dumps({"cmd": cmd, **kwargs}),
+    }}
+
+
+@pytest.mark.parametrize("cmd, kwargs, dialect, expected, applied", [
+    ("Write-Output ready", {"workdir": r"D:\Projects\Jack"}, None, "ALLOW", True),
+    ("Write-Output ready", {"workdir": r"D:\Other"}, None, "DENY_AND_CONTINUE", True),
+    ("Write-Output ready", {"workdir": r"D:\Sensitive"}, None, "HARD_INTERRUPT", True),
+    ('Get-Content "D:/Other/file.txt"', {}, "powershell", "DENY_AND_CONTINUE", True),
+    ('Get-Content "D:/Sensitive/file.txt"', {}, "powershell", "HARD_INTERRUPT", True),
+    ('cat ../file.txt', {"workdir": r"D:\Projects\Jack", "shell": "bash"}, None, "DENY_AND_CONTINUE", True),
+    ('Get-Content "D:/Sensitive/file.txt"', {"workdir": r"D:\Other"}, "powershell", "HARD_INTERRUPT", True),
+    ('Get-Content "D:/Other/file.txt"', {"shell": "pwsh.exe"}, None, "DENY_AND_CONTINUE", True),
+    ('cat "D:/Other/file.txt"', {"shell": "bash"}, "powershell", "DENY_AND_CONTINUE", True),
+    ("unknown-developer-tool", {}, "powershell", "ALLOW", True),
+    ("unknown-developer-tool", {}, None, "ALLOW", False),
+    ("unknown-developer-tool", {"shell": "unrecognized"}, "powershell", "ALLOW", False),
+])
+def test_codex_native_command_represented_release(cmd, kwargs, dialect, expected, applied):
+    active = policy("represented")
+    call = codex_command(cmd, **kwargs)
+    before = json.dumps(call)
+    decision, contract = path.authorize_executor_tool_call(active, call, command_dialect=dialect)
+    assert (decision.outcome.value, contract) == (expected, applied)
+    assert json.dumps(call) == before
+
+
+def test_codex_admission_uses_actual_effective_cwd_and_dialect():
+    active = policy("represented")
+    call = codex_command("Write-Output ready", workdir="sub", shell="bash")
+    for actual, expected in ((r"D:\Projects\Jack\sub", "ALLOW"),
+                             (r"D:\Other", "DENY_AND_CONTINUE"),
+                             (r"D:\Sensitive", "HARD_INTERRUPT")):
+        decision, applied = path.authorize_executor_tool_call(
+            active, call, executor_cwd=actual, command_dialect="powershell",
+            executor_platform="win32", at_executor_admission=True,
+        )
+        assert applied and decision.outcome.value == expected
+
+
+def test_codex_release_contract_uses_transport_dialect_and_preserves_unknown_tools(monkeypatch):
+    import jack_kernel as kernel
+    active = replace(policy("represented"), runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    context = kernel.Phase4ExecutorRequestContext(
+        protocol_version=1, runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID,
+        cwd=r"D:\Projects\Jack", platform="win32", adapter="codex",
+        command_dialect="powershell",
+    )
+    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(context)
+    try:
+        allowed_call = codex_command("Write-Output ready", workdir=r"D:\Projects\Jack")
+        denied = codex_command('Get-Content "D:/Other/file.txt"')
+        denied["id"] = "outside"
+        unknown = {"id": "other", "type": "function", "function": {
+            "name": "unrelated_tool", "arguments": '{"cmd":"Get-Content D:/Sensitive/file.txt"}',
+        }}
+        released, errors = kernel._phase4_partition_structured_tool_calls([denied, allowed_call, unknown])
+        assert released == [allowed_call, unknown]
+        assert len(errors) == 1 and "OUTSIDE_WORKSPACE" in errors[0]
+        with pytest.raises(kernel.Phase4RestrictedPathInterrupt):
+            kernel._phase4_partition_structured_tool_calls([
+                allowed_call, codex_command('Get-Content "D:/Sensitive/file.txt"')])
+    finally:
+        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+def test_codex_workdir_relative_uses_release_base_without_double_resolution():
+    active = policy("represented")
+    call = codex_command("Write-Output ready", workdir="..")
+    release, applied = path.authorize_executor_tool_call(
+        active, call, executor_cwd=r"D:\Projects\Jack\sub", command_dialect="powershell",
+    )
+    assert applied and release.outcome is path.PathAuthorizationOutcome.ALLOW
+    admitted, applied = path.authorize_executor_tool_call(
+        active, call, executor_cwd=r"D:\Projects\Jack", command_dialect="powershell",
+        at_executor_admission=True,
+    )
+    assert applied and admitted.outcome is path.PathAuthorizationOutcome.ALLOW

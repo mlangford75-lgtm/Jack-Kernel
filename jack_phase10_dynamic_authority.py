@@ -45,6 +45,9 @@ def _recovery_material(tracker):
         "policy_denial_key": tracker.policy_denial_key,
         "consecutive_policy_denials": tracker.consecutive_policy_denials,
         "last_policy_denial": tracker.last_policy_denial,
+        "native_edit_target": tracker.native_edit_target,
+        "native_edit_streak": tracker.native_edit_streak,
+        "native_edit_advisory_due": tracker.native_edit_advisory_due,
     }
 
 
@@ -93,6 +96,8 @@ def _material(state, context_type):
         "secondary_system": state.secondary_system,
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
+        "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
+        "deferred_retry_payload": getattr(state, "deferred_tool_retry_payload", None),
         "frozen_stage1_history": state.frozen_stage1_history,
         "frozen_stage1_answer": state.frozen_stage1_answer,
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8", "surrogatepass")
@@ -107,6 +112,7 @@ class _Entry:
     created_at: float
     in_flight: bool
     digest: bytes
+    interrupted: bool = False
 
 
 class PendingAuthority:
@@ -146,7 +152,7 @@ class PendingAuthority:
                        state.created_at, state.in_flight, self._digest(state))
         self._replace_index({**self._entries, id(state): entry})
 
-    def verify(self, state):
+    def verify(self, state, *, allow_interrupted=False):
         self._verify_index()
         key = id(state)
         entry = self._entries.get(key)
@@ -155,6 +161,8 @@ class PendingAuthority:
         if not hmac.compare_digest(entry.digest, self._digest(state)):
             self._invalid.add(key)
             raise DynamicAuthorityUnavailable("pending authority integrity compromised")
+        if entry.interrupted and not allow_interrupted:
+            raise DynamicAuthorityUnavailable("pending transaction interrupted")
 
     def verify_request(self, ids, live):
         """Check only transactions selected by the incoming IDs or their sealed IDs."""
@@ -164,18 +172,41 @@ class PendingAuthority:
         for entry in self._entries.values():
             if not ids.intersection(entry.expected + entry.withheld):
                 continue
-            self.verify(entry.state)
+            self.verify(entry.state, allow_interrupted=True)
             if any(live.get(call_id) is not entry.state for call_id in entry.expected):
                 self._invalid.add(id(entry.state))
                 raise DynamicAuthorityUnavailable("pending binding integrity compromised")
             withheld.update(ids.intersection(entry.withheld))
+            if entry.interrupted:
+                # A terminal admission decision rejects every result for this
+                # transaction, including siblings, until ordinary expiry.
+                withheld.update(ids.intersection(entry.expected))
         for call_id in ids:
-            if call_id in live:
+            if call_id in live and call_id not in withheld:
                 state = live[call_id]
                 self.verify(state)
                 if call_id not in self._entries[id(state)].expected:
                     raise DynamicAuthorityUnavailable("pending binding integrity compromised")
         return withheld
+
+    def interrupt(self, state):
+        """Terminally invalidate an unaccepted batch under the resume lock.
+
+        Retain its sealed IDs until normal expiry so delayed results cannot
+        be mistaken for an ordinary continuation. Do not erase accepted facts.
+        """
+        self.verify(state)
+        entry = self._entries[id(state)]
+        if state.in_flight or state.accepted_tool_results is not None:
+            raise DynamicAuthorityUnavailable("pending transaction already accepted")
+        candidate = copy.copy(state)
+        if hasattr(candidate, "deferred_tool_retry_payload"):
+            candidate.deferred_tool_retry_payload = None
+        successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
+                           entry.created_at, entry.in_flight, self._digest(candidate), True)
+        if hasattr(state, "deferred_tool_retry_payload"):
+            state.deferred_tool_retry_payload = None
+        self._replace_index({**self._entries, id(state): successor})
 
     def transition(self, state, *, in_flight, accept=None, context=None, recovery=None):
         self.verify(state)
@@ -212,11 +243,15 @@ class PendingAuthority:
         candidate = copy.copy(state)
         candidate.frozen_stage1_history = copy.deepcopy(history)
         candidate.frozen_stage1_answer = answer
+        if hasattr(candidate, "deferred_tool_retry_payload"):
+            candidate.deferred_tool_retry_payload = None
         digest = self._digest(candidate)
         successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
                            entry.created_at, entry.in_flight, digest)
         state.frozen_stage1_history = candidate.frozen_stage1_history
         state.frozen_stage1_answer = candidate.frozen_stage1_answer
+        if hasattr(state, "deferred_tool_retry_payload"):
+            state.deferred_tool_retry_payload = None
         self._replace_index({**self._entries, id(state): successor})
 
     def expire(self, cutoff, live):
@@ -238,5 +273,7 @@ class PendingAuthority:
             self._replace_index({key: value for key, value in self._entries.items()
                                  if key != id(state)})
             self._invalid.discard(id(state))
+            if hasattr(state, "deferred_tool_retry_payload"):
+                state.deferred_tool_retry_payload = None
             return entry.expected
         return ()

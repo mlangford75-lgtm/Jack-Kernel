@@ -1346,3 +1346,31 @@ def test_active_canary_done_without_tool_finish_releases_no_proposal():
     chunks = asyncio.run(run())
     assert streamed_tool_indexes(chunks) == []
     assert b"data: [DONE]" not in b"".join(chunks)
+
+
+def test_canary_in_tool_name_id_or_object_arguments_never_releases_proposal():
+    secret = "TEST-CANARY-TOOL-METADATA"
+    canaries = make_canaries(secret)
+    cases = [
+        [{"index": 0, "id": secret, "function": {"name": "read", "arguments": "{}"}}],
+        [{"index": 0, "id": "call", "function": {"name": secret, "arguments": "{}"}}],
+        [{"index": 0, "id": "call", "function": {"name": "write", "arguments": {"content": secret}}}],
+    ]
+    for calls in cases:
+        async def source(_body):
+            yield event({"tool_calls": calls}, finish_reason="tool_calls")
+            yield b"data: [DONE]\n\n"
+        chunks, exc = collect_until_canary_interrupt(source, canaries=canaries)
+        assert isinstance(exc, guard.StreamingIRQCanaryInterrupt)
+        assert streamed_tool_indexes(chunks) == []
+        assert secret.encode() not in b"".join(chunks)
+
+
+def test_split_tool_name_canary_never_releases_proposal():
+    secret = "TEST-SPLIT-TOOL-NAME"
+    async def source(_body):
+        yield event({"tool_calls": [{"index": 0, "id": "call", "function": {"name": secret[:9], "arguments": ""}}]})
+        yield event({"tool_calls": [{"index": 0, "function": {"name": secret[9:], "arguments": "{}"}}]}, finish_reason="tool_calls")
+    chunks, exc = collect_until_canary_interrupt(source, canaries=make_canaries(secret))
+    assert isinstance(exc, guard.StreamingIRQCanaryInterrupt)
+    assert streamed_tool_indexes(chunks) == []

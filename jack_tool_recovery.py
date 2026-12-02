@@ -57,9 +57,13 @@ class ToolRecoveryState:
     policy_denial_key: str = ""
     consecutive_policy_denials: int = 0
     last_policy_denial: bool = False
+    native_edit_target: str = ""
+    native_edit_streak: int = 0
+    native_edit_advisory_due: bool = False
 
     def fail(self, operation: str, error: str, *, call_id: str = "",
-             policy_denial: bool = False, policy_key: str = "") -> int:
+             policy_denial: bool = False, policy_key: str = "",
+             native_edit_target: str = "") -> int:
         """Count an actual unsuccessful attempt, never a generated reasoning thought."""
         if call_id and call_id in self.seen_tool_ids:
             return self.consecutive_failures
@@ -73,6 +77,13 @@ class ToolRecoveryState:
             self.same_operation_failures = 1
         self.consecutive_failures += 1
         self.last_policy_denial = policy_denial
+        if native_edit_target and not policy_denial:
+            self.native_edit_streak = (self.native_edit_streak + 1
+                                       if self.native_edit_target == native_edit_target else 1)
+            self.native_edit_target = native_edit_target
+            self.native_edit_advisory_due = self.native_edit_streak == 2
+        else:
+            self._reset_native_edit_streak()
         if policy_denial and policy_key:
             self.consecutive_policy_denials = (
                 self.consecutive_policy_denials + 1
@@ -109,13 +120,21 @@ class ToolRecoveryState:
         self._reset_failure_streak()
 
     def observed_return(self, *, call_id: str) -> None:
-        """Reset recovery pressure for a new admitted result, not verified success."""
+        """Record an admitted but unclassified return without guessing progress."""
         if not call_id or call_id in self.seen_tool_ids:
             return
         self.seen_tool_ids.add(call_id)
-        self._reset_failure_streak()
+        # UNKNOWN remains neutral for the universal failure ceiling but
+        # cannot establish consecutive matching native-edit failures.
+        self._reset_native_edit_streak()
+
+    def _reset_native_edit_streak(self) -> None:
+        self.native_edit_target = ""
+        self.native_edit_streak = 0
+        self.native_edit_advisory_due = False
 
     def _reset_failure_streak(self) -> None:
+        self._reset_native_edit_streak()
         self.consecutive_failures = 0
         self.same_operation_failures = 0
         self.current_operation = ""
@@ -135,6 +154,28 @@ class ToolRecoveryState:
                 "destination is valid if it fulfills the user's request. Preserve completed "
                 "work and continue authorized operations or report the restriction."
             )
+        if self.native_edit_advisory_due:
+            return (
+                "Two native edit calls reported exact-text matching failures on the same target. "
+                "Inspect the current file, then consider a corrected edit or another authorized "
+                "patch/script or verified read-and-rewrite method. Preserve unrelated content "
+                "and verify the result. Do not bypass a denied target."
+            )
+        if self.events:
+            last = self.events[-1]
+            if last["operation"].split(":", 1)[0] in {"bash", "shell", "terminal", "command", "exec", "cmd", "powershell", "pwsh"}:
+                launcher_error = re.compile(
+                    r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
+                    r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"
+                    r"\bpython was not found\b)"
+                )
+                if launcher_error.search(last["error"]):
+                    return (
+                        "The executor reported a Python launcher resolution failure. "
+                        "Inspect interpreter availability in that executor and use an available "
+                        "compatible launcher if it satisfies the task's version requirements. "
+                        "Do not infer availability from Jack's host or rewrite unrelated command data."
+                    )
         n = self.consecutive_failures
         if n == SOFT_ATTEMPTS:
             return (

@@ -61,7 +61,9 @@ def test_backend_projection_removes_reserved_wrapper_and_preserves_evidence_fact
     assert "Tool Call ID: call-1" in content
     assert "Stage: THESIS" in content
     assert "Tool: create_file" in content
-    assert "Status: SUCCESS" in content
+    assert "Status: UNKNOWN" in content
+    assert receipt["_jack_tool_outcome"] == kernel.TOOL_UNKNOWN
+    assert receipt["_jack_artifact_mutation"] is False
     assert "Artifact Effect: MUTATION" in content
     assert "Artifact Target: artifact.txt" in content
     assert "Artifact Targets: artifact.txt" in content

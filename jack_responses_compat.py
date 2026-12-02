@@ -11,7 +11,10 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from jack_evidence_guard import public_security_failure, resolve_tool_fragment_index, native_reasoning_delta
+from jack_evidence_guard import (
+    public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
+    merge_tool_argument_fragment, tool_argument_text,
+)
 
 
 def _text(value: Any) -> str:
@@ -97,9 +100,10 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
 def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
-        # Preserve Jack's existing authority rule. This stays developer context;
-        # Jack's normal history policy decides whether it reaches a model stage.
-        out.append({"role": "developer", "content": str(body["instructions"])})
+        # Explicit top-level instructions are the caller-owned leading
+        # cognitive contract, not historical developer/model prose. Route them
+        # through Jack's existing leading-system contract and stage isolation.
+        out.append({"role": "system", "content": str(body["instructions"])})
     inp = body.get("input")
     if isinstance(inp, str):
         return out + [{"role": "user", "content": inp}]
@@ -207,8 +211,7 @@ def _usage(value: Any) -> Dict[str, Any]:
 def _tool_item(call: Dict[str, Any], kinds: Dict[str, str]) -> Dict[str, Any]:
     fn = call.get("function") if isinstance(call.get("function"), dict) else {}
     name, args = str(fn.get("name") or ""), fn.get("arguments", "{}")
-    if not isinstance(args, str):
-        args = json.dumps(args, separators=(",", ":"))
+    args = tool_argument_text(args)
     call_id = str(call.get("id") or f"call_{uuid.uuid4().hex}")
     if kinds.get(name) == "custom":
         raw = args
@@ -296,10 +299,10 @@ async def _stream(
                             if not isinstance(tc, dict): continue
                             idx = resolve_tool_fragment_index(tool_identities, tc, fragment_count=len(tool_fragments))
                             acc = tool_acc.setdefault(idx, {"id": "", "function": {"name": "", "arguments": ""}})
-                            if tc.get("id"): acc["id"] = str(tc["id"])
+                            if isinstance(tc.get("id"), str) and tc["id"].strip(): acc["id"] = tc["id"]
                             fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                             if fn.get("name"): acc["function"]["name"] += str(fn["name"])
-                            if fn.get("arguments"): acc["function"]["arguments"] += str(fn["arguments"])
+                            merge_tool_argument_fragment(acc["function"], fn.get("arguments"))
         except Exception as exc:
             if getattr(jk, "AGENTIC_MODE", False):
                 jk._agentic_mark_stage1_failure(type(exc).__name__)

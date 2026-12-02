@@ -1,4 +1,5 @@
 ﻿import asyncio
+import json
 import importlib.util
 import os
 import sys
@@ -318,3 +319,76 @@ if __name__ == "__main__":
     test_completed_debugging_index_exact_identity_and_failure_recovery()
     test_debugging_registry_retires_only_unowned_runs()
     print("DEBUGGING_DURABILITY_REGRESSION: PASS")
+
+
+def test_streamed_debugging_intake_acknowledgment_stays_out_of_final_report(monkeypatch, tmp_path):
+    m = load()
+    monkeypatch.setattr(m, "DEBUGGING_REPORTS_ROOT", tmp_path)
+    kernel = m.JackQwenKernel(None, m.CFG)
+    prefix = m._DEBUGGING_INTAKE_COMPLETE_PREFIX
+
+    async def stage_stream(history, secondary_system, stage_key, usage, **kwargs):
+        if stage_key == "debug_intake":
+            parts = [prefix[:4], prefix[4:] + " Intake acknowledged.", " Proceeding."]
+        elif stage_key == "debug_summary":
+            parts = ["Final repair specification."]
+        else:
+            parts = ["Confirmed finding for " + stage_key]
+        yield {"kind": "reasoning", "text": stage_key + " native reasoning"}
+        for part in parts:
+            yield {"kind": "content", "text": part}
+        yield {"kind": "result", "data": response("".join(parts))}
+
+    monkeypatch.setattr(kernel, "_run_stage_streamed", stage_stream)
+    async def run():
+        frames = [frame async for frame in kernel.stream({
+            "messages": [{"role": "user", "content": "Audit the project."}],
+            "tools": [{"type": "function", "function": {
+                "name": "read", "parameters": {"type": "object"}}}],
+            "tool_choice": "auto",
+        })]
+        deltas = [choice["delta"] for frame in frames if frame.startswith(b"data: {")
+                  for choice in json.loads(frame[6:]).get("choices", [])
+                  if "delta" in choice]
+        content = "".join(d.get("content", "") for d in deltas)
+        reasoning = "".join(d.get("reasoning_content", "") for d in deltas)
+        assert content == "Final repair specification."
+        assert "Intake acknowledged. Proceeding." in reasoning
+        assert "debug_intake native reasoning" in reasoning
+        assert frames[-1] == b"data: [DONE]\n\n"
+
+    try:
+        asyncio.run(run())
+    finally:
+        m._debugging_close_completed_index()
+
+
+def test_streamed_debugging_intake_question_remains_public(monkeypatch, tmp_path):
+    m = load()
+    monkeypatch.setattr(m, "DEBUGGING_REPORTS_ROOT", tmp_path)
+    kernel = m.JackQwenKernel(None, m.CFG)
+    async def stage_stream(history, secondary_system, stage_key, usage, **kwargs):
+        assert stage_key == "debug_intake"
+        yield {"kind": "reasoning", "text": "Intake reasoning"}
+        yield {"kind": "content", "text": "Which file"}
+        yield {"kind": "content", "text": " needs inspection?"}
+        yield {"kind": "result", "data": response("Which file needs inspection?")}
+    monkeypatch.setattr(kernel, "_run_stage_streamed", stage_stream)
+    async def run():
+        frames = [frame async for frame in kernel.stream({
+            "messages": [{"role": "user", "content": "Audit the project."}],
+            "tools": [{"type": "function", "function": {
+                "name": "read", "parameters": {"type": "object"}}}],
+            "tool_choice": "auto",
+        })]
+        deltas = [choice["delta"] for frame in frames if frame.startswith(b"data: {")
+                  for choice in json.loads(frame[6:]).get("choices", [])
+                  if "delta" in choice]
+        content = "".join(d.get("content", "") for d in deltas)
+        assert content.startswith("Which file needs inspection?")
+        assert len(kernel._pending_debugging_intake_resumes) == 1
+        assert frames[-1] == b"data: [DONE]\n\n"
+    try:
+        asyncio.run(run())
+    finally:
+        m._debugging_close_completed_index()

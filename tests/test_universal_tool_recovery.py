@@ -508,3 +508,126 @@ def test_native_backend_wire_prefix_survives_tool_continuations(
             previous = current
     asyncio.run(exercise())
     assert initial == [{"role": "user", "content": "Inspect the files."}]
+
+
+def test_audit5_schema_recovery_is_bounded_inert_and_lossless(monkeypatch):
+    import json
+    import jack_kernel as k
+
+    raw = json.dumps({"content": "<html>\nO'Reilly \\u2603\n</html>"}, ensure_ascii=False)
+    calls = [{"id": "schema-retry", "type": "function",
+              "function": {"name": "write", "arguments": raw}}]
+    errors = ["tool call 0 (write): missing required property path"]
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    assert k._schema_retry_payload(calls, errors, screened=False) is None
+    payload = k._schema_retry_payload(calls, errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    history = [{"role": "user", "content": "original task"},
+               k._tool_rejection_notice(errors, "test")]
+    view = k._tool_retry_request_view(history, payload)
+    assert raw not in history[-1]["content"]
+    assert payload in view[-1]["content"]
+    assert view[-1]["role"] == "user"
+    assert "tool_calls" not in view[-1]
+    assert k._tool_retry_request_view(history, None) is history
+    assert k._schema_retry_payload(calls, ["path denied"], screened=True) is None
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls",
+                        lambda calls: ([], ["path denied"]))
+    assert k._schema_retry_payload(calls, errors, screened=True) is None
+    monkeypatch.setattr(k, "_TOOL_RETRY_PAYLOAD_MAX_BYTES", 1)
+    assert k._schema_retry_payload(calls, errors, screened=True) is None
+
+
+def test_audit5_private_proposal_decodes_all_duplicate_keys():
+    import jack_evidence_guard as guard
+    raw = '{"key":"first","key":"second","\\u006b":"\\u0061"}'
+    values = guard._private_tool_proposal_values(
+        [{"function": {"arguments": raw}}])
+    assert values[1] == [("key", "first"), ("key", "second"), ("k", "a")]
+
+
+def test_schema_retry_preserves_only_rejected_arguments_and_known_trailing_comma(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    screened = []
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: screened.append(value) or True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    good = call(1, "read", {"path": "completed.py"})
+    bad = call(2, "write", {"path": "index.html", "content": "<html>safe artifact</html>"})
+    raw = bad["function"]["arguments"][:-1] + ",}"
+    bad["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+              for name in ("read", "write")]
+    errors = k._tool_call_validation_errors([good, bad], schema)
+    payload = k._schema_retry_payload([good, bad], errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    assert "completed.py" not in payload
+    assert screened[0][0]["function"]["arguments"] == raw[:-2] + "}"
+    assert screened[1] == payload
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: False)
+    assert k._schema_retry_payload([good, bad], errors, screened=True) is None
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: True)
+    bad["function"]["arguments"] = '{"path":"unfinished'
+    assert k._schema_retry_payload([good, bad], k._tool_call_validation_errors([good, bad], schema),
+                                   screened=True) is None
+
+
+@pytest.mark.parametrize("offset_at_comma", [False, True])
+def test_retry_trailing_comma_parser_offset_variants(monkeypatch, tmp_path, offset_at_comma):
+    k = load(monkeypatch, tmp_path)
+    proposal = call(1, "write", {"path": "index.html", "content": "preserve this"})
+    raw = proposal["function"]["arguments"][:-1] + ",}"
+    proposal["function"]["arguments"] = raw
+    genuine_loads = json.loads
+    def loads_with_version_offset(value, *args, **kwargs):
+        if value == raw:
+            raise json.JSONDecodeError("trailing comma", raw, len(raw) - (2 if offset_at_comma else 1))
+        return genuine_loads(value, *args, **kwargs)
+    monkeypatch.setattr(k.json, "loads", loads_with_version_offset)
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    errors = k._tool_call_validation_errors([proposal], [
+        {"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}
+    ])
+    payload = k._schema_retry_payload([proposal], errors, screened=True)
+    assert genuine_loads(payload)["arguments_text"] == raw
+
+
+@pytest.mark.parametrize("control", ["\n", "\r", "\t"])
+def test_literal_json_string_control_recovery_is_inert_and_screened(monkeypatch, tmp_path, control):
+    k = load(monkeypatch, tmp_path)
+    raw = '{"path":"index.html","content":"first' + control + 'second"}'
+    proposal = call(1, "write", {"path": "index.html"})
+    proposal["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]
+    errors = k._tool_call_validation_errors([proposal], schema)
+    seen = []
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: seen.append(value) or True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    payload = k._schema_retry_payload([proposal], errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    assert json.loads(seen[0][0]["function"]["arguments"]) == {
+        "path": "index.html", "content": "first" + control + "second"}
+    assert proposal["function"]["arguments"] == raw
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: False)
+    assert k._schema_retry_payload([proposal], errors, screened=True) is None
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: ([], ["path denied"]))
+    assert k._schema_retry_payload([proposal], errors, screened=True) is None
+
+
+@pytest.mark.parametrize("raw", [
+    '{"path":"a","path":"b","content":"first\nsecond"}',
+    '{"path":"a","content":"first\nsecond\\q"}',
+    '{"path":"a","content":"first\nsecond',
+    '{"path":"a","content":"first\nsecond\u0000"}',
+])
+def test_literal_control_recovery_rejects_ambiguity_and_other_invalid_json(monkeypatch, tmp_path, raw):
+    k = load(monkeypatch, tmp_path)
+    proposal = call(1, "write", {"path": "a"})
+    proposal["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    assert k._schema_retry_payload([proposal], k._tool_call_validation_errors([proposal], schema),
+                                   screened=True) is None

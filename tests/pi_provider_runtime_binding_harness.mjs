@@ -36,6 +36,9 @@ let mockVision = false;
 let identityStatus = 200;
 let modelMetadataStatus = 200;
 let standardContext = 0;
+let configuredContext = 0;
+let configuredSource = "unknown";
+let virtualModel = "test-model";
 let legacyHealthRequests = 0;
 const lifecycleReports = [];
 const healthAuth = [];
@@ -60,9 +63,11 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       runtime_id: healthRuntimeId,
       lane_id: "lane-agentic-01",
+      virtual_model: virtualModel,
       reasoning_level: activeMode === "agentic" ? "Agentic" : activeMode,
       runtime_identity: {
         mode: activeMode,
+        context_policy: {context_length: configuredContext, context_length_source: configuredSource},
         flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
         stage_controls: {
           extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort },
@@ -265,13 +270,14 @@ assert.equal((handlers.get("before_provider_request") || [])
 
 // The matching model may not be registered if the runtime identity changes.
 
+const beforeWrongRuntime = registrations.length;
 healthRuntimeId = "wrong-runtime";
 for (const fn of handlers.get("before_agent_start") || []) {
   await fn({});
 }
 assert.equal(
   registrations.length,
-  4,
+  beforeWrongRuntime,
   "provider must not re-register when the resolved endpoint reports the wrong runtime identity"
 );
 
@@ -339,6 +345,22 @@ assert.equal(registrations.length, beforeFallback + 1);
 const fallbackHeaders = { headers: {} };
 for (const fn of handlers.get("before_provider_headers") || []) await fn(fallbackHeaders, { ...outcomeCtx, cwd: tempHome });
 assert.equal(fallbackHeaders.headers["X-Jack-Executor-Runtime-Id"], "runtime-agentic-01");
+// Only an explicitly configured capacity tied to the same virtual model
+// may recover registration when both model metadata endpoints lack capacity.
+configuredContext = 48000;
+configuredSource = "configured";
+const beforeConfigured = registrations.length;
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeConfigured + 1);
+assert.equal(registrations.at(-1).provider.models[0].contextWindow, 48000);
+virtualModel = "unrelated-model";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeConfigured + 1);
+virtualModel = "test-model";
+configuredSource = "unknown";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+assert.equal(registrations.length, beforeConfigured + 1);
+configuredContext = 0;
 modelMetadataStatus = 200;
 console.log("Pi context boundary tests: PASS");
 

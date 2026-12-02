@@ -148,7 +148,10 @@ class CommandPathExtraction:
 _COMMAND_TEXT_KEYS = ("command", "cmd", "script")
 _BASH_EXACT_TOOL_NAMES = frozenset({"bash"})
 _POWERSHELL_EXACT_TOOL_NAMES = frozenset({"powershell", "pwsh"})
-_GENERIC_COMMAND_TOOL_NAMES = frozenset({"shell", "terminal", "command", "exec", "cmd"})
+# Native Codex commands have an explicit cmd/workdir/shell contract.
+# The tool identity does not establish the executor's shell dialect.
+_CODEX_COMMAND_TOOL_NAMES = frozenset({"exec_command"})
+_GENERIC_COMMAND_TOOL_NAMES = frozenset({"shell", "terminal", "command", "exec", "cmd"}) | _CODEX_COMMAND_TOOL_NAMES
 
 # Simple commands whose represented filesystem scope is the executor cwd when
 # no explicit target is present. This is not a claim about arbitrary child
@@ -546,6 +549,7 @@ def normalize_represented_windows_path(
     *,
     base_root: Optional[str] = None,
     environment: Optional[Mapping[str, Any]] = None,
+    preserve_case: bool = False,
 ) -> str:
     """Lexically normalize one represented Windows filesystem target.
 
@@ -604,7 +608,9 @@ def normalize_represented_windows_path(
     if not extended_namespace:
         text = _normalize_standard_win32_segment_endings(text)
 
-    canonical = ntpath.normcase(ntpath.normpath(text))
+    canonical = ntpath.normpath(text)
+    if not preserve_case:
+        canonical = ntpath.normcase(canonical)
 
     if not _is_absolute_windows_path(canonical):
         raise RepresentedPathAmbiguous(
@@ -2019,6 +2025,8 @@ def _literal_shell_words(command: str, dialect: str) -> Optional[list[Tuple[str,
 def _literal_command_statement(
     command: str,
     dialect: str,
+    *,
+    path_style: str = "windows",
 ) -> Optional[CommandPathExtraction]:
     words = _literal_shell_words(command, dialect)
     if not words or words[0][0] != words[0][1]:
@@ -2051,6 +2059,23 @@ def _literal_command_statement(
     # is used. Do not interpret environment/tilde syntax as literal paths.
     def literal_path(value):
         return bool(value) and not any(c in value for c in "$%~*?\"'<>|\r\n\x00")
+
+    # An exact Git status invocation with a literal absolute -C target
+    # does not depend on the shell's starting cwd for its represented repo.
+    # Do not infer this for arbitrary Git options/subcommands, chained -C,
+    # redirects, relative targets, or commands with other path operands.
+    if (name == "git" and len(args) >= 3 and args[0] == "-C"
+            and args[2] == "status" and literal_path(args[1])
+            and all(flag in {"--short", "-s", "--branch", "-b", "--porcelain", "-uno", "-uall"}
+                    for flag in args[3:])):
+        target = args[1]
+        absolute = (
+            target.startswith("/") and not target.startswith("//")
+            if path_style == "posix"
+            else _is_absolute_windows_path(target.replace("/", chr(92)))
+        )
+        if absolute:
+            return result((target,))
 
     if dialect == "powershell":
         if (
@@ -2107,6 +2132,8 @@ def _literal_command_statement(
 def _literal_command_extraction(
     command: str,
     dialect: str,
+    *,
+    path_style: str = "windows",
 ) -> Optional[CommandPathExtraction]:
     """Classify independent literal statements without flattening newlines.
 
@@ -2121,7 +2148,7 @@ def _literal_command_extraction(
     for statement in normalized.split("\n"):
         if not statement.strip():
             continue
-        facts = _literal_command_statement(statement, dialect)
+        facts = _literal_command_statement(statement, dialect, path_style=path_style)
         if facts is None:
             return None
         targets.extend(facts.targets)
@@ -2130,6 +2157,60 @@ def _literal_command_extraction(
         applicable=True, dialect=dialect, targets=tuple(dict.fromkeys(targets)),
         uses_executor_cwd=uses_cwd,
     )
+
+
+def _passive_bash_heredoc_prefix(command: str) -> Tuple[Tuple[str, ...], str, bool]:
+    """Recognize literal cat stdin data, not arbitrary executable heredocs.
+
+    The bounded contract covers plain cat, a single literal delimiter and an
+    optional literal file redirection. Never erase executable input, expansion,
+    pipeline syntax, or a malformed/ambiguous header. Original bytes are not
+    changed for execution. All real redirects and subsequent commands remain
+    subject to ordinary represented-path authorization.
+    """
+    # Quoted delimiters suppress shell expansion. Unquoted data is safe to
+    # classify only if it contains no shell expansion or backslash processing.
+    delimiter = r"""<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))"""
+    path = r"""(?:'[^'\r\n]+'|"[^"\r\n]+"|[A-Za-z0-9_./:-]+)"""
+    redirect = r"(>>?)[ \t]*(" + path + r")"
+    before = re.compile(r"[ \t]*cat[ \t]+" + redirect + r"[ \t]*" + delimiter + r"[ \t]*")
+    after = re.compile(r"[ \t]*cat[ \t]+" + delimiter + r"(?:[ \t]*" + redirect + r")?[ \t]*")
+    targets = []
+    rest = command
+    recognized = False
+    while rest:
+        header, newline, body_and_tail = rest.partition("\n")
+        if not newline or "\r" in header:
+            break
+        match = before.fullmatch(header)
+        if match is not None:
+            _, raw_path, strip_tabs, single, double, plain = match.groups()
+        else:
+            match = after.fullmatch(header)
+            if match is None:
+                break
+            strip_tabs, single, double, plain, _, raw_path = match.groups()
+        target = None
+        if raw_path is not None:
+            words = _literal_shell_words(raw_path, "bash")
+            if not words or len(words) != 1:
+                break
+            target = words[0][1]
+            if not target or any(c in target for c in "$%~*?<>|\r\n\x00"):
+                break
+        marker = single or double or plain
+        body_lines = body_and_tail.split("\n")
+        end = next((i for i, line in enumerate(body_lines)
+                    if (line.lstrip("\t") if strip_tabs else line) == marker), None)
+        if end is None:
+            break
+        if plain and any(any(c in line for c in "$\x60\\") for line in body_lines[:end]):
+            break
+        if target is not None:
+            targets.append(target)
+        recognized = True
+        rest = "\n".join(body_lines[end + 1:])
+    return tuple(targets), rest, recognized
 
 
 def extract_command_paths(
@@ -2164,7 +2245,19 @@ def extract_command_paths(
             error="command text must not be empty",
         )
 
-    literal = _literal_command_extraction(command, dialect)
+    if dialect == "bash":
+        passive_targets, remainder, recognized = _passive_bash_heredoc_prefix(command)
+        if recognized:
+            if not remainder.strip():
+                return CommandPathExtraction(applicable=True, dialect=dialect,
+                                             targets=tuple(dict.fromkeys(passive_targets)))
+            tail = extract_command_paths(
+                tool_name, {"command": remainder}, command_dialect=command_dialect,
+                environment=environment, path_style=path_style,
+            )
+            return replace(tail, targets=tuple(dict.fromkeys((*passive_targets, *tail.targets))))
+
+    literal = _literal_command_extraction(command, dialect, path_style=path_style)
     if literal is not None:
         return literal
 
@@ -2431,6 +2524,12 @@ def _command_has_positive_mutation(command: str, dialect: str, depth: int = 0) -
     """
     if depth > 3:
         return False
+    if dialect == "bash":
+        passive_targets, remainder, recognized = _passive_bash_heredoc_prefix(command)
+        if recognized:
+            return bool(passive_targets) or bool(
+                remainder.strip() and _command_has_positive_mutation(remainder, dialect, depth + 1)
+            )
     tokens = _shell_tokens(command, dialect)
     if not tokens:
         return False
@@ -2643,6 +2742,81 @@ def authorize_command_tool_call(
     )
 
 
+def _codex_requested_shell_dialect(shell: Any) -> Optional[str]:
+    """Recognize a represented shell selection, not executor attestation."""
+    if not isinstance(shell, str) or not shell.strip():
+        return None
+    name = ntpath.basename(shell.strip()).casefold()
+    if name in {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
+        return "powershell"
+    if name in {"bash", "bash.exe", "sh", "sh.exe", "zsh", "zsh.exe"}:
+        return "bash"
+    return None
+
+
+def _authorize_codex_command(
+    policy: RuntimePathPolicy,
+    call: Any,
+    *,
+    executor_cwd: Optional[str],
+    command_dialect: Any,
+    executor_platform: Optional[str],
+    at_executor_admission: bool,
+) -> Tuple[PathAuthorizationDecision, bool]:
+    """Authorize the native command's represented directory and shell operands.
+
+    Release has only a proposed directory; admission has the effective cwd.
+    Never resolve a relative workdir twice or infer a shell from the host OS.
+    """
+    function = call["function"]
+    arguments = function.get("arguments")
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except (ValueError, TypeError, RecursionError):
+        args = None
+    if not isinstance(args, dict):
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "no determinate native command arguments"), False
+
+    proposed = args.get("workdir")
+    cwd = executor_cwd
+    directory_decision = None
+    if at_executor_admission and executor_cwd is not None:
+        directory_decision = authorize_represented_path(policy, executor_cwd)
+        cwd = directory_decision.canonical_target
+    elif isinstance(proposed, str) and proposed.strip():
+        directory_decision = authorize_represented_path(
+            policy, proposed, executor_cwd=executor_cwd,
+            defer_relative_without_executor=not policy.workspace_enabled and executor_cwd is None,
+        )
+        cwd = directory_decision.canonical_target
+    if directory_decision is not None and directory_decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
+        return directory_decision, True
+
+    dialect = _command_dialect_for_tool(function.get("name"), command_dialect)
+    if not at_executor_admission and args.get("shell") is not None:
+        dialect = _codex_requested_shell_dialect(args["shell"])
+
+    command_decision = None
+    if dialect is not None:
+        command_decision = authorize_command_tool_call(
+            policy, call, executor_cwd=cwd, command_dialect=dialect,
+            executor_platform=executor_platform,
+        )
+        if command_decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
+            return command_decision, True
+    if directory_decision is not None and directory_decision.outcome is not PathAuthorizationOutcome.ALLOW:
+        return directory_decision, True
+    if command_decision is not None:
+        return command_decision, True
+    if directory_decision is not None:
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native command workdir checked; shell semantics are not established",
+            directory_decision.canonical_target), True
+    return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+        "native command shell and cwd contract unavailable; no coverage claimed"), False
+
+
 def authorize_executor_tool_call(
     policy: RuntimePathPolicy,
     call: Any,
@@ -2650,6 +2824,7 @@ def authorize_executor_tool_call(
     executor_cwd: Optional[str] = None,
     command_dialect: Any = None,
     executor_platform: Optional[str] = None,
+    at_executor_admission: bool = False,
 ) -> Tuple[PathAuthorizationDecision, bool]:
     """Authorize one executor call and report whether a host-owned contract applied."""
 
@@ -2671,6 +2846,11 @@ def authorize_executor_tool_call(
         )
 
     function = call.get("function") if isinstance(call, dict) else None
+    if isinstance(function, dict) and str(function.get("name") or "").strip().casefold() in _CODEX_COMMAND_TOOL_NAMES:
+        return _authorize_codex_command(
+            policy, call, executor_cwd=executor_cwd, command_dialect=command_dialect,
+            executor_platform=executor_platform, at_executor_admission=at_executor_admission,
+        )
     if isinstance(function, dict) and _command_dialect_for_tool(
         function.get("name"), command_dialect,
     ) is not None:
@@ -2721,6 +2901,9 @@ def rewrite_literal_bash_home_call_for_workspace_release(
     if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
         return call
     function = call["function"]
+    # Codex can select a shell per call; do not rewrite using Pi's home contract.
+    if str(function.get("name") or "").strip().casefold() in _CODEX_COMMAND_TOOL_NAMES:
+        return call
     if _command_dialect_for_tool(function.get("name"), command_dialect) != "bash":
         return call
     arguments = function.get("arguments")
@@ -2844,7 +3027,19 @@ def rewrite_structured_tool_call_for_workspace_release(
             # Preserve the original for authoritative path evaluation. Never
             # replace an unresolved explicit target with a default directory.
             continue
-        arguments[field_name] = canonical
+        if policy.path_style == "windows":
+            # Fold case for authority comparisons, not for the spelling of the
+            # actual path sent to the executor (including newly created files).
+            # All existing lexical path resolution and authorization remain.
+            release_path = normalize_represented_windows_path(
+                value, base_root=base_root, environment=policy.path_environment(),
+                preserve_case=True,
+            )
+            if ntpath.normcase(release_path) != canonical:
+                raise RuntimeError("Workspace release path normalization disagrees with policy")
+            arguments[field_name] = release_path
+        else:
+            arguments[field_name] = canonical
 
     if not saw_path and contract.default_to_executor_cwd:
         arguments[contract.path_fields[0]] = base_root

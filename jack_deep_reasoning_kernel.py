@@ -209,7 +209,15 @@ def install_deep_reasoning(kernel: Any, namespace: Any) -> None:
         caller_tools = request_body.get("tools") or []
         if not isinstance(caller_tools, list):
             raise HTTPException(status_code=400, detail="Deep Reasoning tools must be a list")
-        tools = copy.deepcopy(caller_tools)
+        caller_choice = request_body.get("tool_choice")
+        if caller_choice == "none":
+            tools = []
+        elif caller_choice in (None, "auto"):
+            tools = copy.deepcopy(caller_tools)
+        else:
+            # TAS owns role-local tool selection. It cannot faithfully honor a
+            # caller-forced choice over the entire three-role program yet.
+            raise HTTPException(status_code=400, detail="Deep Reasoning supports caller tool_choice auto or none")
         secondary_system = namespace.merged_secondary_system_prompt(messages)
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         original_request = str(current["content"])
