@@ -8,6 +8,7 @@ on:
       - 'deep_reasoning_pi_stream.py'
       - 'scripts/qualify_streaming_baseline.py'
       - 'tests/test_audit4*.py'
+      - 'Documentation/Audit5_Remediation_Status.md'
       - '.github/workflows/audit4-candidate.yml'
 
 permissions:
@@ -19,9 +20,9 @@ concurrency:
 
 jobs:
   secured-candidate:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'experimental/independent-audit-remediation'
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'experimental/independent-audit-remediation' || github.head_ref == 'experimental/audit5-remediation')
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       PYTHONUNBUFFERED: '1'
     steps:
@@ -54,6 +55,27 @@ jobs:
         shell: pwsh
         run: |
           python scripts/qualify_streaming_baseline.py --candidate-commit '${{ github.event.pull_request.head.sha }}' --output bench_results/candidate.json 2>&1 | Tee-Object bench_results/candidate.log
+          exit $LASTEXITCODE
+      - name: Checkout pinned Audit 5 baseline for same-host comparison
+        if: github.head_ref == 'experimental/audit5-remediation' && always()
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5b49f9ca529be65f6e56cb03bb081d3a537de5b7
+          path: audit5-baseline
+          persist-credentials: false
+      - name: Measure pinned Audit 5 baseline with identical full suite
+        if: github.head_ref == 'experimental/audit5-remediation' && always()
+        shell: pwsh
+        working-directory: audit5-baseline
+        run: |
+          $revision = (git rev-parse HEAD).Trim()
+          if ($revision -ne '5b49f9ca529be65f6e56cb03bb081d3a537de5b7') { throw 'Incorrect Audit 5 baseline' }
+          $baselineHarness = (Get-FileHash scripts/qualify_streaming_baseline.py -Algorithm SHA256).Hash
+          $candidateHarness = (Get-FileHash ../scripts/qualify_streaming_baseline.py -Algorithm SHA256).Hash
+          if ($baselineHarness -ne $candidateHarness) { throw 'Comparison harness changed; paired evidence requires identical workload code' }
+          python scripts/qualify_streaming_baseline.py --candidate-commit $revision --output ../bench_results/baseline.json 2>&1 | Tee-Object ../bench_results/baseline.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code HEAD --
           exit $LASTEXITCODE
       - name: Verify clean tracked production tree
         if: always()
