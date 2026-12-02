@@ -357,6 +357,15 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
         if obj is not plan[1]:
             return False
         kw, entries = plan[2], plan[3]
+        if not entries:
+            # Ordinary captured state frequently contains no executable
+            # delegates. Still inspect every live key and value; a new
+            # delegate or unusual key must reach full measurement.
+            for key, value in obj.items():
+                if (type(key) is not str or kw
+                        or isinstance(value, (types.FunctionType, types.MethodType))):
+                    return False
+            return True
         current = []
         for key, value in obj.items():
             if type(key) is not str:
@@ -365,8 +374,19 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
                 current.append((key, value))
         if len(current) != len(entries):
             return False
-        return all(key == expected and _matches_shape_plan(value, edge)
-                   for (key, value), (expected, edge) in zip(sorted(current), entries))
+        # Preserve lexical key order and the complete live set of delegates,
+        # but avoid a second list and a generator dispatch per edge.
+        if len(current) > 1:
+            current.sort()
+        for (key, value), (expected, edge) in zip(current, entries):
+            if key != expected:
+                return False
+            if edge[0] == 0:
+                if value is not edge[1]:
+                    return False
+            elif not _matches_shape_plan(value, edge):
+                return False
+        return True
     if tag == 6:
         if (obj is not plan[1] or type(obj) is not plan[2]
                 or isinstance(obj, (types.CodeType, types.FunctionType, types.MethodType))):
@@ -678,16 +698,13 @@ class RuntimeCodeAuthority:
         code_memo: dict = dict(self._sealed_code_transcripts)
         plans = self._sealed_shape_plans
 
-        def selected(scope: str) -> bool:
-            return scopes is None or scope == "shared" or scope in scopes
-
         def record_unavailable(scope: str, exc: RuntimeCodeIntegrityUnavailable) -> None:
             nonlocal measurement_error
             unavailable_scopes.add(scope)
             measurement_error = measurement_error or exc
 
         for slot in self._slots:
-            if not selected(slot.scope):
+            if scopes is not None and slot.scope != "shared" and slot.scope not in scopes:
                 continue
             try:
                 receiver, fn, shape = _resolve(slot.owner, slot.attribute, code_memo, plans)
@@ -702,13 +719,13 @@ class RuntimeCodeAuthority:
                 mismatches.append(slot.name)
                 mismatch_scopes.add(slot.scope)
         for module in self._modules:
-            if not selected(module.scope):
+            if scopes is not None and module.scope != "shared" and module.scope not in scopes:
                 continue
             if sys.modules.get(module.module_name) is not module.original:
                 mismatches.append(module.label)
                 mismatch_scopes.add(module.scope)
         for holder in self._holders:
-            if not selected(holder.scope):
+            if scopes is not None and holder.scope != "shared" and holder.scope not in scopes:
                 continue
             try:
                 current = getattr(holder.owner, holder.attribute, None)
@@ -722,7 +739,7 @@ class RuntimeCodeAuthority:
         if self._sources:
             import jack_source_drift_guard as source
         for item in self._sources:
-            if not selected(item.scope):
+            if scopes is not None and item.scope != "shared" and item.scope not in scopes:
                 continue
             try:
                 observed = source._measure_regular_file(item.path)
@@ -749,7 +766,7 @@ class RuntimeCodeAuthority:
                 mismatches.append(item.label)
                 mismatch_scopes.add(item.scope)
         for table in self._route_tables:
-            if not selected(table.scope):
+            if scopes is not None and table.scope != "shared" and table.scope not in scopes:
                 continue
             try:
                 observed = _route_snapshot(table.app)
@@ -765,7 +782,7 @@ class RuntimeCodeAuthority:
                 mismatches.append(table.label)
                 mismatch_scopes.add(table.scope)
         for item in self._exception_handlers:
-            if not selected(item.scope):
+            if scopes is not None and item.scope != "shared" and item.scope not in scopes:
                 continue
             try:
                 current = _exception_handler_snapshot(item.app, code_memo, plans)
