@@ -9092,7 +9092,28 @@ def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tup
         )
         if any(re.search(pattern, message, re.IGNORECASE) for pattern in patterns):
             found.append(field)
-    return tuple(found)
+    # A single explicit rejection can name a coordinated list of fields.
+    # Match the whole clause, not unrelated mentions or echoed assignments.
+    known = r"(?<![\w])['\"\x60]?(?:id_slot|min_p|stream_options)['\"\x60]?(?![\w])"
+    separator = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
+    names = known + r"(?:" + separator + known + r")+"
+    rejection = r"(?:unknown|unsupported|unrecognized|unexpected|not supported|not allowed|not permitted|extra forbidden)"
+    kind = r"(?:parameters?|fields?|arguments?|options?|keys?|properties|property)"
+    clauses = (
+        rejection + r"\s+(?:" + kind + r"\s*[:=]?\s+)?" + r"(?P<fields>" + names + r")",
+        r"(?P<fields>" + names + r")\s+(?:(?:are|were|is|was)\s+)?" + rejection,
+        r"(?:does not support|doesn't support|cannot accept)\s+(?:" + kind + r"\s+)?" + r"(?P<fields>" + names + r")",
+    )
+    for clause in clauses:
+        match = re.fullmatch(r"\s*" + clause + r"\s*[.!]?\s*", message, re.IGNORECASE)
+        if match:
+            found.extend(
+                name.strip("'\"\x60").lower()
+                for name in re.findall(known, match.group("fields"), re.IGNORECASE)
+                if name.strip("'\"\x60").lower() in allowed
+            )
+            break
+    return tuple(sorted(set(found)))
 
 
 class OpenAICompatibleBackend:

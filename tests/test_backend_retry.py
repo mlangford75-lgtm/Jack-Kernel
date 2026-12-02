@@ -129,6 +129,13 @@ def test_optional_backend_rejection_must_identify_exact_field():
     assert check('{"error":{"param":"min_p","code":"unknown_parameter"}}', payload) == ("min_p",)
     assert check("min_p is unsupported", {**payload, "min_p": 0.05}) == ()
     assert check("unknown parameter min_p_override", payload) == ()
+    assert check("unsupported min_p and stream_options", payload) == ("min_p", "stream_options")
+    assert check("Unknown parameters: 'id_slot', 'min_p', and 'stream_options'.", payload) == (
+        "id_slot", "min_p", "stream_options")
+    assert check("id_slot and stream_options are not supported", payload) == ("id_slot", "stream_options")
+    assert check("unsupported min_p and stream_options", {**payload, "min_p": 0.05}) == ("stream_options",)
+    assert check("unsupported id_slot and stream_options=1", payload) == ("id_slot",)
+    assert check("unsupported request; id_slot and stream_options", payload) == ()
 
 
 def test_optional_retries_preserve_other_fields_in_both_transports(monkeypatch):
@@ -184,6 +191,12 @@ def test_optional_retries_preserve_other_fields_in_both_transports(monkeypatch):
             assert client.requests == [payload,
                 {k:v for k,v in payload.items() if k != "id_slot"},
                 {k:v for k,v in payload.items() if k not in {"id_slot", "min_p"}}]
+            assert disabled == [True]
+            disabled.clear()
+            backend._client = client = SelectiveClient(["unsupported id_slot and stream_options"])
+            await invoke(streamed)
+            assert client.requests == [payload, {k:v for k,v in payload.items()
+                                               if k not in {"id_slot", "stream_options"}}]
             assert disabled == [True]
             disabled.clear()
             backend._client = client = SelectiveClient(["unknown model"])
