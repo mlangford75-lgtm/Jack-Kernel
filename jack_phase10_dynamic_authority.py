@@ -93,6 +93,7 @@ def _material(state, context_type):
         "secondary_system": state.secondary_system,
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
+        "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
         "deferred_retry_payload": getattr(state, "deferred_tool_retry_payload", None),
         "frozen_stage1_history": state.frozen_stage1_history,
         "frozen_stage1_answer": state.frozen_stage1_answer,

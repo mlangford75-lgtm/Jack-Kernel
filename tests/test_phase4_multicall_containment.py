@@ -603,3 +603,67 @@ def test_mixed_batch_retry_payload_is_private_sealed_and_retired(monkeypatch):
         await jack._retire_pending_tool_resume(state)
         assert state.deferred_tool_retry_payload is None
     asyncio.run(run())
+
+
+def test_deferred_policy_identity_is_exact_and_bound_to_denied_proposal():
+    error = "tool call 1 (read): host-owned Phase-4 path policy denied the represented filesystem target"
+    calls = [call("safe-a", "read", {"path": "a.txt"}),
+             call("denied-a", "read", {"path": r"D:\Outside\a.txt"})]
+    key, = kernel._deferred_tool_policy_keys(calls, [error])
+    assert len(key) == 64
+    calls[0] = call("safe-b", "read", {"path": "b.txt"})
+    calls[1]["id"] = "denied-b"
+    assert kernel._deferred_tool_policy_keys(calls, [error]) == (key,)
+    calls[1] = call("denied-c", "read", {"path": r"D:\Outside\b.txt"})
+    assert kernel._deferred_tool_policy_keys(calls, [error]) != (key,)
+    assert kernel._deferred_tool_policy_keys(calls, [
+        "tool call 1 (read): missing required property path",
+        "tool call 2 (read): path policy denied the represented filesystem target",
+    ]) == ("", "")
+
+
+@pytest.mark.parametrize("different_target", [False, True])
+def test_deferred_policy_recovery_uses_sealed_denial_identity(different_target):
+    calls = [call("safe", "read", {"path": r"D:\Projects\Jack\a.txt"}),
+             call("denied", "read", {"path": r"D:\Outside\a.txt"})]
+    jack = kernel.JackQwenKernel(FakeBackend(stage_data(calls)), kernel.CFG)
+    history = [{"role": "user", "content": "Read independent files."}]
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    recovery_token = kernel._TOOL_RECOVERY_STATE.set(None)
+    pending_token = kernel._TOOL_RECOVERY_PENDING.set(None)
+    async def run():
+        data = await jack._run_stage(history, "", active_tool_stage(), usage,
+            tools=tools(), tool_choice="auto", append=False)
+        await jack._register_stage_tool_resume(stage_key=active_tool_stage(),
+            history=history, secondary_system="", usage=usage, tools=tools(),
+            tool_choice="auto", data=data)
+        state = jack._pending_tool_resumes["safe"]
+        key, = state.deferred_tool_policy_keys
+        assert len(key) == 64
+        assert state.withheld_tool_call_ids == ("denied",)
+        jack._pending_authority.verify(state)
+        tracker = kernel.ToolRecoveryState()
+        for _ in range(2):
+            tracker.fail("phase4_withheld_action", "policy denial",
+                         policy_denial=True, policy_key=("f" * 64 if different_target else key))
+        jack._pending_authority.retire(state)
+        state.tool_recovery = tracker
+        jack._pending_authority.register(state)
+        result = [{"role": "tool", "tool_call_id": "safe", "content": "unclassified return"}]
+        if different_target:
+            resumed = jack._pending_tool_resume_history(state, result)
+            assert resumed[-2]["content"] == "unclassified return"
+            assert kernel._TOOL_RECOVERY_STATE.get().consecutive_policy_denials == 1
+        else:
+            with pytest.raises(kernel.ToolRecoveryExhausted) as caught:
+                jack._pending_tool_resume_history(state, result)
+            assert caught.value.state.consecutive_policy_denials == 3
+            assert caught.value.history[-1]["content"] == "unclassified return"
+        state.deferred_tool_policy_keys = ("0" * 64,)
+        with pytest.raises(kernel.DynamicAuthorityUnavailable):
+            jack._pending_authority.verify(state)
+    try:
+        asyncio.run(run())
+    finally:
+        kernel._TOOL_RECOVERY_PENDING.reset(pending_token)
+        kernel._TOOL_RECOVERY_STATE.reset(recovery_token)

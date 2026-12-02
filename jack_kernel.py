@@ -5862,6 +5862,36 @@ def _immutable_path_denial(errors: Iterable[str]) -> bool:
     )
 
 
+def _deferred_tool_policy_keys(
+    calls: List[Dict[str, Any]], errors: List[str],
+) -> Tuple[str, ...]:
+    """Identify exact positively denied proposals, never released siblings.
+
+    The original-batch error index is assigned by the host path partition.
+    A missing or ambiguous index does not establish a replay identity.
+    Store only the digest, not the rejected arguments or target.
+    """
+    keys = []
+    for error in errors:
+        match = re.match(r"^tool call (\d+) \(", error)
+        key = ""
+        if match is not None and _immutable_path_denial([error]):
+            index = int(match.group(1))
+            if index < len(calls):
+                call = calls[index]
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict):
+                    args = function.get("arguments")
+                    try:
+                        args = json.loads(args) if isinstance(args, str) else args
+                    except (TypeError, ValueError):
+                        pass
+                    key = _sha256_text(json.dumps(
+                        [function.get("name"), args], sort_keys=True, ensure_ascii=True))
+        keys.append(key)
+    return tuple(keys)
+
+
 def _tool_rejection_notice(
     errors: Iterable[str],
     stage_name: str,
@@ -10561,6 +10591,7 @@ class PendingToolResume:
     frozen_stage1_history: Optional[List[Dict[str, Any]]] = None
     frozen_stage1_answer: Optional[str] = None
     tool_recovery: Optional[ToolRecoveryState] = None
+    deferred_tool_policy_keys: Tuple[str, ...] = ()
 
 
 class RuntimeActivityTracker:
@@ -11026,6 +11057,7 @@ class JackQwenKernel:
         msg.pop("_jack_phase4_withheld_tool_call_ids", None)
         msg.pop("_jack_phase4_deferred_tool_rejection_errors", None)
         msg.pop("_jack_private_deferred_tool_retry_payload", None)
+        msg.pop("_jack_private_deferred_tool_policy_keys", None)
         if msg.get("tool_calls"):
             proposed_calls = list(msg.get("tool_calls") or [])
             allowed_calls, path_authorization_errors = (
@@ -11037,6 +11069,8 @@ class JackQwenKernel:
                 proposed_calls, schema_siblings if schema_siblings is not None else proposed_calls,
                 path_authorization_errors,
             )
+            deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
+                proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
             if path_authorization_errors:
                 if not allowed_calls:
@@ -11095,6 +11129,7 @@ class JackQwenKernel:
                     path_authorization_errors
                 )
                 msg["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
+                msg["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
 
         if (msg.get("tool_calls") and self.cfg.loop_detector_enabled
                 and self.cfg.tool_cycle_mode == "enforce"
@@ -11818,6 +11853,7 @@ class JackQwenKernel:
         message.pop("_jack_phase4_withheld_tool_call_ids", None)
         message.pop("_jack_phase4_deferred_tool_rejection_errors", None)
         message.pop("_jack_private_deferred_tool_retry_payload", None)
+        message.pop("_jack_private_deferred_tool_policy_keys", None)
         if message.get("tool_calls"):
             proposed_calls = list(message.get("tool_calls") or [])
             allowed_calls, path_authorization_errors = (
@@ -11829,6 +11865,8 @@ class JackQwenKernel:
                 proposed_calls, schema_siblings if schema_siblings is not None else proposed_calls,
                 path_authorization_errors,
             )
+            deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
+                proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
             if path_authorization_errors:
                 if not allowed_calls:
@@ -11899,6 +11937,7 @@ class JackQwenKernel:
                     path_authorization_errors
                 )
                 message["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
+                message["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
 
         # The empty-stream retry may propose tools, but must not replay an
         # already completed mutation under a fresh tool-call ID.
@@ -12796,6 +12835,12 @@ class JackQwenKernel:
                 status_code=500,
                 detail="Jack checkpoint provenance overlaps released and withheld tool_call ids.",
             )
+        deferred_policy_keys = msg.pop("_jack_private_deferred_tool_policy_keys", ())
+        if (not isinstance(deferred_policy_keys, tuple) or not withheld_ids
+                or len(deferred_policy_keys) != len(deferred_errors)
+                or any(not isinstance(key, str) or (key and not re.fullmatch(r"[0-9a-f]{64}", key))
+                       for key in deferred_policy_keys)):
+            deferred_policy_keys = ()
         retry_payload = msg.pop("_jack_private_deferred_tool_retry_payload", None)
         if (not withheld_ids or not deferred_errors or not isinstance(retry_payload, str)
                 or len(retry_payload) > _TOOL_RETRY_PAYLOAD_MAX_BYTES):
@@ -12815,6 +12860,7 @@ class JackQwenKernel:
             deferred_tool_rejection_errors=deferred_errors,
             withheld_tool_call_ids=withheld_ids,
             deferred_tool_retry_payload=retry_payload,
+            deferred_tool_policy_keys=deferred_policy_keys,
         )
         async with self._pending_tool_resume_lock:
             await self._expire_pending_tool_resumes_locked()
@@ -13107,6 +13153,8 @@ class JackQwenKernel:
                         "phase4_withheld_action" if path_notice else "schema_withheld_action", error,
                         call_id=f"{state.resume_id}:withheld:{index}",
                         policy_denial=path_denial,
+                        policy_key=(state.deferred_tool_policy_keys[index]
+                                    if path_denial and index < len(state.deferred_tool_policy_keys) else ""),
                     )
                 if tracker.exhausted:
                     raise ToolRecoveryExhausted(
