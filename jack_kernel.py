@@ -19178,6 +19178,125 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
         cfg["log_reasoning"] = False
 
 
+def _probe_backend_models(base: str, headers: Dict[str, str], *,
+                          local_discovery: bool = False) -> Tuple[str, List[str]]:
+    """Read-only preflight; no redirects or generation."""
+    try:
+        with httpx.Client(timeout=2.0, follow_redirects=False,
+                          trust_env=not local_discovery) as client:
+            with client.stream("GET", base.rstrip("/") + "/models", headers=headers) as response:
+                if response.status_code in (401, 403):
+                    return "authentication required or rejected", []
+                if response.status_code != 200:
+                    return f"HTTP {response.status_code}", []
+                raw = bytearray()
+                for chunk in response.iter_bytes(chunk_size=65536):
+                    raw.extend(chunk)
+                    if len(raw) > 1024 * 1024:
+                        return "model metadata too large", []
+                payload = json.loads(raw)
+    except (httpx.ConnectError, httpx.TimeoutException):
+        return "unreachable", []
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError):
+        return "model discovery unavailable", []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return "not an OpenAI-compatible model list", []
+    models = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id")
+        if item.get("owned_by") == "jack-kernel" or model_id == "jack-kernel":
+            return "another Jack endpoint (not an inference backend)", []
+        if isinstance(model_id, str) and model_id.strip() and model_id not in models:
+            models.append(model_id)
+    if data and not models:
+        return "model list contains no usable identifiers", []
+    return "available", models
+
+
+def _discover_local_backends(cfg: Dict[str, Any]) -> List[Tuple[str, str, List[str]]]:
+    """Probe only known loopback presets, never arbitrary hosts or ports."""
+    from urllib.parse import urlsplit
+
+    configured = str(cfg.get("backend_base_url") or "").strip().rstrip("/")
+    candidates = [(key, preset["base_url"]) for key, preset in BACKEND_PRESETS.items()]
+    candidates.append(("jan", "http://127.0.0.1:6767/v1"))
+    found = []
+    for key, base in candidates:
+        # Preset ports are hints, not authenticated server identities.
+        # Avoid Jack's listener and never forward old backend credentials.
+        if (base == configured or urlsplit(base).port == int(cfg["port"])
+                or _profile_env_api_key(key)):
+            continue
+        status, models = _probe_backend_models(base, {}, local_discovery=True)
+        if status == "available" and models:
+            found.append((key, base, models))
+    return found
+
+
+def _prepare_backend_for_start(cfg: Dict[str, Any]) -> bool:
+    """Offer recovery only at launcher startup, before any serving child."""
+    base = str(cfg.get("backend_base_url") or "").strip().rstrip("/")
+    status, models = _probe_backend_models(base, _backend_headers_from_cli(cfg))
+    if status == "available":
+        if not models:
+            print("Backend reachable but reports no models. Load the intended model before inference.")
+        return True
+    print(f"Configured backend preflight: {status}.")
+    print("Looking for compatible servers at known local backend ports...")
+    choices = _discover_local_backends(cfg)
+    for index, (profile, url, model_ids) in enumerate(choices, 1):
+        print(f"  {index}) {BACKEND_PRESETS[profile]['short_label']} candidate at {url}"
+              f" ({len(model_ids)} advertised models)")
+    if not choices:
+        print("No compatible alternative discovered. Check Model Selection (2) or Test backend (7).")
+    print("  0) Keep the configured backend and start anyway")
+    print("  B) Return to launcher without starting")
+    try:
+        selection = _cli_input("Select backend explicitly [B]: ").strip().lower()
+    except EOFError:
+        # Scripted starts have no authority to choose a different backend.
+        print("No selection supplied; keeping the configured backend for this launch.")
+        return True
+    except _ReturnToMainMenu:
+        return False
+    if selection == "0":
+        return True
+    if not selection.isdecimal() or not 1 <= int(selection) <= len(choices):
+        return False
+    profile, url, model_ids = choices[int(selection) - 1]
+    candidate = copy.deepcopy(cfg)
+    _apply_backend_preset(candidate, profile)
+    candidate["backend_base_url"] = url
+    candidate["backend_context_length"] = 0
+    # Preserve LM Studio's existing loaded-instance resolver; its generic
+    # model list may include downloaded models and embedding models.
+    if profile != "lmstudio":
+        print("Select the intended model from this candidate:")
+        for index, model_id in enumerate(model_ids, 1):
+            print(f"  {index}) {ascii(model_id[:200])}")
+        try:
+            selected_model = _cli_input("Model number [B to cancel]: ").strip()
+        except (EOFError, _ReturnToMainMenu):
+            return False
+        if not selected_model.isdecimal() or not 1 <= int(selected_model) <= len(model_ids):
+            return False
+        candidate["backend_model"] = model_ids[int(selected_model) - 1]
+    else:
+        print("LM Studio will resolve only the currently loaded LLM; ambiguous selection requires Model Selection.")
+    print("Switching backend clears old backend credentials and context override; Jack's agent endpoint stays unchanged.")
+    try:
+        confirmed = _cli_input("Use this backend? [y/N]: ").strip().lower()
+    except (EOFError, _ReturnToMainMenu):
+        return False
+    if confirmed not in {"y", "yes"}:
+        return False
+    cfg.update(candidate)
+    return True
+
+
 def _test_backend(cfg: Dict[str, Any]) -> None:
     preset = _backend_preset(cfg)
     name = preset["short_label"]
@@ -19302,8 +19421,15 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
         print("Backend endpoint is not configured. Use option 2 first.")
         return
     try:
+        # Validate existing security settings before making any network probe.
         env = _config_to_env(cfg)
-        _save_cli_config(cfg)
+        candidate = copy.deepcopy(cfg)
+        if not _prepare_backend_for_start(candidate):
+            return
+        if candidate != cfg:
+            env = _config_to_env(candidate)
+        _save_cli_config(candidate)
+        cfg.update(candidate)
     except (RuntimeError, OSError):
         print("Security configuration could not be validated or saved; Kernel start refused.")
         return
