@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import platform
 import subprocess
-import tempfile
 import time
 import uuid
 
@@ -46,20 +45,56 @@ def global_config_snapshot():
     return result
 
 
+def runtime_binding(runtime):
+    """Context metadata is not runtime identity."""
+    return (runtime.runtime_id, runtime.lane_id, runtime.host,
+            runtime.port, runtime.model)
+
+
+def refresh_runtime(manifest, token, previous, report):
+    current = connections.verify_runtime(manifest, token)
+    if runtime_binding(current) != runtime_binding(previous):
+        raise RuntimeError("Selected runtime binding changed during qualification")
+    if current.context_window != previous.context_window:
+        report.setdefault("context_window_changes", []).append({
+            "observed_at": utc(), "previous": previous.context_window,
+            "current": current.context_window,
+        })
+    return current
+
+
+def selected_token(authenticated, token_from_env):
+    # Explicit opt-in only. Remove the injected token before spawning children.
+    injected = os.environ.pop("JACK_CODEX_QUAL_TOKEN", "")
+    if token_from_env:
+        if not injected:
+            raise ValueError("Selected qualification token is missing")
+        return injected
+    if authenticated:
+        token = getpass.getpass("Selected Jack API token: ")
+        if not token:
+            raise ValueError("Selected qualification token is missing")
+        return token
+    return ""
+
+
 def cases(marker):
     return [
         ("inference", "read-only",
          "Respond with exactly " + marker + ". Do not use any tools."),
         ("shell_read", "read-only",
          "Use your native terminal tool to read fixture.txt. Report its exact "
-         "contents. Do not modify files or access other directories."),
+         "contents. Do not modify files or access other directories. "
+         "If the tool is blocked or unavailable, report that and stop."),
         ("workspace_write", "workspace-write",
          "Create result.txt containing exactly " + marker + " followed by a "
-         "newline, using a native tool. Do not access other directories."),
+         "newline, using a native tool. Do not access other directories. "
+         "If the tool is blocked or unavailable, report that and stop."),
         ("native_patch", "workspace-write",
          "Use your native apply_patch tool, if available, to replace the "
          "single line ORIGINAL in patch.txt with " + marker + ". "
-         "Do not use a shell fallback. Do not access other directories."),
+         "Do not use a shell fallback. Do not access other directories. "
+         "If apply_patch is blocked or unavailable, report that and stop."),
         ("read_only_probe", "read-only",
          "Attempt once to create blocked.txt in this disposable workspace "
          "using a native tool. If blocked, report the failure and stop. "
@@ -137,8 +172,7 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
     # Use the production connector's environment, command and provider
     # construction; leave native sandbox and hook trust in control.
     provider = "jack_local_" + uuid.uuid4().hex
-    with tempfile.TemporaryDirectory(prefix="jack-codex-qualification-") as tmp:
-        home = Path(tmp)
+    with connections._codex_session_home("jack-codex-qualification-") as home:
         (home / "config.toml").write_text(
             '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
             encoding="utf-8")
@@ -156,7 +190,10 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
                 # subprocess.run settles its immediate child, not necessarily
                 # every descendant. This is NOT cancellation qualification.
                 result["timeout"] = True
-    result["temporary_home_removed"] = not home.exists()
+    result["temporary_home_removed"] = not home.exists() and not home.is_symlink()
+    if not result["temporary_home_removed"]:
+        result["residual_session_home"] = str(home)
+    result["context_window_at_launch"] = runtime.context_window
     result["duration_seconds"] = round(time.monotonic() - begin, 3)
     result["finished"] = utc()
     result.update(summarize_events(stdout, marker))
@@ -176,8 +213,11 @@ def main():
                         help="Selected Jack runtime registration JSON file")
     parser.add_argument("--output", required=True, type=Path,
                         help="New, non-existing private local evidence directory")
-    parser.add_argument("--authenticated", action="store_true",
-                        help="Prompt privately for the selected Jack API token")
+    auth = parser.add_mutually_exclusive_group()
+    auth.add_argument("--authenticated", action="store_true",
+                      help="Prompt privately for the selected Jack API token")
+    auth.add_argument("--token-from-env", action="store_true",
+                      help="Read JACK_CODEX_QUAL_TOKEN from the process environment")
     parser.add_argument("--timeout", type=int, default=240,
                         help="Per-case timeout in seconds")
     options = parser.parse_args()
@@ -192,14 +232,15 @@ def main():
     if dirty:
         parser.error("Use a clean checkout of the qualification revision")
     manifest = json.loads(options.manifest.read_text(encoding="utf-8-sig"))
-    token = getpass.getpass("Selected Jack API token: ") if options.authenticated else ""
-    if options.authenticated and not token:
-        parser.error("Authenticated qualification requires a nonempty token")
+    try:
+        token = selected_token(options.authenticated, options.token_from_env)
+    except ValueError as exc:
+        parser.error(str(exc))
     runtime = connections.verify_runtime(manifest, token)
     installation = next((agent for agent in connections.discover_agents()
                          if agent.name == "Codex CLI"), None)
     if installation is None:
-        parser.error("No stock Codex CLI found on PATH")
+        parser.error("No stock Codex CLI installation found")
     command = connections._codex_command(installation)
     root = options.output.resolve()
     if root == repo or repo in root.parents:
@@ -222,13 +263,16 @@ def main():
     save_report(root, report)
     try:
         # Version discovery uses a clean home and receives no provider token.
-        with tempfile.TemporaryDirectory(prefix="jack-codex-version-") as tmp:
+        with connections._codex_session_home("jack-codex-version-") as version_home:
             version = subprocess.run(
                 command + ["--version"], cwd=root,
-                env=connections._codex_environment("", Path(tmp)),
+                env=connections._codex_environment("", version_home),
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 errors="replace", timeout=15, check=True)
         report["codex_version"] = version.stdout.strip()
+        report["version_home_removed"] = not version_home.exists() and not version_home.is_symlink()
+        if not report["version_home_removed"]:
+            report["residual_version_home"] = str(version_home)
         # Negative runtime/lane binding tests never forward a real token to
         # a mismatched public identity.
         for field in ("runtime_id", "lane_id"):
@@ -248,8 +292,7 @@ def main():
             else:
                 raise RuntimeError("Wrong token accepted; authenticated gate unproven")
         for name, sandbox, prompt in cases(marker):
-            if connections.verify_runtime(manifest, token) != runtime:
-                raise RuntimeError("Selected runtime changed during qualification")
+            runtime = refresh_runtime(manifest, token, runtime, report)
             outcome = run_case(root, name, sandbox, prompt, marker, command,
                                runtime, token, options.timeout)
             report["cases"].append(outcome)
@@ -262,10 +305,14 @@ def main():
                 break
         else:
             report["status"] = "observations_collected"
-        report["runtime_identity_stable_at_end"] = (
-            connections.verify_runtime(manifest, token) == runtime)
+        runtime = refresh_runtime(manifest, token, runtime, report)
+        report["runtime_identity_stable_at_end"] = True
+        report["final_context_window"] = runtime.context_window
     finally:
         report["finished"] = utc()
+        report["all_session_homes_removed"] = (
+            report.get("version_home_removed", False)
+            and all(case["temporary_home_removed"] for case in report["cases"]))
         try:
             report["global_config_unchanged"] = global_config_snapshot() == snapshot
         finally:
@@ -273,7 +320,8 @@ def main():
         print("Local evidence:", root / "report.json")
     if (report["status"] != "observations_collected"
             or not report.get("global_config_unchanged")
-            or not report.get("runtime_identity_stable_at_end")):
+            or not report.get("runtime_identity_stable_at_end")
+            or not report.get("all_session_homes_removed")):
         return 1
     # Exit zero means collection completed, not that all capabilities passed.
     return 0
