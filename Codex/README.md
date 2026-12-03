@@ -55,3 +55,29 @@ that Codex's native tools are gated by Jack at execution time.
    separate live verification.
 
 Reference: https://learn.chatgpt.com/docs/config-file/config-reference
+
+## Local live evidence runner
+
+From a fresh clean checkout with stock Codex on PATH and a secured Jack
+runtime already running, use:
+
+    python -m Codex.qualify_cli --manifest PATH_TO_RUNTIME_MANIFEST --output PATH_TO_NEW_PRIVATE_DIRECTORY
+
+Add `--authenticated` for token-protected runtimes; the token is prompted
+without echo and is not passed on the command line. Output must be outside
+the repository, under an existing private parent. Run only on a disposable
+test host or trusted local environment. Each case gets an independent
+workspace and temporary Codex home. Noninteractive approval is set to
+never, with read-only or workspace-write sandbox; no unrestricted sandbox
+or approval escalation is requested. Managed policy remains authoritative.
+
+The runner records version, revision, runtime identity, native JSONL events,
+filesystem checks and global configuration comparison. Raw stderr and events
+may contain sensitive diagnostics: retain locally, review before sharing.
+Exit zero means evidence collection completed, not qualification passed.
+Correlate each case's timestamp and marker with the selected Jack runtime's
+Responses records before awarding L0. A missing tool attempt is inconclusive,
+not successful sandbox denial. Native tool results do not establish L2.
+Timeout stops the run; inspect for surviving descendants before restarting.
+Cancellation, multi-turn/compaction, hook coverage, port fallback and Desktop
+remain separate live cases. No global hook configuration is installed.
