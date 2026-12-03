@@ -18017,6 +18017,8 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "output_budget_tokens": 100000,
     "backend_context_length": 0,
     "context_monitor_enabled": True,
+    "harness_name": "",
+    "harness_workspace": "",
     "max_concurrent_requests": 1,
     "seed": "",
     "qwen_control_shape": "template_kwargs",
@@ -18784,6 +18786,9 @@ def _print_header(
     print(_status_value("Orchestration protocol", "v2  [run-bound IDs + sequence + replay]"))
     print(_status_value("Event replay buffer", f"{ORCHESTRATION_EVENTS.replay_limit} events"))
     print(_status_value("Build agent bridge", _build_agent_bridge_display()))
+    print(_status_value("Harness", cfg.get("harness_name") or "NONE (server only)"))
+    if cfg.get("harness_name"):
+        print(_status_value("Workspace", cfg.get("harness_workspace") or "NOT CONFIGURED"))
     print(_status_value("Listen address", f"{cfg['host']}:{cfg['port']}"))
     print(_status_value("Virtual model", cfg['virtual_model']))
     print(_status_value("Preserve thinking", "ON" if cfg.get("preserve_thinking", True) else "OFF"))
@@ -19531,6 +19536,27 @@ def _server_command() -> List[str]:
 
 
 def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
+    from jack_agent_connections import discover_agents, run_managed_harness
+
+    installation = None
+    workspace = None
+    harness = cfg.get("harness_name") or ""
+    if harness:
+        installation = next((item for item in discover_agents()
+                             if item.name == harness and item.name in {"Pi", "Codex CLI"}), None)
+        if installation is None:
+            print("Selected harness unavailable. Reconfigure Harness Launcher or select server only.")
+            return
+        try:
+            raw = cfg.get("harness_workspace")
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError("Workspace required")
+            workspace = Path(raw).expanduser().resolve(strict=True)
+            if not workspace.is_dir():
+                raise ValueError("Workspace required")
+        except (OSError, ValueError, RuntimeError):
+            print("Selected workspace unavailable. Reconfigure Harness Launcher.")
+            return
     if not str(cfg.get("backend_base_url") or "").strip():
         print()
         print("Backend endpoint is not configured. Use option 2 first.")
@@ -19580,33 +19606,52 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
     print(f"Loop Detector    : {'ON' if cfg.get('loop_detector_enabled', True) else 'OFF'} / {cfg.get('loop_detector_repetitions', 12)} repetitions")
     print(f"Reasoning budget : {cfg.get('reasoning_budget_tokens', 100000):,} estimated tokens" if cfg.get("reasoning_budget_tokens", 100000) else "Reasoning budget : OFF")
     print(f"Output budget    : {cfg.get('output_budget_tokens', 100000):,} estimated tokens" if cfg.get("output_budget_tokens", 100000) else "Output budget    : OFF")
-    print("Press Ctrl+C to stop the server and return to the launcher.")
+    if installation is not None:
+        print(f"Harness        : {installation.name}")
+        print(f"Workspace      : {workspace}")
+        print("Starting the selected harness after secured Jack is ready.")
+        print("Exit the harness to stop this Jack runtime and return to the launcher.")
+    else:
+        print("Press Ctrl+C to stop the server and return to the launcher.")
     print()
     try:
-        subprocess.run(_server_command(), env=env, check=False)
+        if installation is None:
+            subprocess.run(_server_command(), env=env, check=False)
+        else:
+            code = run_managed_harness(
+                _server_command(), env, installation, workspace,
+                _runtime_registry_root(), str(cfg.get("api_key") or ""),
+                Path(__file__).resolve().parent)
+            print(f"{installation.name} session ended (exit code {code}).")
     except KeyboardInterrupt:
         pass
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        print("Harness session could not be established. Check the runtime log, installation and workspace.")
+
 
 
 def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
-    """Connect to an explicitly selected, already-running local Jack runtime."""
-    from jack_agent_connections import (
-        discover_agents, discover_live_runtimes, launch_codex, launch_pi, verify_runtime,
-    )
+    """Select a stock harness and workspace for the next Kernel start."""
+    from jack_agent_connections import discover_agents
 
     installations = discover_agents()
     print("\nHarness Launcher")
-    print("Stock agents remain independently installed. No extension installation is required.")
-    if not installations:
-        print("No supported agent executables were found on PATH.")
-        return
+    print("Stock harnesses remain independently installed.")
+    print(f"Selected: {cfg.get('harness_name') or 'NONE (server only)'}")
+    if cfg.get("harness_name"):
+        print(f"Workspace: {cfg.get('harness_workspace') or 'NOT CONFIGURED'}")
     for index, installation in enumerate(installations, 1):
         availability = {"Pi": "portable Pi candidate",
                         "Codex CLI": "experimental inference only"}.get(
                             installation.name, "detected; adapter not implemented")
         print(f"  {index}  {installation.name} [{availability}]")
+    print("  N  None (server only)")
     print("  0  Back")
-    choice = _cli_input("Harness: ").strip()
+    choice = _cli_input("Harness: ").strip().lower()
+    if choice == "n":
+        cfg.update(harness_name="", harness_workspace="")
+        print("Harness disabled. Start Kernel will run the inference server only.")
+        return
     if not choice.isascii() or not choice.isdecimal() or len(choice) > 4:
         return
     selected = int(choice)
@@ -19614,65 +19659,26 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
         return
     installation = installations[selected - 1]
     if installation.name not in {"Pi", "Codex CLI"}:
-        print("This agent is detected, but its connection adapter is not implemented.")
+        print("This harness is detected, but its connection adapter is not implemented.")
         return
-
-    # Choose the workspace before selecting a running Jack instance.
     raw = _cli_input("Workspace directory (0 Back): ").strip()
     if not raw or raw == "0":
         return
     try:
         workspace = Path(raw.strip('"')).expanduser().resolve(strict=True)
         if not workspace.is_dir():
-            print("Select an existing workspace directory.")
-            return
+            raise ValueError("Workspace required")
     except (OSError, ValueError, RuntimeError):
         print("Select an existing workspace directory.")
         return
+    if installation.name == "Codex CLI":
+        print("Experimental inference only: native sandbox and approvals remain active.")
+        print("Jack executor admission is NOT qualified for Codex native tools.")
+        print("Use a disposable workspace; the temporary Codex home does not inherit personal settings.")
+    cfg.update(harness_name=installation.name, harness_workspace=str(workspace))
+    print(f"Configured {installation.name} / {workspace}")
+    print("Select 1 Start Kernel to start Jack and connect this harness.")
 
-    runtimes = discover_live_runtimes(_list_runtime_manifests())
-    if not runtimes:
-        print("No running Jack runtime was found. Start Kernel in another terminal first.")
-        return
-    print("Select the running Jack instance (the actual endpoint may differ from the preferred port):")
-    for index, item in enumerate(runtimes, 1):
-        endpoint = item.get("endpoint") or {}
-        if not isinstance(endpoint, dict):
-            endpoint = {}
-        print(f"  {index}  {item.get('runtime_id')}  {endpoint.get('actual_host')}:{endpoint.get('actual_port')}")
-    print("  0  Back")
-    choice = _cli_input("Runtime: ").strip()
-    if not choice.isascii() or not choice.isdecimal() or len(choice) > 4:
-        return
-    selected = int(choice)
-    if not 1 <= selected <= len(runtimes):
-        return
-    token = str(cfg.get("api_key") or "")
-    try:
-        runtime = verify_runtime(runtimes[selected - 1], token)
-        print(f"Connecting {installation.name} to {runtime.runtime_id} / {runtime.model}.")
-        print(f"Workspace: {workspace}")
-        if installation.name == "Pi":
-            print("This clean-test connection uses session-local Pi settings and does not start a private worker.")
-        else:
-            print("Experimental Codex inference only: native sandbox and approvals remain active.")
-            print("Jack executor admission is NOT qualified for Codex native tools.")
-            print("Use a disposable workspace; the temporary Codex home does not inherit personal settings.")
-        if _cli_input(f"Launch {installation.name}? [y/N]: ").strip().lower() not in {"y", "yes"}:
-            return
-        # Reverify the chosen identity immediately before launch.
-        runtime = verify_runtime(runtimes[selected - 1], token)
-        if installation.name == "Pi":
-            code = launch_pi(installation, runtime, _runtime_registry_root(), workspace,
-                             token, Path(__file__).resolve().parent)
-        else:
-            code = launch_codex(installation, runtime, workspace, token)
-        print(f"{installation.name} session ended (exit code {code}).")
-    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
-        # Never print exception text that may contain credentials or payloads.
-        print("Agent connection could not be established. Check the selected runtime, Jack API key, agent installation and workspace.")
-    except KeyboardInterrupt:
-        print("\nAgent connection interrupted.")
 
 
 def _print_main_menu_options() -> None:
