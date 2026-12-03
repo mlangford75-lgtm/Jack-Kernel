@@ -125,6 +125,8 @@ This is a correctness repair discovered during live cancellation acceptance; it 
 
 Cancellation is best-effort and becomes visible immediately. Physical settlement is distinct. Until the cancelled control run reaches `agent_settled`, a new controlled task is rejected. A queued cancelled private marker is swallowed at the exact input boundary rather than beginning model cognition.
 
+If the positively correlated `before_agent_start` context reports that startup is busy, the bridge may request an abort at that boundary. Older Pi versions retain the existing `agent_start` abort fallback. A cancelled, armed start with no low-level run is retired only when Pi reports an aborted final settlement and no unrelated run is open. No timeout, idle sample alone, or generic event proves settlement. A preparation failure that produces no authoritative lifecycle event remains unresolved; do not admit overlapping controlled work.
+
 This explicit run-control cancellation is separate from an HTTP client transport disconnect. Client disconnect alone is not cognition-cancellation authority.
 
 ## Authority boundary
@@ -135,3 +137,9 @@ Jack Orchestrator is a separate cognition-only supervisory client. It should use
 - supervision: `http://127.0.0.1:8001/jack/orchestration`
 
 The private bridge at `127.0.0.1:8013`, its `controlToken`, backend endpoints, and Primary Pi mutable state remain behind Jack.
+
+### Native edit comparative experiment
+
+Set `JACK_PI_NATIVE_EDIT_EXPERIMENT=1` in the local Pi worker environment to allow the registered native edit tool when already selected. The experiment retains the normal Kernel stage, credential, path and executor-admission protections; a denied or stale call remains blocked. Unset the variable (or set it to `0`) to restore the current native-only restriction. Third-party editors and independently disabled tools retain their existing behavior. Do not promote this experiment to a default without representative targeted-edit versus rewrite measurements.
+
+The experiment issues one non-blocking correction advisory after two consecutive explicitly reported native exact-text failures for the same represented target. Jack verifies the pending call identity and Pi executor context before using the classification. Unknown or unrelated results interrupt this advisory sequence. The classification depends on the installed Pi version's recognizable error format; unrecognized errors retain normal tool recovery. It grants no authority and does not remove edit from the tool surface.

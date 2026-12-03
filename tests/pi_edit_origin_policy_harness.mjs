@@ -17,7 +17,10 @@ process.env.JACK_PI_JACK_RUNTIME_ID = "runtime-edit-policy";
 delete process.env.JACK_PI_JACK_URL;
 delete process.env.JACK_PI_JACK_TOKEN;
 
+delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
 const admission = [];
+let admissionOutcome = "ALLOW";
+let admissionStatus = 200;
 const server = http.createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/health") {
@@ -31,7 +34,8 @@ const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     admission.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    res.end(JSON.stringify({ outcome: "ALLOW", contract_applied: true }));
+    res.statusCode = admissionStatus;
+    res.end(JSON.stringify({ outcome: admissionOutcome, contract_applied: true }));
   } else { res.statusCode = 404; res.end("{}"); }
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -56,7 +60,8 @@ const { default: install } = await import(pathToFileURL(modulePath).href);
 await install(pi);
 const start = handlers.get("before_agent_start")[0];
 const call = handlers.get("tool_call")[0];
-const jackCtx = {model:{provider:"jack-kernel"},cwd:"D:\\Projects"};
+const jackCtx = {model:{provider:"jack-kernel"},cwd:"D:\\Projects",
+  sessionManager:{getSessionId:()=>"edit-test-session"}};
 const otherCtx = {model:{provider:"other"},cwd:"D:\\Projects"};
 const editRequest = {toolName:"edit",toolCallId:"edit-1",input:{path:"file.py",oldText:"a",newText:"b"}};
 
@@ -133,5 +138,72 @@ toolSource="extension";
 toolPath="~/.pi/agent/extensions/alternative-editor.ts";
 await start({},jackCtx);
 assert.equal(active.includes("edit"),true,"third-party replacement remains available");
+// Enable native edit only through the local experiment switch. Previously
+// hidden tools are restored, but independently disabled tools are not added.
+toolSource="builtin";
+toolPath="<builtin:edit>";
+await start({},jackCtx);
+assert.equal(active.includes("edit"),false);
+process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT="1";
+const experimentEvent = {systemPromptOptions:{promptGuidelines:["Original guideline"]}};
+assert.equal(await start(experimentEvent,jackCtx),undefined);
+assert.deepEqual(experimentEvent.systemPromptOptions.promptGuidelines,["Original guideline"]);
+assert.equal(active.includes("edit"),true);
+assert.equal(await call(editRequest,jackCtx),undefined);
+assert.equal(await call({...editRequest,toolCallId:"edit-2"},jackCtx),undefined);
+assert.equal(admission.length,6);
+const endHandlers = handlers.get("tool_execution_end");
+const beforeRequest = handlers.get("before_provider_request")[0];
+const mismatch = {toolName:"edit",toolCallId:"edit-2",isError:true,
+  result:{content:[{type:"text",text:"Could not find the exact text in file.py. The old text must match exactly including all whitespace and newlines."}]}};
+// Exercise only the outcome handler; lifecycle telemetry is tested separately.
+endHandlers[endHandlers.length-1](mismatch,jackCtx);
+const payload = {messages:[{role:"tool",tool_call_id:"edit-2",content:"unchanged result"}]};
+assert.equal(beforeRequest({payload},jackCtx).messages[0].jack_native_edit_match_failure,true);
+assert.equal(beforeRequest({payload},jackCtx).messages[0].content,"unchanged result");
+assert.deepEqual(beforeRequest({payload},jackCtx).messages[0],{
+  ...payload.messages[0],is_error:true,jack_native_edit_match_failure:true
+});
+const ordinaryPayload = {messages:[
+  {role:"tool",tool_call_id:"plain-failure",content:"all done"},
+  {role:"tool",tool_call_id:"plain-success",content:"ERROR in documentation"},
+  {role:"tool",tool_call_id:"plain-unknown",content:"error"},
+]};
+const outcomeHandler = endHandlers[endHandlers.length-1];
+outcomeHandler({toolName:"read",toolCallId:"plain-failure",isError:true},jackCtx);
+outcomeHandler({toolName:"read",toolCallId:"plain-success",isError:false},jackCtx);
+outcomeHandler({toolName:"read",toolCallId:"plain-unknown"},jackCtx);
+assert.deepEqual(beforeRequest({payload:ordinaryPayload},jackCtx).messages,[
+  {...ordinaryPayload.messages[0],is_error:true},
+  {...ordinaryPayload.messages[1],is_error:false},
+  ordinaryPayload.messages[2],
+],"explicit host outcomes must survive unchanged, irrespective of result text");
+assert.equal(beforeRequest({payload:ordinaryPayload},otherCtx),undefined);
+assert.equal(beforeRequest({payload:ordinaryPayload},{...jackCtx,
+  sessionManager:{getSessionId:()=>"different-session"}}),undefined);
+
+assert.equal(beforeRequest({payload:{messages:[{role:"tool",tool_call_id:"edit-1"}]}},jackCtx),undefined);
+endHandlers[endHandlers.length-1]({...mismatch,toolCallId:"unadmitted"},jackCtx);
+const unadmitted = beforeRequest({payload:{messages:[{role:"tool",tool_call_id:"unadmitted"}]}},jackCtx);
+assert.equal(unadmitted.messages[0].jack_native_edit_match_failure,undefined);
+admissionStatus=409;
+assert.equal((await call({...editRequest,toolCallId:"stale-edit"},jackCtx))?.block,true);
+admissionStatus=200;
+admissionOutcome="HARD_INTERRUPT";
+let aborted=0;
+const forbidden=await call({...editRequest,toolCallId:"forbidden-edit"},{...jackCtx,abort:()=>aborted++});
+assert.equal(forbidden?.block,true);
+assert.equal(aborted,1);
+admissionOutcome="ALLOW";
+active=active.filter(name=>name!=="edit");
+await start({},jackCtx);
+assert.equal(active.includes("edit"),false,"experiment must not grant independently disabled edit");
+delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
+active.push("edit");
+await start({},jackCtx);
+assert.equal(active.includes("edit"),false);
+const count=admission.length;
+assert.equal((await call(editRequest,jackCtx))?.block,true);
+assert.equal(admission.length,count,"rollback restores existing native suppression");
 await new Promise(resolve=>server.close(resolve));
 console.log("Pi edit source policy harness: PASS");

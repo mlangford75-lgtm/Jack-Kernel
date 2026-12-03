@@ -215,3 +215,96 @@ def test_manifest_cannot_be_resealed_and_labels_are_explicit():
                                  holder=owner, attribute="policy")
     with pytest.raises(PolicyIntegrityUnavailable):
         guard.verify_for("unregistered")
+
+
+@pytest.mark.parametrize("kind,factory", [
+    ("path", path_policy), ("canary", canary_policy), ("credential", credential_policy),
+])
+def test_shared_policy_measured_once_per_verification_not_once_per_binding(monkeypatch, kind, factory):
+    import jack_policy_integrity as integrity
+
+    policy = factory()
+    distinct = factory()
+    owner = SimpleNamespace(policy=policy)
+    other = SimpleNamespace(policy=distinct)
+
+    def consumer():
+        return policy
+
+    cell, = consumer.__closure__
+    guard = RuntimePolicyAuthority()
+    guard.register_attribute(label="holder", kind=kind, holder=owner, attribute="policy")
+    guard.register_cell(label="cell", kind=kind, cell=cell)
+    guard.register_attribute(label="distinct", kind=kind, holder=other, attribute="policy")
+    guard.seal()
+
+    measured = []
+    original = integrity._digest
+    def count(selected_kind, selected_policy, key):
+        measured.append((selected_kind, id(selected_policy)))
+        return original(selected_kind, selected_policy, key)
+
+    monkeypatch.setattr(integrity, "_digest", count)
+    for _ in range(2):
+        measured.clear()
+        guard.verify_for("holder", "cell", "distinct")
+        assert measured == [(kind, id(policy)), (kind, id(distinct))]
+
+    # A healthy digest for one holder must never hide another's rebinding.
+    owner.policy = factory()
+    with pytest.raises(PolicyIntegrityCompromised):
+        guard.verify_for("holder", "cell")
+    assert guard.invalidated_labels == ("holder",)
+    guard.verify_for("cell", "distinct")
+
+
+def test_shared_nested_mutation_invalidates_each_sealed_consumer():
+    policy = canary_policy()
+    owner = SimpleNamespace(policy=policy)
+    other = SimpleNamespace(policy=policy)
+    guard = RuntimePolicyAuthority()
+    for label, holder in (("a", owner), ("b", other)):
+        guard.register_attribute(label=label, kind="canary", holder=holder, attribute="policy")
+    guard.seal()
+    object.__setattr__(policy.canaries._patterns[0], "value", "changed-test-value")
+    with pytest.raises(PolicyIntegrityCompromised):
+        guard.verify_for("a", "b")
+    assert guard.invalidated_labels == ("a", "b")
+
+
+def test_shared_measurement_failure_recovers_on_next_verification(monkeypatch):
+    import jack_policy_integrity as integrity
+
+    policy = credential_policy()
+    owner = SimpleNamespace(policy=policy)
+    guard = RuntimePolicyAuthority()
+    for label in ("a", "b"):
+        guard.register_attribute(label=label, kind="credential", holder=owner, attribute="policy")
+    guard.seal()
+    original = integrity._digest
+    calls = []
+    def unavailable(*args):
+        calls.append(1)
+        raise PolicyIntegrityUnavailable("synthetic temporary failure")
+
+    monkeypatch.setattr(integrity, "_digest", unavailable)
+    with pytest.raises(PolicyIntegrityUnavailable) as caught:
+        guard.verify_for("a", "b")
+    assert not isinstance(caught.value, PolicyIntegrityCompromised)
+    assert len(calls) == 1
+    assert guard.state == "SUSPENDED_UNVERIFIED"
+    monkeypatch.setattr(integrity, "_digest", original)
+    guard.verify_for("a", "b")
+    assert guard.state == "ACTIVE"
+
+
+def test_shared_measurement_compares_each_registration_expectation():
+    policy = path_policy()
+    owner = SimpleNamespace(policy=policy)
+    guard = RuntimePolicyAuthority()
+    guard.register_attribute(label="first", kind="path", holder=owner, attribute="policy")
+    object.__setattr__(policy, "never_roots", ("C:/synthetic",))
+    guard.register_attribute(label="second", kind="path", holder=owner, attribute="policy")
+    with pytest.raises(PolicyIntegrityCompromised):
+        guard.seal()
+    assert guard.invalidated_labels == ("first",)

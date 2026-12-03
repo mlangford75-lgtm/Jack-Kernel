@@ -2,12 +2,16 @@ import fs from "fs";
 import http from "http";
 import os from "os";
 import path from "path";
-import { randomUUID } from "crypto";
+import { randomUUID, timingSafeEqual } from "crypto";
 
 const HOST = "127.0.0.1";
 const DEFAULT_CONTROL_PORT = 8013;
 const AGENT_DIR = path.join(os.homedir(), ".pi", "agent");
-const CONFIG_PATH = path.join(AGENT_DIR, "jack-kernel.json");
+// Match the Kernel's explicit control-configuration override. Portable
+// sessions supply a Jack-owned path and never read the user's legacy file.
+const explicitConfigPath = String(process.env.JACK_PI_CONTROL_CONFIG || "").trim();
+const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
+  : path.join(AGENT_DIR, "jack-kernel.json");
 const DEFAULT_REGISTRY_DIR = path.join(AGENT_DIR, "jack-kernel-bridges");
 const CONTROL_MARKER_PREFIX = "\u2063JACK_CONTROL_RUN:";
 const CONTROL_MARKER_SUFFIX = "\u2063";
@@ -41,9 +45,19 @@ function loadControlConfig() {
     DEFAULT_CONTROL_PORT,
   );
   const envToken = process.env.JACK_PI_CONTROL_TOKEN;
-  const token = envToken !== undefined
+  let token = envToken !== undefined
     ? String(envToken)
     : (typeof parsed?.controlToken === "string" ? parsed.controlToken : "");
+  if (token.startsWith("$")) {
+    const resolved = process.env[token.slice(1)];
+    if (resolved === undefined || !resolved.trim()) {
+      // Never authenticate against a literal unresolved reference.
+      console.error("[pi-control] Unresolved control-token environment reference; authentication unavailable.");
+      token = "";
+    } else {
+      token = resolved;
+    }
+  }
   const fallbackDefault = parsed?.controlPortFallback === undefined
     ? true
     : Boolean(parsed.controlPortFallback);
@@ -234,6 +248,10 @@ export default async function (pi) {
   let pendingDispatch = null;
   let awaitingAgentStart = null;
   let armedAgentStart = null;
+  // The context is captured only at the owned before_agent_start boundary.
+  // Cancellation may request an abort there but never infer settlement from it.
+  let armedStartContext = null;
+  let armedStartAbortRequested = false;
   let controlRun = null;
   let activeRun = null;
 
@@ -321,6 +339,25 @@ export default async function (pi) {
     pendingDispatch = null;
     awaitingAgentStart = null;
     armedAgentStart = null;
+    armedStartContext = null;
+    armedStartAbortRequested = false;
+  }
+
+  function abortOwnedStartingRun() {
+    if (!armedAgentStart || !armedStartContext || armedStartAbortRequested ||
+        activeCtx || activeRun || controlRun ||
+        controlledTask?.id !== armedAgentStart.taskId ||
+        controlledTask?.status !== "cancelled") return;
+    try {
+      // Newer Pi counts preparation as busy. Older releases may still report
+      // idle here; do not infer that they settled or abort an unrelated run.
+      if (armedStartContext.isIdle?.() !== false ||
+          typeof armedStartContext.abort !== "function") return;
+      armedStartAbortRequested = true;
+      armedStartContext.abort();
+    } catch {
+      armedStartAbortRequested = false;
+    }
   }
 
   function dispatchPendingIfReady() {
@@ -488,11 +525,18 @@ export default async function (pi) {
     return { action: "transform", text: pending.prompt };
   });
 
-  pi.on("before_agent_start", async (_event, ctx) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     latestCtx = ctx;
-    if (!awaitingAgentStart) return;
+    // A custom-message run must not acquire the pending controlled user input.
+    if (!awaitingAgentStart || event?.messageType === "custom" ||
+        activeCtx || activeRun || controlRun) return;
+    if (controlledTask?.id !== awaitingAgentStart.taskId ||
+        !["queued", "cancelled"].includes(controlledTask.status)) return;
     armedAgentStart = cloneBinding(awaitingAgentStart);
     awaitingAgentStart = null;
+    armedStartContext = ctx;
+    armedStartAbortRequested = false;
+    abortOwnedStartingRun();
   });
 
   pi.on("agent_start", async (_event, ctx) => {
@@ -501,8 +545,11 @@ export default async function (pi) {
 
     if (armedAgentStart) {
       const binding = cloneBinding(armedAgentStart);
+      const startupAbortRequested = armedStartAbortRequested;
       armedAgentStart = null;
-      if (controlledTask?.id !== binding.taskId || controlledTask?.status !== "queued") {
+      armedStartContext = null;
+      armedStartAbortRequested = false;
+      if (controlledTask?.id !== binding.taskId || !["queued", "cancelled"].includes(controlledTask.status)) {
         failCorrelation("controlled task/run binding became invalid before agent_start");
         activeRun = null;
         return;
@@ -515,7 +562,14 @@ export default async function (pi) {
       activeRun = binding;
       controlledTask.runId = binding.runId;
       controlledTask.runEpoch = 1;
-      controlledTask.status = "running";
+      if (controlledTask.status === "cancelled") {
+        // On older Pi releases the start hook still supplies the first usable
+        // abort boundary. Do not send a second abort after an owned startup
+        // abort request; the modern Pi runtime carries that request forward.
+        if (!startupAbortRequested) ctx.abort?.();
+      } else {
+        controlledTask.status = "running";
+      }
       emitTask(binding);
       return;
     }
@@ -533,7 +587,9 @@ export default async function (pi) {
         runEpoch: nextEpoch,
       };
       controlledTask.runEpoch = nextEpoch;
-      if (controlledTask.status !== "cancelled") {
+      if (controlledTask.status === "cancelled") {
+        ctx.abort?.();
+      } else {
         controlledTask.status = "running";
       }
       emitTask(activeRun);
@@ -614,8 +670,29 @@ export default async function (pi) {
     activeRun = null;
   });
 
-  pi.on("agent_settled", async (_event, ctx) => {
+  pi.on("agent_settled", async (event, ctx) => {
     latestCtx = ctx;
+    // Pi's final notification is an actual settlement boundary, not a timer.
+    // Handle a cancelled, positively armed start that never opened a low-level
+    // run only when the host confirms an abort and no unrelated run is open.
+    // A generic or old-version event without this evidence cannot clear it.
+    const settledBeforeStart = Boolean(
+      event?.aborted === true && armedStartAbortRequested &&
+      armedAgentStart && controlledTask?.id === armedAgentStart.taskId &&
+      controlledTask.status === "cancelled" &&
+      !controlRun && !activeRun && !activeCtx && !pendingDispatch
+    );
+    if (settledBeforeStart) {
+      const binding = cloneBinding(armedAgentStart);
+      armedAgentStart = null;
+      armedStartContext = null;
+      armedStartAbortRequested = false;
+      controlledTask.runId = binding.runId;
+      // No agent_start occurred; do not invent a low-level run epoch.
+      controlledTask.settledAt = new Date().toISOString();
+      emitTask(null);
+    }
+
     const settledRun = controlRun ? {
       taskId: controlRun.taskId,
       runId: controlRun.runId,
@@ -669,7 +746,9 @@ export default async function (pi) {
   server = http.createServer(async (req, res) => {
     try {
       const authorization = req.headers.authorization || "";
-      if (!token || authorization !== `Bearer ${token}`) {
+      const supplied = Buffer.from(authorization, "utf8");
+      const expected = Buffer.from(`Bearer ${token}`, "utf8");
+      if (!token || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
         json(res, 401, { error: "unauthorized" });
         return;
       }
@@ -811,6 +890,7 @@ export default async function (pi) {
         if (cancelledBeforeDispatch) {
           controlledTask.settledAt = cancelledAt;
         }
+        abortOwnedStartingRun();
         emitTask();
         json(res, 202, taskSnapshot(controlledTask, controlRun, activeRun));
         return;

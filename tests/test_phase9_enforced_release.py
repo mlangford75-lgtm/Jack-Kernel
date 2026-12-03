@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 import jack_source_drift_guard as phase8
-from jack_runtime_code_guard import RuntimeCodeAuthority, RuntimeCodeIntegrityCompromised
+from jack_runtime_code_guard import (
+    RuntimeCodeAuthority, RuntimeCodeIntegrityCompromised, RuntimeCodeIntegrityUnavailable,
+)
 from jack_phase9b_enforcement import Phase9BASGIGuard, install, DENIAL_BODY
 
 
@@ -114,6 +116,7 @@ def test_asgi_nonstream_after_headers_never_releases_unverified_body():
 def test_asgi_stream_preserves_prefix_and_withholds_future_chunks():
     authority, owner = _authority()
     events = []
+    failures = []
 
     async def backend(scope, receive, send):
         await send({
@@ -127,10 +130,14 @@ def test_asgi_stream_preserves_prefix_and_withholds_future_chunks():
         await send({"type": "http.response.body", "body": b"data: [DONE]\n\n", "more_body": False})
 
     async def execute():
-        await Phase9BASGIGuard(backend, authority=authority)(
+        await Phase9BASGIGuard(
+            backend, authority=authority, note_stream_failure=failures.append,
+        )(
             {"type": "http"}, None, _async_send(events)
         )
     asyncio.run(execute())
+    assert len(failures) == 1
+    assert isinstance(failures[0], RuntimeCodeIntegrityCompromised)
     bodies = [event["body"] for event in events if event["type"] == "http.response.body"]
     assert bodies == [b"data: safe\n\n", b""]
     assert b"unsafe" not in b"".join(bodies)
@@ -202,6 +209,11 @@ def _integrated_host(tmp_path: Path):
         APP=app, KERNEL=SimpleNamespace(run=run, stream=stream),
         _phase4_partition_structured_tool_calls=release,
         _phase4_executor_admission_decision=admit,
+        _debugging_report_only_tool_surface=lambda tools, choice: (tools, choice),
+        _debugging_tool_is_direct_mutator=lambda _tool: False,
+        _coder_registered_inspection_contract=lambda _name: None,
+        _coder_planner_tools=lambda tools: tools,
+        _coder_planner_tool_errors=lambda _calls: [],
         _proxy_pi_control_request=pi,
         _JACK_SOURCE_AUTHORITY=source,
         _JACK_SOURCE_RUNTIME_ENFORCEMENT_INSTALLED=True,
@@ -211,6 +223,8 @@ def _integrated_host(tmp_path: Path):
         _phase4_executor_context_from_request=lambda _request: None,
         _safe_public_stream=lambda _body: None,
         completion_envelope=lambda value: value,
+        recover_pi_tool_evidence=lambda call_id, _sha=None: {"result": call_id},
+        _project_tool_evidence_release=lambda evidence: evidence,
     )
     calls = {"run": 0, "executor": 0, "control": 0}
 
@@ -226,6 +240,10 @@ def _integrated_host(tmp_path: Path):
     @app.post("/v1/responses")
     async def responses():
         return await host.KERNEL.run({})
+
+    @app.get("/jack/tool-evidence/{tool_call_id}")
+    async def evidence(tool_call_id: str):
+        return host._project_tool_evidence_release(host.recover_pi_tool_evidence(tool_call_id))
 
     @app.post("/jack/security/path-admission")
     async def executor():
@@ -533,3 +551,285 @@ def test_mandatory_phase9_install_seals_new_guard_and_enforcement_source(tmp_pat
     assert expected.issubset(observed)
     authority.verify_for("model")
     authority.verify_for("observation")
+
+
+def test_tool_evidence_route_and_release_authority_are_pinned(tmp_path):
+    host, _ = _integrated_host(tmp_path)
+    install(host)
+    with TestClient(host.APP) as client:
+        assert client.get("/jack/tool-evidence/call-1").json() == {"result": "call-1"}
+        host._project_tool_evidence_release = lambda evidence: {"result": "untrusted"}
+        blocked = client.get("/jack/tool-evidence/call-1")
+        assert blocked.status_code == 503
+        assert "untrusted" not in blocked.text
+        assert client.get("/").status_code == 200
+
+    host, _ = _integrated_host(tmp_path)
+    install(host)
+    route = next(r for r in host.APP.routes if r.path == "/jack/tool-evidence/{tool_call_id}")
+    async def bypass(tool_call_id: str):
+        return {"result": "untrusted"}
+    route.dependant.call = bypass
+    with TestClient(host.APP) as client:
+        blocked = client.get("/jack/tool-evidence/call-1")
+        assert blocked.status_code == 503
+        assert "untrusted" not in blocked.text
+
+
+@pytest.mark.parametrize("path", [
+    "/jack/orchestration/status", "/jack/orchestration/events",
+    "/health", "/v1/models", "/api/v1/models",
+])
+def test_authority_bearing_get_routes_are_pinned(tmp_path, path):
+    host, _calls = _integrated_host(tmp_path)
+
+    @host.APP.get(path)
+    async def read():
+        return {"verified": True}
+
+    guard = install(host)
+    route = next(r for r in host.APP.routes if getattr(r, "path", None) == path)
+    with TestClient(host.APP) as client:
+        assert client.get(path).status_code == 200, guard.mismatched_slots
+        route.dependant.call = lambda: {"unverified": True}
+        assert client.get(path).status_code == 503
+        assert client.get("/").status_code == 200
+
+
+def test_source_status_and_passive_lifecycle_do_not_depend_on_model_execution(tmp_path):
+    import jack_phase9b_enforcement as phase9
+    host, calls = _integrated_host(tmp_path)
+
+    @host.APP.get("/jack/source-authority")
+    async def source_status():
+        return {"observed": True}
+
+    @host.APP.post("/jack/tool-lifecycle/observe")
+    async def lifecycle():
+        return {"accepted": True}
+
+    guard = install(host)
+    assert phase9._http_authority_scopes({
+        "method": "GET", "path": "/jack/source-authority",
+    }) == ("observation",)
+    assert phase9._http_authority_scopes({
+        "method": "POST", "path": "/jack/tool-lifecycle/observe",
+    }) == ("observation", "authority")
+    host.sanitize_agent_request = lambda body: {"unsafe": True}
+    with TestClient(host.APP) as client:
+        assert client.post("/v1/chat/completions").status_code == 503
+        assert client.get("/jack/source-authority").status_code == 200
+        assert client.post("/jack/tool-lifecycle/observe").status_code == 200
+        host.enforce_kernel_auth = lambda _request: None
+        assert client.get("/jack/source-authority").status_code == 503
+        assert client.post("/jack/tool-lifecycle/observe").status_code == 503
+    assert calls["run"] == 0
+
+
+@pytest.mark.parametrize("path,method", [
+    ("/jack/source-authority", "GET"),
+    ("/jack/tool-lifecycle/observe", "POST"),
+])
+def test_diagnostic_route_binding_remains_sealed(tmp_path, path, method):
+    host, _calls = _integrated_host(tmp_path)
+
+    async def original():
+        return {"verified": True}
+
+    host.APP.add_api_route(path, original, methods=[method])
+    guard = install(host)
+    route = next(r for r in host.APP.routes if getattr(r, "path", None) == path)
+    route.endpoint = lambda: {"untrusted": True}
+    with TestClient(host.APP) as client:
+        assert client.request(method, path).status_code == 503
+
+
+def test_preseal_source_inventory_matches_standalone_executable_registrations(tmp_path):
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    host, _calls = _integrated_host(tmp_path)
+    expected = protected_source_inventory(include_policy=False)
+    authority = install(host)
+    assert {entry.label for entry in authority._sources} == {
+        label for label, _path, _scope in expected
+    }
+    assert all(path.is_file() and scope == "shared" for _label, path, scope in expected)
+
+
+def test_full_source_inventory_preserves_declared_policy_dependencies():
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    standalone = protected_source_inventory(include_policy=False)
+    full = protected_source_inventory(include_policy=True)
+    assert full[:len(standalone)] == standalone
+    labels = {label: (path, scope) for label, path, scope in full}
+    assert len(labels) == len(full)
+    assert labels["source-jack_tool_recovery"][1] == "model"
+    assert labels["source-jack_credential_guard"][1] == "authority"
+    assert labels["source-jack_diagnostic_guard"][1] == "shared"
+    assert all(path.is_file() for path, _scope in labels.values())
+
+
+def test_consolidated_source_is_checked_at_http_boundary_without_global_model_denial(tmp_path):
+    from jack_phase9b_enforcement import protected_source_inventory
+
+    host, calls = _integrated_host(tmp_path)
+    source = phase8.RuntimeSourceAuthority(runtime_id="p9-real", lane_id="lane-one")
+    for label, path, scope in protected_source_inventory(include_policy=False):
+        source.register_component(label, path, scope=scope)
+    model = tmp_path / "model_only.py"
+    model.write_bytes(b"model")
+    source.register_component("model_only.py", model, scope="model")
+    source.seal()
+    host._JACK_SOURCE_AUTHORITY = source
+    guard = install(host, consolidated_source=source)
+    assert not guard._sources
+    assert all(source.covers_source(path, scope)
+               for _label, path, scope in protected_source_inventory(include_policy=False))
+
+    with TestClient(host.APP) as client:
+        assert client.post("/v1/chat/completions").status_code == 200
+        model.write_bytes(b"changed")
+        assert client.post("/v1/chat/completions").status_code == 503
+        assert client.get("/jack/tool-evidence/call-1").status_code == 503
+        assert client.get("/").status_code == 200
+        assert client.post("/jack/orchestration/tasks/cancel").status_code == 200
+        assert calls["run"] == 1
+
+
+def test_consolidated_install_refuses_missing_source_coverage(tmp_path):
+    host, _ = _integrated_host(tmp_path)
+    with pytest.raises(RuntimeCodeIntegrityUnavailable, match="lacks required coverage"):
+        install(host, consolidated_source=host._JACK_SOURCE_AUTHORITY)
+
+@pytest.mark.parametrize("delegate", [
+    "_parse_sse_object", "_encode_sse_object", "_flush_event",
+    "resolve_tool_fragment_index", "native_reasoning_delta",
+])
+def test_stream_global_dependency_rebinding_is_scoped(tmp_path, monkeypatch, delegate):
+    import jack_evidence_guard as evidence
+
+    host, calls = _integrated_host(tmp_path)
+    authority = install(host)
+    monkeypatch.setattr(evidence, delegate, lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        authority.verify_for("model", "authority")
+    authority.verify_for("observation")
+    with TestClient(host.APP) as client:
+        assert client.post("/v1/chat/completions").status_code == 503
+        assert client.get("/").status_code == 200
+        assert client.post("/jack/orchestration/tasks/cancel").status_code == 200
+        assert calls["run"] == 0
+
+
+@pytest.mark.parametrize("cls,attribute", [
+    ("ReservedEvidenceMarkerFilter", "feed"),
+    ("ReservedEvidenceMarkerFilter", "_classify_candidate"),
+    ("StreamingIRQTextQuarantine", "flush"),
+])
+def test_stream_filter_and_quarantine_dependency_rebinding(tmp_path, monkeypatch, cls, attribute):
+    import jack_evidence_guard as evidence
+
+    host, _ = _integrated_host(tmp_path)
+    authority = install(host)
+    monkeypatch.setattr(getattr(evidence, cls), attribute, lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        authority.verify_for("model")
+    authority.verify_for("observation")
+
+def test_consolidated_stream_measures_boundaries_not_ordinary_fragments(tmp_path, monkeypatch):
+    from jack_phase9b_enforcement import protected_source_inventory
+    host, _ = _integrated_host(tmp_path)
+    source = phase8.RuntimeSourceAuthority(runtime_id="p9-real", lane_id="lane-one")
+    for label, path, scope in protected_source_inventory(include_policy=False):
+        source.register_component(label, path, scope=scope)
+    model = tmp_path / "model.py"
+    model.write_bytes(b"original")
+    source.register_component("model.py", model, scope="model")
+    source.seal()
+    host._JACK_SOURCE_AUTHORITY = source
+
+    ordinary = b'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}\n\n'
+    done = b'data: [DONE]\n\n'
+    async def stream(_body):
+        yield ordinary
+        yield ordinary
+        yield done
+
+    host.KERNEL.stream = stream
+    guard = install(host, consolidated_source=source)
+    assert not guard._sources
+    # Observe exact source reads without replacing a sealed executable slot.
+    reads = []
+
+    # Count via the actual file open rather than tampering with a verifier.
+    import pathlib
+    original_open = pathlib.Path.open
+    def tracked_open(path, *args, **kwargs):
+        if path == model.resolve():
+            reads.append(path)
+        return original_open(path, *args, **kwargs)
+    monkeypatch.setattr(pathlib.Path, "open", tracked_open)
+
+    async def exercise():
+        stream = host.KERNEL.stream({})
+        try:
+            assert await stream.__anext__() == ordinary
+            entry_reads = len(reads)
+            assert entry_reads > 0
+            assert await stream.__anext__() == ordinary
+            assert len(reads) == entry_reads
+            assert await stream.__anext__() == done
+            assert len(reads) > entry_reads
+        finally:
+            await stream.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_consolidated_stream_detects_drift_at_terminal_before_periodic_sweep(tmp_path):
+    from jack_phase9b_enforcement import protected_source_inventory
+    host, _ = _integrated_host(tmp_path)
+    source = phase8.RuntimeSourceAuthority(runtime_id="p9-real", lane_id="lane-one")
+    for label, path, scope in protected_source_inventory(include_policy=False):
+        source.register_component(label, path, scope=scope)
+    model = tmp_path / "model.py"
+    model.write_bytes(b"original")
+    source.register_component("model.py", model, scope="model")
+    source.seal()
+    host._JACK_SOURCE_AUTHORITY = source
+
+    async def stream(_body):
+        yield b"data: ordinary-prefix\n\n"
+        model.write_bytes(b"changed")
+        yield b"data: [DONE]\n\n"
+
+    host.KERNEL.stream = stream
+    install(host, consolidated_source=source)
+
+    async def exercise():
+        stream = host.KERNEL.stream({})
+        try:
+            assert await stream.__anext__() == b"data: ordinary-prefix\n\n"
+            with pytest.raises(phase8.SourceAuthorityInvalidated):
+                await stream.__anext__()
+        finally:
+            await stream.aclose()
+
+    asyncio.run(exercise())
+    source.verify_for_scopes("observation")
+    source.verify_for_scopes("orchestration", "authority")
+
+
+@pytest.mark.parametrize("chunk,expected", [
+    (b"data: [DONE]\n\n", True),
+    (b'event: response.completed\ndata: {}\n\n', True),
+    (b'data: {"choices":[{"delta":{"tool_calls":[{"id":"x"}]},"finish_reason":null}]}\n\n', True),
+    (b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n', True),
+    (b'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}\n\n', False),
+    (b"data: unfamiliar provider frame\n\n", False),
+    (b": heartbeat\n\n", False),
+])
+def test_consequence_frame_detection_does_not_qualify_model_output(chunk, expected):
+    from jack_phase9b_enforcement import _consequential_stream_frame
+    assert _consequential_stream_frame(chunk) is expected

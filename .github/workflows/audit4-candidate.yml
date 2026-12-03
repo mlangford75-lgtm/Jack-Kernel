@@ -1,0 +1,125 @@
+name: Audit 4 - Secured candidate qualification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'jack_*.py'
+      - 'deep_reasoning_pi_stream.py'
+      - 'scripts/qualify_streaming_baseline.py'
+      - 'scripts/profile_runtime_integrity.py'
+      - 'tests/test_runtime_shape_fastpath_equivalence.py'
+      - 'tests/test_audit4*.py'
+      - 'Documentation/Audit5_Remediation_Status.md'
+      - '.github/workflows/audit4-candidate.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit4-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  secured-candidate:
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'experimental/independent-audit-remediation' || github.head_ref == 'experimental/audit5-remediation' || github.head_ref == 'experimental/backend-discovery')
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Checkout exact experimental candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up validated Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14.6'
+      - name: Install pinned dependencies
+        shell: pwsh
+        run: |
+          python -m pip install pip==26.2.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r requirements-test.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record candidate and host
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bench_results | Out-Null
+          $revision = (git rev-parse HEAD).Trim()
+          if ($revision -ne '${{ github.event.pull_request.head.sha }}') { throw 'Incorrect candidate' }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed
+          $os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, TotalVisibleMemorySize
+          @{ revision = $revision; cpu = @($cpu); os = $os; run_id = $env:GITHUB_RUN_ID } | ConvertTo-Json -Depth 5 | Set-Content bench_results/host.json
+      - name: Qualify exact candidate secured workloads
+        shell: pwsh
+        run: |
+          python scripts/qualify_streaming_baseline.py --repo . --candidate-commit '${{ github.event.pull_request.head.sha }}' --output bench_results/candidate.json 2>&1 | Tee-Object bench_results/candidate.log
+          exit $LASTEXITCODE
+      - name: Checkout pinned parent baseline for same-host comparison
+        if: always() && (github.head_ref == 'experimental/audit5-remediation' || github.head_ref == 'experimental/backend-discovery')
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.head_ref == 'experimental/backend-discovery' && '9a2deea45ba1501acfd9d79b80121e4f307092e5' || '5b49f9ca529be65f6e56cb03bb081d3a537de5b7' }}
+          path: audit5-baseline
+          persist-credentials: false
+      - name: Measure pinned parent baseline with identical full suite
+        if: always() && (github.head_ref == 'experimental/audit5-remediation' || github.head_ref == 'experimental/backend-discovery')
+        shell: pwsh
+        working-directory: audit5-baseline
+        run: |
+          $revision = (git rev-parse HEAD).Trim()
+          $expected = '${{ github.head_ref == 'experimental/backend-discovery' && '9a2deea45ba1501acfd9d79b80121e4f307092e5' || '5b49f9ca529be65f6e56cb03bb081d3a537de5b7' }}'
+          if ($revision -ne $expected) { throw 'Incorrect pinned parent baseline' }
+          # Execute the exact same candidate harness against the pinned
+          # parent, including its subprocesses. No baseline files are edited.
+          python ../scripts/qualify_streaming_baseline.py --repo . --candidate-commit $revision --output ../bench_results/baseline.json 2>&1 | Tee-Object ../bench_results/baseline.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code HEAD --
+          exit $LASTEXITCODE
+      - name: Paired runtime integrity CPU profiles (ABBA)
+        if: always() && github.head_ref == 'experimental/backend-discovery'
+        shell: pwsh
+        run: |
+          $candidate = (Get-Location).Path
+          $baseline = Join-Path $candidate 'audit5-baseline'
+          $probe = Join-Path $candidate 'scripts/profile_runtime_integrity.py'
+          $out = Join-Path $candidate 'bench_results'
+          $expected = '9a2deea45ba1501acfd9d79b80121e4f307092e5'
+          $candidateSha = (git rev-parse HEAD).Trim()
+          if ($candidateSha -ne '${{ github.event.pull_request.head.sha }}') { throw 'Incorrect candidate' }
+          $baselineSha = (git -C $baseline rev-parse HEAD).Trim()
+          if ($baselineSha -ne $expected) { throw 'Incorrect pinned parent' }
+          # Both revisions use the identical diagnostic, dependencies and host.
+          # Fresh processes and ABBA order reduce warm-up/order bias.
+          $runs = @(
+            @{ name = 'baseline-A1'; root = $baseline; sha = $baselineSha },
+            @{ name = 'candidate-B1'; root = $candidate; sha = $candidateSha },
+            @{ name = 'candidate-B2'; root = $candidate; sha = $candidateSha },
+            @{ name = 'baseline-A2'; root = $baseline; sha = $baselineSha }
+          )
+          foreach ($run in $runs) {
+            Push-Location -LiteralPath $run.root
+            try {
+              python $probe --repo $run.root --commit $run.sha --sweeps 2000 --output (Join-Path $out ("integrity-" + $run.name + ".json"))
+              if ($LASTEXITCODE -ne 0) { throw "Integrity profile failed: $($run.name)" }
+            } finally {
+              Pop-Location
+            }
+          }
+      - name: Verify clean tracked production tree
+        if: always()
+        shell: pwsh
+        run: |
+          git diff --exit-code HEAD --
+          exit $LASTEXITCODE
+      - name: Retain qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit4-candidate-${{ github.run_id }}
+          path: bench_results/
+          if-no-files-found: error
+          retention-days: 30

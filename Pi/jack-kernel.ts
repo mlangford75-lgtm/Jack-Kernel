@@ -4,11 +4,17 @@ import os from "os";
 import path from "path";
 
 const PROVIDER_NAME = "jack-kernel";
+const MANAGED_LOCAL = process.env.JACK_PI_MANAGED_LOCAL === "1";
+const MANAGED_LANE = String(process.env.JACK_PI_EXPECTED_LANE_ID || "").trim();
 const DEFAULT_JACK_URL = "http://127.0.0.1:8001";
 // Pi's documented default output allowance. LM Studio's model-list API
 // reports context capacity, not a separate generation-output ceiling.
 const PI_DEFAULT_MAX_TOKENS = 16384;
-const CONFIG_PATH = path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
+// Match the Kernel's explicit control-configuration override. Portable
+// sessions supply a Jack-owned path and never read the user's legacy file.
+const explicitConfigPath = String(process.env.JACK_PI_CONTROL_CONFIG || "").trim();
+const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
+  : path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
 const EXECUTOR_ADMISSION_PROTOCOL_VERSION = 1;
 const STRUCTURED_PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
 const COMMAND_DIALECT_BY_TOOL = new Map([
@@ -19,7 +25,15 @@ const COMMAND_DIALECT_BY_TOOL = new Map([
 
 function resolveValue(value) {
   if (typeof value !== "string") return value;
-  if (value.startsWith("$")) return process.env[value.slice(1)] ?? value;
+  if (value.startsWith("$")) {
+    const resolved = process.env[value.slice(1)];
+    if (resolved === undefined || !resolved.trim()) {
+      // An explicit environment reference is configuration, not a literal
+      // bearer token or a request to silently disable authentication.
+      throw new Error("Jack provider configuration has an unresolved environment reference");
+    }
+    return resolved;
+  }
   return value;
 }
 
@@ -57,7 +71,7 @@ function loadConfig() {
   const runtimeId = String(process.env.JACK_PI_JACK_RUNTIME_ID || "").trim();
 
   return {
-    url: resolveValue(envUrl || parsed.url || DEFAULT_JACK_URL),
+    url: runtimeId ? DEFAULT_JACK_URL : resolveValue(envUrl || parsed.url || DEFAULT_JACK_URL),
     token: envToken !== undefined
       ? resolveValue(String(envToken))
       : (parsed.token ? resolveValue(parsed.token) : undefined),
@@ -87,7 +101,16 @@ function runtimeUrlFromRegistry(runtimeId, registryDir) {
   if (!host || !(Number.isInteger(port) && port > 0 && port <= 65535)) {
     throw new Error(`Jack runtime ${runtimeId} has no usable actual endpoint`);
   }
-  if (["0.0.0.0", "::", "[::]"].includes(host)) host = "127.0.0.1";
+  if (MANAGED_LOCAL) {
+    if (["0.0.0.0", "localhost"].includes(host.toLowerCase())) host = "127.0.0.1";
+    if (["::", "[::]"].includes(host)) host = "::1";
+    if (!["127.0.0.1", "::1", "[::1]"].includes(host)) {
+      throw new Error("Managed Pi connection requires a loopback Jack endpoint");
+    }
+    if (MANAGED_LANE && String(manifest?.lane_id || "") !== MANAGED_LANE) {
+      throw new Error("Managed Pi connection lane identity mismatch");
+    }
+  } else if (["0.0.0.0", "::", "[::]"].includes(host)) host = "127.0.0.1";
   if (host.includes(":") && !host.startsWith("[")) host = `[${host}]`;
 
   return `http://${host}:${port}`;
@@ -95,6 +118,9 @@ function runtimeUrlFromRegistry(runtimeId, registryDir) {
 
 function resolveJackTarget() {
   const config = loadConfig();
+  if (MANAGED_LOCAL && !config.runtimeId) {
+    throw new Error("Managed Pi connection requires an explicit Jack runtime");
+  }
   if (config.runtimeId) {
     return {
       url: runtimeUrlFromRegistry(config.runtimeId, config.runtimeRegistryDir),
@@ -122,9 +148,12 @@ async function fetchJson(url, token, timeoutMs = 5000) {
     const response = await fetch(url, {
       signal: controller.signal,
       headers: authHeaders(token),
+      ...(MANAGED_LOCAL ? { redirect: "error" } : {}),
     });
     if (!response.ok) {
-      throw new Error(`Jack Kernel HTTP status ${response.status}: ${await response.text()}`);
+      const error = new Error(`Jack Kernel HTTP status ${response.status}: ${await response.text()}`);
+      error.status = response.status;
+      throw error;
     }
     return await response.json();
   } finally {
@@ -144,6 +173,7 @@ async function postJson(url, token, payload, timeoutMs = 5000) {
         ...authHeaders(token),
       },
       body: JSON.stringify(payload),
+      ...(MANAGED_LOCAL ? { redirect: "error" } : {}),
     });
     if (!response.ok) {
       throw new Error(`Jack Kernel HTTP status ${response.status}: ${await response.text()}`);
@@ -156,7 +186,19 @@ async function postJson(url, token, payload, timeoutMs = 5000) {
 
 async function verifyRuntimeIdentity(url, token, expectedRuntimeId) {
   const root = String(url || DEFAULT_JACK_URL).replace(/\/+$/, "").replace(/\/v1$/, "");
-  const health = await fetchJson(`${root}/health`, token);
+  let health;
+  try {
+    health = await fetchJson(`${root}/jack/runtime-identity`, token);
+  } catch (error) {
+    // Only an absent endpoint permits legacy compatibility. Authentication
+    // failures and malformed identity responses must remain failures.
+    if (error?.status !== 404) throw error;
+    health = await fetchJson(`${root}/health`, token);
+  }
+  if (MANAGED_LOCAL && (health?.name !== "Jack Kernel" ||
+      (MANAGED_LANE && String(health?.lane_id || "") !== MANAGED_LANE))) {
+    throw new Error("Managed Pi connection received unexpected Jack identity");
+  }
   const actualRuntimeId = String(health?.runtime_id || "");
   if (!actualRuntimeId) {
     throw new Error("Jack runtime did not report runtime_id");
@@ -204,14 +246,35 @@ function runtimeThinkingLevelMap(health) {
 
 async function fetchJackModels(url, token, health) {
   const root = String(url || DEFAULT_JACK_URL).replace(/\/+$/, "").replace(/\/v1$/, "");
-  const payload = await fetchJson(`${root}/api/v1/models`, token);
-  const models = Array.isArray(payload?.models) ? payload.models : [];
+  let models;
+  try {
+    const payload = await fetchJson(`${root}/api/v1/models`, token);
+    models = Array.isArray(payload?.models) ? payload.models : [];
+  } catch (error) {
+    if (![404, 503].includes(error?.status)) throw error;
+    // Ordinary OpenAI-compatible discovery is valid independently of the
+    // LM Studio-shaped metadata route. Never invent context capacity.
+    const payload = await fetchJson(`${root}/v1/models`, token);
+    models = (Array.isArray(payload?.data) ? payload.data : []).map(model => ({
+      key: model.id,
+      display_name: model.display_name || model.id,
+      max_context_length: model.context_length || model.context_window ||
+        model.contextWindow || model.max_context_length || model.max_model_len,
+      capabilities: model.capabilities,
+    }));
+  }
   return models.map((model) => {
     const loadedContext = Number(model?.loaded_instances?.[0]?.config?.context_length || 0);
     const maxContext = Number(model?.max_context_length || 0);
-    const contextWindow = loadedContext > 0 ? loadedContext : maxContext;
-    if (!(contextWindow > 0)) {
-      throw new Error(`Jack model ${model?.key || "unknown"} did not advertise a usable context length`);
+    const policy = health?.runtime_identity?.context_policy;
+    const configuredContext = policy?.context_length_source === "configured" &&
+      typeof health?.virtual_model === "string" && model?.key === health.virtual_model &&
+      Number.isSafeInteger(policy?.context_length) && policy.context_length > 0
+      ? policy.context_length : 0;
+    const contextWindow = loadedContext > 0 ? loadedContext
+      : maxContext > 0 ? maxContext : configuredContext;
+    if (!(Number.isSafeInteger(contextWindow) && contextWindow > 0)) {
+      throw new Error(`Jack model ${model?.key || "unknown"} did not advertise a usable context length. Configure Backend context length in Jack or load a backend model with verified context metadata.`);
     }
     return {
       id: model.key,
@@ -219,7 +282,7 @@ async function fetchJackModels(url, token, health) {
       reasoning: runtimeSupportsNativeThinking(health),
       thinkingLevelMap: runtimeThinkingLevelMap(health),
       compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
-      input: ["text"],
+      input: model?.capabilities?.vision === true ? ["text", "image"] : ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow,
       // Pi maxTokens is an output allowance, not a context capacity.
@@ -231,23 +294,47 @@ async function fetchJackModels(url, token, health) {
 
 export default async function (pi) {
   let activeRuntimeBinding = null;
+  let managedProviderReady = false;
+  let coderInspectionEnabled = false;
+  const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
   let tasSessionCapability = null;
 
-  async function syncProvider() {
-    const { url, token, expectedRuntimeId } = resolveJackTarget();
-    activeRuntimeBinding = null;
+  let providerRefresh = null;
+  function syncProvider() {
+    if (!providerRefresh) {
+      providerRefresh = refreshProvider().finally(() => { providerRefresh = null; });
+    }
+    return providerRefresh;
+  }
+
+  async function refreshProvider() {
+    let verifiedSameBinding = false;
+    if (MANAGED_LOCAL) managedProviderReady = false;
     try {
-      const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
-      const models = await fetchJackModels(url, token, health);
-      if (!models.length) return;
+      const { url, token, expectedRuntimeId } = resolveJackTarget();
       const root = String(url || DEFAULT_JACK_URL).replace(/\/+$/, "").replace(/\/v1$/, "");
+      // A changed target or credential cannot inherit the old binding.
+      if (activeRuntimeBinding && (activeRuntimeBinding.root !== root ||
+          activeRuntimeBinding.token !== token ||
+          (expectedRuntimeId && activeRuntimeBinding.runtimeId !== expectedRuntimeId))) {
+        activeRuntimeBinding = null;
+      }
+      const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
+      coderInspectionEnabled = health?.runtime_identity?.stage_controls?.coder_planner?.allow_tools === true;
       const runtimeId = String(health?.runtime_id || "");
       const laneId = String(health?.lane_id || "");
       if (!laneId) {
         throw new Error("Jack runtime did not report lane_id");
       }
+      verifiedSameBinding = Boolean(activeRuntimeBinding &&
+        activeRuntimeBinding.runtimeId === runtimeId && activeRuntimeBinding.laneId === laneId);
+      if (!verifiedSameBinding) activeRuntimeBinding = { root, token, runtimeId, laneId };
+      // Optional model metadata must not retire independently reverified authority.
+      verifiedSameBinding = true;
+      const models = await fetchJackModels(url, token, health);
+      if (!models.length) return;
       const provider = {
         baseUrl: `${root}/v1/`,
         api: "openai-completions",
@@ -255,13 +342,38 @@ export default async function (pi) {
         models,
       };
       pi.registerProvider(PROVIDER_NAME, provider);
-      activeRuntimeBinding = { root, token, runtimeId, laneId };
+      if (MANAGED_LOCAL) managedProviderReady = true;
     } catch (error) {
-      console.error("[jack-kernel] Context/model sync skipped:", error);
+      if (!verifiedSameBinding) {
+        activeRuntimeBinding = null;
+        coderInspectionEnabled = false;
+      }
+      if (MANAGED_LOCAL) {
+        console.error("[jack-kernel] Managed runtime or model metadata unavailable.");
+      } else {
+        console.error("[jack-kernel] Context/model sync skipped:", error);
+      }
     }
   }
 
   await syncProvider();
+
+  // A clean managed session must never present a different provider as
+  // Jack. The input hook handles a user prompt before starting cognition.
+  // This is a cooperating-agent safeguard, not an OS sandbox or a claim
+  // that arbitrary user commands or malicious extensions are contained.
+  if (MANAGED_LOCAL) {
+    pi.on("input", async (event, ctx) => {
+      if (String(ctx?.model?.provider || "") === PROVIDER_NAME) {
+        await syncProvider();
+        if (activeRuntimeBinding && managedProviderReady) return { action: "continue" };
+      }
+      const message = "Managed Jack connection unavailable or a different provider is selected. Reconnect or select Jack before submitting a prompt.";
+      if (ctx?.hasUI) ctx.ui.notify(message, "warning");
+      else console.error("[jack-kernel] " + message);
+      return { action: "handled" };
+    });
+  }
 
   // Pi extensions may override built-in "edit" under the same name.
   // Never block by tool name alone: only a POSITIVE, exact Pi-origin match
@@ -272,6 +384,9 @@ export default async function (pi) {
     "authorized patch/script tool, then read the file back to verify. Do not " +
     "retry Pi's built-in edit. Third-party replacement edit tools are allowed.";
   let editHiddenByJack = false;
+  // Local operator-controlled experiment, disabled by default. This changes
+  // availability only; all execution authority remains with Jack admission.
+  const nativeEditExperiment = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT === "1";
   function editToolOrigin() {
     if (typeof pi.getAllTools !== "function") return "unknown";
     try {
@@ -298,7 +413,7 @@ export default async function (pi) {
     // Native-only: never impose this instruction on third-party/SDK editors.
     const shouldGuide =
       String(ctx?.model?.provider || "") === PROVIDER_NAME &&
-      editToolOrigin() === "builtin";
+      editToolOrigin() === "builtin" && !nativeEditExperiment();
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines)) {
       const next = guidelines.filter((line) => line !== NATIVE_EDIT_ALTERNATIVE);
@@ -322,7 +437,7 @@ export default async function (pi) {
     const active = pi.getActiveTools();
     if (!Array.isArray(active)) return;
     const origin = editToolOrigin();
-    if (provider === PROVIDER_NAME) {
+    if (provider === PROVIDER_NAME && !nativeEditExperiment()) {
       if (origin === "builtin" && active.includes("edit")) {
         pi.setActiveTools(active.filter((name) => name !== "edit"));
         editHiddenByJack = true;
@@ -498,16 +613,53 @@ export default async function (pi) {
   // Both are observational and bound to tool-call ID and Pi session.
   const failedToolCalls = new Map();
   const successfulToolCalls = new Map();
+  // Exact, admitted native-origin invocations only. Classifications are
+  // advisory executor reports, never security authority or success evidence.
+  const nativeEditAdmissions = new Map();
+  const nativeEditMatchFailures = new Map();
+  function clearNativeEditReports() {
+    nativeEditAdmissions.clear();
+    nativeEditMatchFailures.clear();
+  }
+  pi.on("agent_start", clearNativeEditReports);
+  pi.on("agent_end", clearNativeEditReports);
+  pi.on("session_shutdown", clearNativeEditReports);
+  function nativeEditMismatch(event, admission) {
+    if (event?.isError !== true || event?.toolName !== "edit") return false;
+    const content = event?.result?.content;
+    if (!Array.isArray(content) || content.length !== 1 ||
+        content[0]?.type !== "text" || typeof content[0]?.text !== "string") return false;
+    const text = content[0].text;
+    const target = admission.path;
+    if (text === "Could not find the exact text in " + target +
+        ". The old text must match exactly including all whitespace and newlines.") return true;
+    const multi = /^Could not find edits\[(\d+)\] in /.exec(text);
+    return !!multi && text === multi[0] + target +
+        ". The oldText must match exactly including all whitespace and newlines.";
+  }
   let outcomeSessionId = null;
+  let outcomeRuntimeBinding = null;
   pi.on("tool_execution_end", (event, ctx) => {
-    if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
+    if (!activeRuntimeBinding || String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const callId = String(event?.toolCallId || "");
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
     if (!callId || !sessionId) return;
-    if (outcomeSessionId !== sessionId) {
+    if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== activeRuntimeBinding) {
       failedToolCalls.clear();
       successfulToolCalls.clear();
       outcomeSessionId = sessionId;
+      outcomeRuntimeBinding = activeRuntimeBinding;
+    }
+    const admittedEdit = nativeEditAdmissions.get(callId);
+    nativeEditAdmissions.delete(callId);
+    nativeEditMatchFailures.delete(callId);
+    if (admittedEdit && admittedEdit.binding === activeRuntimeBinding &&
+        admittedEdit.session === sessionId && nativeEditExperiment() &&
+        editToolOrigin() === "builtin" && nativeEditMismatch(event, admittedEdit)) {
+      nativeEditMatchFailures.set(callId, admittedEdit);
+      while (nativeEditMatchFailures.size > 128) {
+        nativeEditMatchFailures.delete(nativeEditMatchFailures.keys().next().value);
+      }
     }
     if (event?.isError === true) {
       successfulToolCalls.delete(callId);
@@ -530,9 +682,10 @@ export default async function (pi) {
   });
 
   pi.on("before_provider_request", (event, ctx) => {
-    if (!activeRuntimeBinding || String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
+    if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
-    if (!sessionId || sessionId !== outcomeSessionId) return;
+    if (!sessionId || sessionId !== outcomeSessionId || !activeRuntimeBinding ||
+        outcomeRuntimeBinding !== activeRuntimeBinding) return;
     const payload = event?.payload;
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return;
     let tagged = false;
@@ -542,7 +695,11 @@ export default async function (pi) {
       if (!id) return message;
       if (failedToolCalls.get(id) === sessionId) {
         tagged = true;
-        return { ...message, is_error: true };
+        const nativeFailure = nativeEditMatchFailures.get(id);
+        return { ...message, is_error: true,
+          ...(nativeFailure?.session === sessionId && nativeFailure.binding === activeRuntimeBinding &&
+              nativeEditExperiment() && editToolOrigin() === "builtin"
+              ? { jack_native_edit_match_failure: true } : {}) };
       }
       if (successfulToolCalls.get(id) === sessionId) {
         tagged = true;
@@ -554,19 +711,25 @@ export default async function (pi) {
     return undefined;
   });
 
-  pi.on("before_provider_headers", (event, ctx) => {
+  pi.on("before_provider_headers", async (event, ctx) => {
+    if (providerRefresh) await providerRefresh;
     const binding = activeRuntimeBinding;
     if (!binding || String(ctx?.model?.provider || "") !== PROVIDER_NAME) {
       return;
     }
 
-    event.headers["X-Jack-Executor-Admission-Version"] =
-      String(EXECUTOR_ADMISSION_PROTOCOL_VERSION);
-    event.headers["X-Jack-Executor-Runtime-Id"] = binding.runtimeId;
-    event.headers["X-Jack-Executor-Lane-Id"] = binding.laneId;
-    event.headers["X-Jack-Executor-Cwd"] = String(ctx?.cwd || "");
-    event.headers["X-Jack-Executor-Platform"] = process.platform;
-    event.headers["X-Jack-Executor-Adapter"] = "pi";
+    // An absent executor cwd must not be advertised as an empty or guessed
+    // path. Omit the entire optional admission metadata group in that case.
+    const cwd = typeof ctx?.cwd === "string" ? ctx.cwd : "";
+    if (cwd.trim()) {
+      event.headers["X-Jack-Executor-Admission-Version"] =
+        String(EXECUTOR_ADMISSION_PROTOCOL_VERSION);
+      event.headers["X-Jack-Executor-Runtime-Id"] = binding.runtimeId;
+      event.headers["X-Jack-Executor-Lane-Id"] = binding.laneId;
+      event.headers["X-Jack-Executor-Cwd"] = cwd;
+      event.headers["X-Jack-Executor-Platform"] = process.platform;
+      event.headers["X-Jack-Executor-Adapter"] = "pi";
+    }
 
     const currentSessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
     if (currentSessionId) {
@@ -584,11 +747,13 @@ export default async function (pi) {
 
   pi.on("tool_call", async (event, ctx) => {
     if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) {
-      return undefined;
+      return MANAGED_LOCAL ? { block: true, reason: "This managed session is not connected to Jack." } : undefined;
     }
 
     const toolName = String(event?.toolName || "");
-    if (toolName === "edit" && editToolOrigin() === "builtin") {
+    const nativeAtProposal = toolName === "edit" && nativeEditExperiment() &&
+      editToolOrigin() === "builtin";
+    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditExperiment()) {
       // Guard stale native calls even if a model still has an old declaration.
       // Never deny SDK, third-party or unidentifiable editors by name alone.
       return { block: true, reason: NATIVE_EDIT_ALTERNATIVE };
@@ -598,11 +763,12 @@ export default async function (pi) {
       return undefined;
     }
 
+    if (providerRefresh) await providerRefresh;
     const binding = activeRuntimeBinding;
     if (!binding) {
       return {
         block: true,
-        reason: "Jack Phase-4 executor admission is unavailable.",
+        reason: "Jack Restricted Paths / Workspace Lock executor admission is unavailable.",
       };
     }
 
@@ -627,38 +793,92 @@ export default async function (pi) {
       if (decision?.contract_applied !== true) {
         return {
           block: true,
-          reason: "Jack Phase-4 executor admission found no matching host-owned contract.",
+          reason: "Jack Restricted Paths / Workspace Lock executor admission found no matching host-owned contract.",
         };
       }
       if (outcome === "ALLOW") {
+        const session = String(ctx?.sessionManager?.getSessionId?.() || "");
+        const id = String(event?.toolCallId || "");
+        const target = event?.input?.path;
+        if (nativeAtProposal && nativeEditExperiment() && editToolOrigin() === "builtin" &&
+            binding === activeRuntimeBinding && session && id &&
+            typeof target === "string" && target.length > 0) {
+          nativeEditAdmissions.set(id, { session, binding, path: target });
+          while (nativeEditAdmissions.size > 128) {
+            nativeEditAdmissions.delete(nativeEditAdmissions.keys().next().value);
+          }
+        }
         return undefined;
       }
       if (outcome === "HARD_INTERRUPT") {
         if (typeof ctx?.abort === "function") ctx.abort();
         return {
           block: true,
-          reason: "Blocked by Jack Phase-4 restricted-path policy.",
+          reason: "Blocked by Jack Restricted Paths policy.",
           terminate: true,
         };
       }
       if (outcome === "DENY_AND_CONTINUE") {
+        const safeReasons = {
+          OUTSIDE_WORKSPACE: "Blocked by Jack Workspace Lock: the target is outside the configured workspace. Correct the destination if the task belongs inside it.",
+          PROTECTED_CREDENTIAL_RESOURCE: "Blocked by Jack credential-resource protection. Do not retry or seek alternate access.",
+          INVALID_REPRESENTED_PATH: "Jack could not authorize the invalid path. Correct the invocation using an explicit authorized path.",
+          WINDOWS_SYSTEM_CONTRACT: "Jack requires a recognized read-only or executable-launch contract for this Windows resource.",
+          WINDOWS_SYSTEM_RESOURCE: "Blocked by Jack Windows system-resource protection.",
+        };
         return {
           block: true,
-          reason: "Blocked by Jack Phase-4 Workspace Lock.",
+          reason: Object.hasOwn(safeReasons, decision?.reason_code)
+            ? safeReasons[decision.reason_code]
+            : "Jack path admission did not authorize this action. It was not executed; correct the invocation if appropriate or continue independent authorized work.",
         };
       }
       return {
         block: true,
-        reason: "Jack Phase-4 executor admission returned an unknown outcome.",
+        reason: "Jack Restricted Paths / Workspace Lock executor admission returned an unknown outcome.",
       };
     } catch (error) {
-      console.error("[jack-kernel] Phase-4 executor admission failed:", error);
+      console.error("[jack-kernel] Restricted Paths / Workspace Lock executor admission failed:", error);
       return {
         block: true,
-        reason: "Jack Phase-4 executor admission failed closed for this filesystem action.",
+        reason: "Jack Restricted Paths / Workspace Lock executor admission failed closed for this filesystem action.",
       };
     }
   });
+
+  // Use Pi's registered native inspection tools, not fabricated schemas.
+  // The Kernel selects the read-only subset for Architect and retains the
+  // existing admission policy for every invocation.
+  function reconcileCoderInspectionTools(ctx) {
+    if (typeof pi.getAllTools !== "function" ||
+        typeof pi.getActiveTools !== "function" ||
+        typeof pi.setActiveTools !== "function") return;
+    const provider = String(ctx?.model?.provider || "");
+    if (!provider) return;
+    const active = pi.getActiveTools();
+    const registered = pi.getAllTools();
+    if (!Array.isArray(active) || !Array.isArray(registered)) return;
+    const next = new Set(active);
+    if (provider === PROVIDER_NAME && coderInspectionEnabled) {
+      for (const name of ["read", "ls", "find", "grep"]) {
+        const matches = registered.filter((entry) => entry?.name === name);
+        if (matches.length !== 1) continue;
+        const info = matches[0]?.sourceInfo;
+        if (info?.source !== "builtin" ||
+            String(info?.path || "").replace(/^<|>$/g, "") !== "builtin:" + name) continue;
+        if (!next.has(name)) {
+          next.add(name);
+          activatedInspectionTools.add(name);
+        }
+      }
+    } else {
+      for (const name of activatedInspectionTools) next.delete(name);
+      activatedInspectionTools.clear();
+    }
+    if (next.size !== active.length || active.some((name) => !next.has(name))) {
+      pi.setActiveTools([...next]);
+    }
+  }
 
   let refreshedThisTurn = false;
   pi.on("before_agent_start", async (event, ctx) => {
@@ -666,6 +886,7 @@ export default async function (pi) {
     const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
     refreshedThisTurn = false;
     await syncProvider();
+    reconcileCoderInspectionTools(ctx);
     return nativeEditPrompt;
   });
   pi.on("message_end", async (event) => {

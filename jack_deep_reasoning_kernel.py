@@ -9,6 +9,7 @@ separately from client-provided conversation data. Pi live reasoning and a one-h
 from __future__ import annotations
 
 import copy
+from contextlib import aclosing
 import json
 import os
 import re
@@ -208,7 +209,15 @@ def install_deep_reasoning(kernel: Any, namespace: Any) -> None:
         caller_tools = request_body.get("tools") or []
         if not isinstance(caller_tools, list):
             raise HTTPException(status_code=400, detail="Deep Reasoning tools must be a list")
-        tools = copy.deepcopy(caller_tools)
+        caller_choice = request_body.get("tool_choice")
+        if caller_choice == "none":
+            tools = []
+        elif caller_choice in (None, "auto"):
+            tools = copy.deepcopy(caller_tools)
+        else:
+            # TAS owns role-local tool selection. It cannot faithfully honor a
+            # caller-forced choice over the entire three-role program yet.
+            raise HTTPException(status_code=400, detail="Deep Reasoning supports caller tool_choice auto or none")
         secondary_system = namespace.merged_secondary_system_prompt(messages)
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         original_request = str(current["content"])
@@ -486,8 +495,9 @@ def install_deep_reasoning(kernel: Any, namespace: Any) -> None:
     # Pi receives native reasoning deltas live. It never receives provisional
     # stage answers, unapproved tool calls, or cross-stage reasoning as input.
     async def pi_stream(request_body: dict[str, Any]):
-        async for frame in deep_reasoning_pi_stream(kernel, request_body, namespace):
-            yield frame
+        async with aclosing(deep_reasoning_pi_stream(kernel, request_body, namespace)) as source:
+            async for frame in source:
+                yield frame
 
     # Pi context accounting is a mode-local response projection, never a model input.
     from jack_deep_reasoning_usage import install_deep_reasoning_usage

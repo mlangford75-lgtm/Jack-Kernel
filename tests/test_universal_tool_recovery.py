@@ -35,13 +35,13 @@ def call(i, name, args):
             "function": {"name": name, "arguments": json.dumps(args)}}
 
 
-def history(k, stage, compact):
+def history(k, stage, compact, repetitions=3):
     h = [{"role": "user", "content": "Build a model and verify it."}]
-    for i in range(1, 4):
+    for i in range(1, repetitions + 1):
         for j, (name, args, result) in enumerate([
             ("write", {"path": "resort_model.py", "content": "print(1)"}, "wrote bytes"),
             ("bash", {"command": "python resort_model.py"}, "(no output)")], start=1):
-            if i == 3 and j == 2:
+            if i == repetitions and j == 2:
                 break
             item = call(i * 2 + j, name, args)
             h.append({"role": "assistant", "content": "", "tool_calls": [item],
@@ -64,20 +64,26 @@ STAGES = [
 
 @pytest.mark.parametrize("mode,stage", STAGES)
 @pytest.mark.parametrize("compact", [False, True])
-def test_cycle_spans_compacted_and_native_tool_evidence(monkeypatch, tmp_path, mode, stage, compact):
+@pytest.mark.parametrize("repetitions", [3, 5])
+def test_cycle_spans_compacted_and_native_tool_evidence(monkeypatch, tmp_path, mode, stage, compact, repetitions):
+    monkeypatch.setenv("JACK_TOOL_CYCLE_REPETITIONS", str(repetitions))
     k = load(monkeypatch, tmp_path, mode)
-    h = history(k, stage, compact)
+    h = history(k, stage, compact, repetitions)
     proposed = call(90, "bash", {"command": "python resort_model.py"})
-    assert k._agentic_exact_tool_cycle(h, [proposed], stage_key=stage) == (2, 3)
-    assert k._agentic_exact_tool_cycle(h, [proposed], stage_key="different-stage") is None
+    assert k._agentic_exact_tool_cycle(h, [proposed], repetitions=repetitions, stage_key=stage) == (2, repetitions)
+    assert k._agentic_exact_tool_cycle(h, [proposed], repetitions=repetitions, stage_key="different-stage") is None
+    early = history(k, stage, compact, repetitions - 1)
+    assert k._agentic_exact_tool_cycle(early, [proposed], repetitions=repetitions, stage_key=stage) is None
     changed = call(91, "bash", {"command": "python verify_model.py"})
-    assert k._agentic_exact_tool_cycle(h, [changed], stage_key=stage) is None
+    assert k._agentic_exact_tool_cycle(h, [changed], repetitions=repetitions, stage_key=stage) is None
 
 
 @pytest.mark.parametrize("mode,stage", STAGES)
-def test_all_tool_modes_block_unrecovered_cycle_at_release(monkeypatch, tmp_path, mode, stage):
+@pytest.mark.parametrize("repetitions", [3, 5])
+def test_all_tool_modes_block_unrecovered_cycle_at_release(monkeypatch, tmp_path, mode, stage, repetitions):
+    monkeypatch.setenv("JACK_TOOL_CYCLE_REPETITIONS", str(repetitions))
     k = load(monkeypatch, tmp_path, mode)
-    h = history(k, stage, compact=(mode != "agentic"))
+    h = history(k, stage, compact=(mode != "agentic"), repetitions=repetitions)
     proposed = call(90, "bash", {"command": "python resort_model.py"})
     answer = {"choices": [{"message": {"role": "assistant", "content": "",
                                     "tool_calls": [proposed]}, "finish_reason": "tool_calls"}]}
@@ -143,9 +149,11 @@ def test_malformed_recovery_is_bounded(monkeypatch, tmp_path):
     assert len(attempts) == 2
 
 
-def test_shared_stream_guard_recovers_by_changing_action(monkeypatch, tmp_path):
+@pytest.mark.parametrize("repetitions", [3, 5])
+def test_shared_stream_guard_recovers_by_changing_action(monkeypatch, tmp_path, repetitions):
+    monkeypatch.setenv("JACK_TOOL_CYCLE_REPETITIONS", str(repetitions))
     k = load(monkeypatch, tmp_path)
-    h = history(k, "thesis", compact=True)
+    h = history(k, "thesis", compact=True, repetitions=repetitions)
     requests = []
     class Backend:
         async def chat_stream(self, **kwargs):
@@ -166,5 +174,460 @@ def test_shared_stream_guard_recovers_by_changing_action(monkeypatch, tmp_path):
         assert len(requests) == 2
         assert any(x.get("_jack_internal_tool_validation_rejection")
                    for x in requests[1]["messages"])
-        assert not any(x.get("_jack_internal_tool_validation_rejection") for x in h)
+        # The corrected active-stage checkpoint is now deliberately retained
+        # for tool resume/Stage 2, rather than being lost with a retry copy.
+        assert any(x.get("_jack_internal_tool_validation_rejection") for x in h)
     asyncio.run(run())
+
+
+def test_default_mutation_cycle_threshold_is_five(monkeypatch, tmp_path):
+    monkeypatch.delenv("JACK_TOOL_CYCLE_REPETITIONS", raising=False)
+    monkeypatch.delenv("JACK_AGENTIC_TOOL_CYCLE_REPETITIONS", raising=False)
+    k = load(monkeypatch, tmp_path)
+    assert k.CFG.tool_cycle_repetitions == 5
+    proposed = call(90, "bash", {"command": "python resort_model.py"})
+    for compact in (False, True):
+        early = history(k, "thesis", compact, 4)
+        reached = history(k, "thesis", compact, 5)
+        assert k._agentic_exact_tool_cycle(early, [proposed], stage_key="thesis") is None
+        assert k._agentic_exact_tool_cycle(reached, [proposed], stage_key="thesis") == (2, 5)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("draft_reported", [True, False])
+def test_audit_m11_translation_preserves_peak_stage_context(
+        monkeypatch, tmp_path, streaming, draft_reported):
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "translated")
+    monkeypatch.setenv("JACK_TRANSLATED_LANGUAGE", "en")
+    k = load(monkeypatch, tmp_path, mode="agentic")
+    draft = {"prompt_tokens": 20000, "completion_tokens": 20, "total_tokens": 20020}
+    translated = {"prompt_tokens": 400, "completion_tokens": 10, "total_tokens": 410}
+    memory = {"prompt_tokens": 1500, "completion_tokens": 10, "total_tokens": 1510}
+    samples = [draft if draft_reported else None, translated]
+    calls = []
+
+    class Backend:
+        def sample(self, kwargs):
+            index = len(calls)
+            calls.append(kwargs)
+            return ("Draft answer." if index == 0 else "Translated answer.", samples[index])
+
+        async def chat(self, **kwargs):
+            answer, usage = self.sample(kwargs)
+            return {"choices": [{"message": {"role": "assistant", "content": answer},
+                                 "finish_reason": "stop"}], "usage": usage}
+
+        async def chat_stream(self, **kwargs):
+            answer, usage = self.sample(kwargs)
+            yield {"choices": [{"delta": {"content": answer}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+            if usage is not None:
+                yield {"choices": [], "usage": usage}
+
+    k.KERNEL.backend = Backend()
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    h = [{"role": "user", "content": "Answer this task."}]
+
+    async def run():
+        if streaming:
+            packets = [packet async for packet in k.KERNEL._run_stage_streamed(
+                h, "", "extended_initial", usage, append=False)]
+            return next(packet["data"] for packet in packets if packet["kind"] == "result")
+        return await k.KERNEL._run_stage(h, "", "extended_initial", usage, append=False)
+
+    result = asyncio.run(run())
+    assert len(calls) == 2
+    assert result["choices"][0]["message"]["content"] == "Translated answer."
+    assert usage["total_tokens"] == translated["total_tokens"] + (
+        draft["total_tokens"] if draft_reported else 0)
+    assert k._agentic_peak_stage_usage(result.get("usage"), memory) == (
+        draft if draft_reported else None)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("finish_with_tool", [False, True])
+def test_audit_m9_recovery_checkpoint_survives_stage_return(
+        monkeypatch, tmp_path, streaming, finish_with_tool):
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
+    k = load(monkeypatch, tmp_path, mode="agentic")
+    h = [{"role": "user", "content": "Inspect the project."}]
+    tools = [{"type": "function", "function": {"name": "bash", "parameters": {
+        "type": "object", "properties": {"command": {"type": "string"}},
+        "required": ["command"]}}}]
+    bad = call(801, "not_advertised", {"command": "inspect"})
+    good = call(802, "bash", {"command": "pwd"})
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    calls = []
+
+    class Backend:
+        def sample(self, kwargs):
+            calls.append([dict(m) for m in kwargs["messages"]])
+            if len(calls) == 1:
+                return ({"role": "assistant", "content": "",
+                         "reasoning_content": "Initial inspection reasoning.",
+                         "tool_calls": [bad]}, "tool_calls")
+            if finish_with_tool:
+                return ({"role": "assistant", "content": "",
+                         "reasoning_content": "Corrected inspection reasoning.",
+                         "tool_calls": [good]}, "tool_calls")
+            return ({"role": "assistant", "content": "Inspection complete.",
+                     "reasoning_content": "Corrected inspection reasoning."}, "stop")
+
+        async def chat(self, **kwargs):
+            message, finish = self.sample(kwargs)
+            return {"choices": [{"message": message, "finish_reason": finish}]}
+
+        async def chat_stream(self, **kwargs):
+            message, finish = self.sample(kwargs)
+            delta = {k: v for k, v in message.items() if k != "tool_calls"}
+            if message.get("tool_calls"):
+                delta["tool_calls"] = [dict(item, index=i)
+                                       for i, item in enumerate(message["tool_calls"])]
+            yield {"choices": [{"delta": delta, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+
+    k.KERNEL.backend = Backend()
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls",
+                        lambda calls: (calls, []))
+
+    async def run():
+        if streaming:
+            packets = [packet async for packet in k.KERNEL._run_stage_streamed(
+                h, "", "extended_initial", usage, tools=tools, tool_choice="auto",
+                append=False)]
+            result = next(packet["data"] for packet in packets if packet["kind"] == "result")
+        else:
+            result = await k.KERNEL._run_stage(
+                h, "", "extended_initial", usage, tools=tools, tool_choice="auto",
+                append=False)
+        assert len(calls) == 2
+        checkpoint = next(x for x in h if x.get("_jack_internal_tool_validation_checkpoint"))
+        notice = next(x for x in h if x.get("_jack_internal_tool_validation_rejection"))
+        assert checkpoint["reasoning_content"] == "Initial inspection reasoning."
+        assert "not_advertised" in notice["content"]
+        assert not checkpoint.get("tool_calls")
+        if finish_with_tool:
+            await k.KERNEL._register_stage_tool_resume(
+                stage_key="extended_initial", history=h, secondary_system="",
+                usage=usage, tools=tools, tool_choice="auto", data=result)
+            pending = k.KERNEL._pending_tool_resumes[good["id"]]
+            assert checkpoint in pending.history and notice in pending.history
+            assert bad["id"] not in k.KERNEL._pending_tool_resumes
+        else:
+            message = result["choices"][0]["message"]
+            h.append({**message, "_jack_extended_candidate_response": True})
+            events = k._agentic_stage2_chronological_source(h)
+            assert any(e["type"] == "reasoning_segment"
+                       and e["content"] == "Initial inspection reasoning." for e in events)
+            assert any(e["type"] == "host_tool_rejection"
+                       and "not_advertised" in e["content"] for e in events)
+
+    asyncio.run(run())
+
+
+def test_nonstream_cycle_recovers_by_changing_action(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    h = history(k, "thesis", compact=True, repetitions=5)
+    requests = []
+
+    class Backend:
+        async def chat(self, **kwargs):
+            requests.append(kwargs)
+            cmd = "python resort_model.py" if len(requests) == 1 else "python verify_model.py"
+            return {"choices": [{"message": {"role": "assistant", "content": "",
+                        "tool_calls": [call(150 + len(requests), "bash", {"command": cmd})]},
+                        "finish_reason": "tool_calls"}]}
+
+    k.KERNEL.backend = Backend()
+
+    async def run():
+        result = await k.KERNEL._run_stage(
+            h, "", "thesis", {}, tools=[{"type": "function", "function": {
+                "name": "bash", "parameters": {"type": "object",
+                    "properties": {"command": {"type": "string"}}}}}], tool_choice="auto")
+        assert "verify_model.py" in result["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+        assert len(requests) == 2
+        assert any(x.get("_jack_internal_tool_validation_rejection") for x in h)
+
+    asyncio.run(run())
+
+
+# The shared active checkpoint must preserve native tool protocol for every
+# agent and native mode, independently of the historical receipt formatter.
+@pytest.mark.parametrize("mode,profile,planner,stage", [
+    ("off", "balanced", "thorough", "thesis"),
+    ("medium", "balanced", "thorough", "thesis"),
+    ("x-high", "balanced", "thorough", "thesis"),
+    ("ultra", "balanced", "thorough", "thesis"),
+    ("agentic", "flash", "thorough", "extended_initial"),
+    ("agentic", "balanced", "thorough", "extended_initial"),
+    ("agentic", "thorough", "thorough", "extended_initial"),
+    ("agentic", "coder", "flash", "coder_planner"),
+    ("agentic", "coder", "thorough", "coder_planner"),
+    ("agentic", "coder", "thorough", "extended_initial"),
+    ("deep-research", "balanced", "thorough", "extended_synthesis"),
+    ("deep-reasoning", "balanced", "thorough", "deep_reasoning_synthesis"),
+    ("code-debugging", "balanced", "thorough", "debug_pass_1"),
+    ("code-debugging-deep", "balanced", "thorough", "debug_pass_1"),
+])
+def test_active_tool_checkpoints_preserve_complete_native_prefix(
+        monkeypatch, tmp_path, mode, profile, planner, stage):
+    import copy
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", profile)
+    monkeypatch.setenv("JACK_CODER_PLANNER_PROFILE", planner)
+    k = load(monkeypatch, tmp_path, mode, policy="observe")
+    schema = [{"type": "function", "function": {
+        "name": "read", "parameters": {"type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"]}}}]
+    h = [{"role": "user", "content": "Inspect the project."}]
+    if k.ULTRA_MODE:
+        # A real Synthesis continuation already has its opening bridge.
+        k._append_ultra_stage_generation_trigger(h, stage)
+    results = [
+        "first source\n" + "α full evidence\n" * 2000,
+        "missing file\n" + "complete failure detail\n" * 100,
+        "corrected source\n" + "β complete content\n" * 1600,
+    ]
+    for i, result in enumerate(results):
+        item = call(900 + i, "read", {"path": f"source-{i}.py"})
+        h.extend([
+            {"role": "assistant", "content": "", "tool_calls": [item],
+             "reasoning_content": f"Inspect source {i}",
+             "_jack_internal_tool_exchange": True, "_jack_stage_key": stage},
+            {"role": "tool", "tool_call_id": item["id"], "content": result,
+             "_jack_internal_tool_exchange": True,
+             **({"_jack_internal_tool_failed": True,
+                 "_jack_failure_carry_hops": 0,
+                 "_jack_tool_outcome": k.TOOL_FAILED} if i == 1 else {})},
+        ])
+        if i == 1:
+            h.append({"role": "user",
+                      "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+                                 "Use the corrected path.",
+                      "_jack_internal_tool_validation_rejection": True})
+    original = copy.deepcopy(h)
+    proposed = call(990, "read", {"path": "next.py"})
+    answer = {"choices": [{"message": {"role": "assistant", "content": "",
+               "tool_calls": [proposed]}, "finish_reason": "tool_calls"}]}
+
+    async def run():
+        await k.KERNEL._register_stage_tool_resume(
+            stage_key=stage, history=h, secondary_system="", usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            tools=schema, tool_choice="auto", data=answer)
+        pending = k.KERNEL._pending_tool_resumes[proposed["id"]]
+        assert h == original
+        assert pending.history[:-1] == original
+        assert pending.history[-1]["tool_calls"] == [proposed]
+        assert [x["content"] for x in pending.history if x.get("role") == "tool"] == results
+        assert not any(x.get("_jack_tool_evidence_receipt") for x in pending.history)
+        assert pending.history[1] is not h[1]
+        # A second checkpoint after the new result must not retire earlier
+        # evidence or reorder the existing prefix. This also covers a failure
+        # whose historical carry-hop counter has already been exhausted.
+        resumed = copy.deepcopy(pending.history)
+        resumed.append({"role": "tool", "tool_call_id": proposed["id"],
+                        "content": "fourth result",
+                        "_jack_internal_tool_exchange": True})
+        prior = copy.deepcopy(resumed)
+        subsequent = call(991, "read", {"path": "another.py"})
+        await k.KERNEL._register_stage_tool_resume(
+            stage_key=stage, history=resumed, secondary_system="", usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            tools=schema, tool_choice="auto",
+            data={"choices": [{"message": {"role": "assistant", "content": "",
+                  "tool_calls": [subsequent]}, "finish_reason": "tool_calls"}]})
+        next_pending = k.KERNEL._pending_tool_resumes[subsequent["id"]]
+        assert next_pending.history[:-1] == prior
+        assert next_pending.history[-1]["tool_calls"] == [subsequent]
+        assert not any(x.get("_jack_tool_evidence_receipt") for x in next_pending.history)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["off", "medium", "x-high"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_native_backend_wire_prefix_survives_tool_continuations(
+        monkeypatch, tmp_path, mode, streamed):
+    """Test actual shared backend request construction, not just checkpoints."""
+    import copy
+    k = load(monkeypatch, tmp_path, mode, policy="observe")
+    schema = [{"type": "function", "function": {
+        "name": "read", "parameters": {"type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"]}}}]
+    initial = [{"role": "user", "content": "Inspect the files."}]
+    history = copy.deepcopy(initial)
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    evidence = [
+        "full source first\n" + "first file content\n" * 1500,
+        "file not found\n" + "failure diagnostics\n" * 100,
+        "full source corrected\n" + "corrected file content\n" * 1500,
+    ]
+
+    def wire(h):
+        payload, _ = k.BACKEND._build_stage_request(
+            model="test-model", messages=h, secondary_system="Stable caller contract.",
+            profile=k.STAGES["thesis"], tools=schema, tool_choice="auto",
+            streamed=streamed)
+        return copy.deepcopy(payload)
+
+    async def exercise():
+        nonlocal history
+        previous = wire(history)
+        for i, result in enumerate(evidence):
+            item = call(1100 + i, "read", {"path": f"source-{i}.py"})
+            await k.KERNEL._register_stage_tool_resume(
+                stage_key="thesis", history=history, secondary_system="Stable caller contract.",
+                usage=usage, tools=schema, tool_choice="auto",
+                data={"choices": [{"message": {"role": "assistant", "content": "",
+                      "tool_calls": [item]}, "finish_reason": "tool_calls"}]})
+            pending = k.KERNEL._pending_tool_resumes[item["id"]]
+            history = copy.deepcopy(pending.history)
+            history.append({"role": "tool", "tool_call_id": item["id"],
+                            "content": result, "_jack_internal_tool_exchange": True,
+                            **({"_jack_internal_tool_failed": True,
+                                "_jack_tool_outcome": k.TOOL_FAILED,
+                                "_jack_failure_carry_hops": 0} if i == 1 else {})})
+            if i == 1:
+                history.append({"role": "user",
+                                "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+                                           "Use the corrected path.",
+                                "_jack_internal_tool_validation_rejection": True})
+            current = wire(history)
+            # Same system contract, tool schema and every previously submitted
+            # message. Only newly received evidence/advice extends the prefix.
+            assert current["messages"][:len(previous["messages"])] == previous["messages"]
+            for key in ("model", "tools", "tool_choice", "chat_template_kwargs",
+                        "reasoning_effort", "reasoning_strength", "thinking_budget"):
+                assert current.get(key) == previous.get(key)
+            returned = [m for m in current["messages"] if m.get("role") == "tool"]
+            assert [m["content"] for m in returned] == evidence[:i + 1]
+            assert [m["tool_call_id"] for m in returned] == [
+                f"universal-{1100 + j}" for j in range(i + 1)]
+            assert not any("[TOOL EVIDENCE FACTS]" in str(m.get("content", ""))
+                           for m in current["messages"])
+            previous = current
+    asyncio.run(exercise())
+    assert initial == [{"role": "user", "content": "Inspect the files."}]
+
+
+def test_audit5_schema_recovery_is_bounded_inert_and_lossless(monkeypatch):
+    import json
+    import jack_kernel as k
+
+    raw = json.dumps({"content": "<html>\nO'Reilly \\u2603\n</html>"}, ensure_ascii=False)
+    calls = [{"id": "schema-retry", "type": "function",
+              "function": {"name": "write", "arguments": raw}}]
+    errors = ["tool call 0 (write): missing required property path"]
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    assert k._schema_retry_payload(calls, errors, screened=False) is None
+    payload = k._schema_retry_payload(calls, errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    history = [{"role": "user", "content": "original task"},
+               k._tool_rejection_notice(errors, "test")]
+    view = k._tool_retry_request_view(history, payload)
+    assert raw not in history[-1]["content"]
+    assert payload in view[-1]["content"]
+    assert view[-1]["role"] == "user"
+    assert "tool_calls" not in view[-1]
+    assert k._tool_retry_request_view(history, None) is history
+    assert k._schema_retry_payload(calls, ["path denied"], screened=True) is None
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls",
+                        lambda calls: ([], ["path denied"]))
+    assert k._schema_retry_payload(calls, errors, screened=True) is None
+    monkeypatch.setattr(k, "_TOOL_RETRY_PAYLOAD_MAX_BYTES", 1)
+    assert k._schema_retry_payload(calls, errors, screened=True) is None
+
+
+def test_audit5_private_proposal_decodes_all_duplicate_keys():
+    import jack_evidence_guard as guard
+    raw = '{"key":"first","key":"second","\\u006b":"\\u0061"}'
+    values = guard._private_tool_proposal_values(
+        [{"function": {"arguments": raw}}])
+    assert values[1] == [("key", "first"), ("key", "second"), ("k", "a")]
+
+
+def test_schema_retry_preserves_only_rejected_arguments_and_known_trailing_comma(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    screened = []
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: screened.append(value) or True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    good = call(1, "read", {"path": "completed.py"})
+    bad = call(2, "write", {"path": "index.html", "content": "<html>safe artifact</html>"})
+    raw = bad["function"]["arguments"][:-1] + ",}"
+    bad["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+              for name in ("read", "write")]
+    errors = k._tool_call_validation_errors([good, bad], schema)
+    payload = k._schema_retry_payload([good, bad], errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    assert "completed.py" not in payload
+    assert screened[0][0]["function"]["arguments"] == raw[:-2] + "}"
+    assert screened[1] == payload
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: False)
+    assert k._schema_retry_payload([good, bad], errors, screened=True) is None
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: True)
+    bad["function"]["arguments"] = '{"path":"unfinished'
+    assert k._schema_retry_payload([good, bad], k._tool_call_validation_errors([good, bad], schema),
+                                   screened=True) is None
+
+
+@pytest.mark.parametrize("offset_at_comma", [False, True])
+def test_retry_trailing_comma_parser_offset_variants(monkeypatch, tmp_path, offset_at_comma):
+    k = load(monkeypatch, tmp_path)
+    proposal = call(1, "write", {"path": "index.html", "content": "preserve this"})
+    raw = proposal["function"]["arguments"][:-1] + ",}"
+    proposal["function"]["arguments"] = raw
+    genuine_loads = json.loads
+    def loads_with_version_offset(value, *args, **kwargs):
+        if value == raw:
+            raise json.JSONDecodeError("trailing comma", raw, len(raw) - (2 if offset_at_comma else 1))
+        return genuine_loads(value, *args, **kwargs)
+    monkeypatch.setattr(k.json, "loads", loads_with_version_offset)
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    errors = k._tool_call_validation_errors([proposal], [
+        {"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}
+    ])
+    payload = k._schema_retry_payload([proposal], errors, screened=True)
+    assert genuine_loads(payload)["arguments_text"] == raw
+
+
+@pytest.mark.parametrize("control", ["\n", "\r", "\t"])
+def test_literal_json_string_control_recovery_is_inert_and_screened(monkeypatch, tmp_path, control):
+    k = load(monkeypatch, tmp_path)
+    raw = '{"path":"index.html","content":"first' + control + 'second"}'
+    proposal = call(1, "write", {"path": "index.html"})
+    proposal["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]
+    errors = k._tool_call_validation_errors([proposal], schema)
+    seen = []
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda value: seen.append(value) or True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    payload = k._schema_retry_payload([proposal], errors, screened=True)
+    assert json.loads(payload)["arguments_text"] == raw
+    assert json.loads(seen[0][0]["function"]["arguments"]) == {
+        "path": "index.html", "content": "first" + control + "second"}
+    assert proposal["function"]["arguments"] == raw
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: False)
+    assert k._schema_retry_payload([proposal], errors, screened=True) is None
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: ([], ["path denied"]))
+    assert k._schema_retry_payload([proposal], errors, screened=True) is None
+
+
+@pytest.mark.parametrize("raw", [
+    '{"path":"a","path":"b","content":"first\nsecond"}',
+    '{"path":"a","content":"first\nsecond\\q"}',
+    '{"path":"a","content":"first\nsecond',
+    '{"path":"a","content":"first\nsecond\u0000"}',
+])
+def test_literal_control_recovery_rejects_ambiguity_and_other_invalid_json(monkeypatch, tmp_path, raw):
+    k = load(monkeypatch, tmp_path)
+    proposal = call(1, "write", {"path": "a"})
+    proposal["function"]["arguments"] = raw
+    schema = [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}]
+    monkeypatch.setattr(k, "_screen_private_tool_recovery", lambda _: True)
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
+    assert k._schema_retry_payload([proposal], k._tool_call_validation_errors([proposal], schema),
+                                   screened=True) is None
