@@ -6,6 +6,7 @@ remain independently installed; no package or global settings are changed.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import http.client
 import json
@@ -15,6 +16,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
+import time
 import uuid
 from typing import Mapping, Any
 
@@ -35,8 +38,47 @@ class LocalRuntime:
     context_window: int | None = None
 
 
+def _registered_codex_executable() -> str | None:
+    """Fallback to the current user's registered Windows Codex package.
+
+    Do not enumerate WindowsApps by guessing a version or request elevation.
+    An accessible, unambiguous stock CLI binary is still only discovery.
+    """
+    root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    shell = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if not shell.is_absolute() or not shell.is_file():
+        return None
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        "Get-AppxPackage -Name 'OpenAI.Codex' | "
+        "Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' } | "
+        "ForEach-Object { $_.InstallLocation }"
+    )
+    try:
+        result = subprocess.run(
+            [str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+            errors="strict", timeout=5, check=False,
+            env={k: v for k, v in os.environ.items()
+                 if not k.upper().startswith(("JACK_", "CODEX_"))})
+        if result.returncode:
+            return None
+        candidates = set()
+        for line in result.stdout.splitlines():
+            location = Path(line.strip())
+            if not location.is_absolute():
+                continue
+            candidate = location / "app" / "resources" / "codex.exe"
+            if candidate.is_file():
+                candidates.add(str(candidate))
+        return next(iter(candidates)) if len(candidates) == 1 else None
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return None
+
+
 def discover_agents() -> tuple[AgentInstallation, ...]:
-    """Discover PATH installations; presence is not a compatibility claim."""
+    """Discover stock installations; presence is not a compatibility claim."""
     found = []
     for name, command in (("Pi", "pi"), ("OpenCode", "opencode"),
                           ("Codex CLI", "codex"), ("Claude Code", "claude"),
@@ -52,6 +94,8 @@ def discover_agents() -> tuple[AgentInstallation, ...]:
             else:
                 executable = shutil.which(command + ".cmd") or shutil.which(command + ".exe")
         executable = executable or shutil.which(command)
+        if not executable and os.name == "nt" and name == "Codex CLI":
+            executable = _registered_codex_executable()
         if executable:
             found.append(AgentInstallation(name, str(Path(executable).absolute())))
     return tuple(found)
@@ -266,6 +310,32 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[s
     return [arg for value in values for arg in ("-c", value)]
 
 
+@contextmanager
+def _codex_session_home(prefix: str = "jack-codex-"):
+    """Retain case outcomes even if a native background child locks its home.
+
+    Bounded best-effort cleanup, never force termination or relax permissions
+    outside the owned temporary directory. Report any residual home locally.
+    """
+    directory = tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+    home = Path(directory.name)
+    try:
+        yield home
+    finally:
+        for attempt in range(5):
+            try:
+                directory.cleanup()
+            except OSError:
+                pass
+            if not home.exists() and not home.is_symlink():
+                break
+            if attempt < 4:
+                time.sleep(0.25 * (attempt + 1))
+        else:
+            print("Codex temporary session cleanup incomplete; inspect after "
+                  "native processes settle: " + str(home), file=sys.stderr)
+
+
 def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
                  workspace: Path, token: str) -> int:
     """Experimental inference connection, not a verified executor adapter.
@@ -282,8 +352,7 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
     command = _codex_command(installation)
     provider = "jack_local_" + uuid.uuid4().hex
     overrides = _codex_overrides(runtime, provider, token)
-    with tempfile.TemporaryDirectory(prefix="jack-codex-") as temporary:
-        home = Path(temporary)
+    with _codex_session_home() as home:
         # Defense in depth for normal shell children; this is not a credential
         # isolation claim for an arbitrary Codex extension or local process.
         (home / "config.toml").write_text(
