@@ -1,4 +1,5 @@
 """Flash single-stage commit and durable trailing Work-ID regression tests."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -46,10 +47,10 @@ def commit(kernel, question="Original request", answer="Exact answer\n"):
         history, {"role": "assistant", "content": answer}
     )
     assert frozen == answer
-    result = kernel.KERNEL._complete_flash_stage1(
+    result = asyncio.run(kernel.KERNEL._complete_flash_stage1(
         history, {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
         frozen,
-    )
+    ))
     return work_id, result
 
 
@@ -198,3 +199,26 @@ def test_previous_flash_trailer_remains_recoverable(kernel):
     assert projected[1]["_jack_forensic_turn_id"] == work_id
     successor = kernel._agentic_begin_turn(projected, fresh=True)
     assert journal.ledger(successor)["scope_origin"] == "verified_predecessor"
+
+
+def test_flash_async_archive_preserves_committed_journal_pointer(kernel, tmp_path, monkeypatch):
+    monkeypatch.setattr(kernel.CFG, "forensic_archive_mode", "stage")
+    monkeypatch.setattr(kernel, "_forensic_archive_root", lambda: tmp_path / "archive")
+    history = [{"role": "user", "content": "Original request"}]
+    work_id = kernel._agentic_begin_turn(history, fresh=True)
+    message = {"role": "assistant", "content": "Exact answer \n"}
+    message["_jack_agentic_stage1_forensic_snapshot"] = (
+        kernel._capture_agentic_stage1_forensic_snapshot(history, message))
+    frozen = kernel.append_extended_candidate_response(history, message)
+    result = asyncio.run(kernel.KERNEL._complete_flash_stage1(
+        history, {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}, frozen))
+    assert kernel._agentic_unwrap_flash_trailing_id(result.content) == (work_id, frozen)
+    assert kernel._agentic_forensic_journal().get(work_id)["status"] == "complete"
+    paths = list((tmp_path / "archive").rglob("*_stage1.json"))
+    assert len(paths) == 1
+    record = json.loads(paths[0].read_text(encoding="utf-8"))
+    ledger = kernel._agentic_forensic_journal().ledger(work_id)
+    assert ledger["evidence_ref"] == str(paths[0])
+    assert ledger["evidence_sha256"] == record["record_sha256"]
+    assert record["frozen_stage1_answer_sha256"] == kernel._sha256_text(frozen)
+    assert history == []

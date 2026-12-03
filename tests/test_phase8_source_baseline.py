@@ -490,3 +490,57 @@ def test_loading_guard_does_not_accept_unloaded_authority_source(tmp_path):
     authority, _baseline, _target = _authority_for(tmp_path)
     with pytest.raises(source_guard.SourceBaselineCreationError, match="not preloaded"):
         source_guard.ProtectedSourceLoadGuard(authority)
+
+
+@pytest.mark.parametrize("size", [0, 4096, 65536, 1048577])
+def test_native_path_reuse_preserves_exact_source_bytes(tmp_path, size):
+    import hashlib
+
+    target = tmp_path / "unicode café.py"
+    data = (b"\x00\xff\r\n" * ((size + 3) // 4))[:size]
+    target.write_bytes(data)
+    measured = source_guard._measure_regular_file(target)
+    assert measured.canonical_path == str(target.resolve(strict=True))
+    assert measured.sha256 == hashlib.sha256(data).hexdigest()
+    assert source_guard._measure_regular_file(str(target)) == measured
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_sealed_path_reuse_never_reuses_measurement(tmp_path, monkeypatch, scoped):
+    target = tmp_path / "authority.py"
+    target.write_bytes(b"alpha")
+    authority = source_guard.RuntimeSourceAuthority(runtime_id="r", lane_id="l")
+    authority.register_component("authority.py", target,
+                                 scope="model" if scoped else "shared")
+    baseline = authority.seal()
+    original = source_guard._measure_regular_file
+    calls = []
+
+    def tracked(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(source_guard, "_measure_regular_file", tracked)
+    authority.verify_now()
+    authority.verify_now()
+    assert len(calls) == 2 and calls[0] is calls[1]
+    assert str(calls[0]) == baseline.components[0].canonical_path
+    # Same size and restored timestamps cannot disguise changed bytes.
+    before = target.stat()
+    target.write_bytes(b"bravo")
+    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert authority.verify_now().state is source_guard.SourceAuthorityState.INVALIDATED
+    assert len(calls) == 3
+    target.write_bytes(b"alpha")
+    assert authority.verify_now().state is source_guard.SourceAuthorityState.INVALIDATED
+
+
+def test_source_path_fastpath_keeps_relative_and_home_resolution(tmp_path, monkeypatch):
+    target = tmp_path / "authority.py"
+    target.write_bytes(b"alpha")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    expected = source_guard._measure_regular_file(target)
+    assert source_guard._measure_regular_file(Path("authority.py")) == expected
+    assert source_guard._measure_regular_file(Path("~/authority.py")) == expected

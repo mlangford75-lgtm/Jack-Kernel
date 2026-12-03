@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
-from pathlib import Path
+from pathlib import Path, PosixPath, WindowsPath
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 
@@ -144,7 +144,13 @@ def _measure_regular_file(path: Path) -> _MeasuredSource:
     Metadata such as mtime and size is never used as source identity.
     """
 
-    raw = Path(path).expanduser()
+    # Sealed components already supply native Path objects. Avoid rebuilding
+    # the same path or expanding a home directory on an absolute pathname.
+    # Retain strict canonical resolution, pre-open kind check, open-handle
+    # kind check and byte-for-byte hashing on EVERY measurement.
+    raw = path if type(path) in (PosixPath, WindowsPath) else Path(path)
+    if not raw.is_absolute():
+        raw = raw.expanduser()
     try:
         canonical = raw.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -241,6 +247,7 @@ class RuntimeSourceAuthority:
         # Legacy all-shared installations retain their exact lifecycle semantics.
         self._scope_states: Optional[Dict[str, SourceAuthorityState]] = None
         self._baseline: Optional[RuntimeSourceBaseline] = None
+        self._sealed_measurement_paths = types.MappingProxyType({})
         self._periodic_stop = threading.Event()
         self._periodic_thread: Optional[threading.Thread] = None
         self._periodic_interval_seconds: Optional[float] = None
@@ -367,6 +374,12 @@ class RuntimeSourceAuthority:
                     components,
                 ),
             )
+            # Cache only native pathname representations, never measurements,
+            # metadata, selected-state outcomes, or authorization verdicts.
+            self._sealed_measurement_paths = types.MappingProxyType({
+                item.canonical_path: Path(item.canonical_path)
+                for item in components
+            })
             self._baseline = baseline
             if any(item.scope != "shared" for item in components):
                 self._scope_states = {scope: SourceAuthorityState.ACTIVE for scope in _SOURCE_SCOPES}
@@ -482,7 +495,10 @@ class RuntimeSourceAuthority:
             if expected.scope not in selected or states[expected.scope] is SourceAuthorityState.INVALIDATED:
                 continue
             try:
-                observed = _measure_regular_file(Path(expected.canonical_path))
+                path = self._sealed_measurement_paths.get(expected.canonical_path)
+                if path is None:
+                    path = Path(expected.canonical_path)
+                observed = _measure_regular_file(path)
             except (_SourceComponentMissing, _SourceComponentKindChanged):
                 mismatched.append(expected.component_id)
                 mismatch_scopes.add(expected.scope)
@@ -566,7 +582,10 @@ class RuntimeSourceAuthority:
             unavailable = []
             for expected in baseline.components:
                 try:
-                    observed = _measure_regular_file(Path(expected.canonical_path))
+                    path = self._sealed_measurement_paths.get(expected.canonical_path)
+                    if path is None:
+                        path = Path(expected.canonical_path)
+                    observed = _measure_regular_file(path)
                 except (_SourceComponentMissing, _SourceComponentKindChanged):
                     mismatched.append(expected.component_id)
                     continue

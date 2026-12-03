@@ -1995,7 +1995,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                             url = f"http://127.0.0.1:{port}"
                             await _wait_http_ready(f"{url}/health", headers={"Authorization": f"Bearer {key}"})
                             count = 160 if args.quick else 500
-                            expected = "".join(f"tok{i:04d} " for i in range(count)).strip()
+                            expected = "".join(f"tok{i:04d} " for i in range(count))
                             before = _proc_counters(proc.pid)
                             output = await _stream_chat_request(url, key, [
                                 {"role": "user", "content": "BENCH_SPEC=" + json.dumps({
@@ -2007,7 +2007,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                             trailer = re.fullmatch(
                                 re.escape(expected) + r"\n\n\[Agentic Turn ID: [A-Za-z0-9_-]{22}\]", wire)
                             if trailer is None or output["terminal_reason"] != "stop" or output["tool_calls"]:
-                                raise RuntimeError("W10 expected exact frozen A1 and host-owned Flash Work ID")
+                                raise RuntimeError(f"W10 expected exact frozen A1 and host-owned Flash Work ID; observed length={len(wire)} expected A1 length={len(expected)} suffix={wire[-100:]!r} finish={output['terminal_reason']!r}")
                             archive_root = tmp_dir / f"archive_{port}"
                             archives = sorted(archive_root.rglob("*_stage1.json"))
                             if len(archives) != (1 if mode == "stage" else 0):

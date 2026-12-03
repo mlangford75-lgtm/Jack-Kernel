@@ -6595,22 +6595,22 @@ def _discard_agentic_stage1_forensic_snapshot(history: Iterable[Dict[str, Any]])
             item.pop("_jack_agentic_stage1_forensic_snapshot", None)
 
 
-def _archive_agentic_stage1_forensic(
+_AGENTIC_ARCHIVE_WRITE_LOCK = threading.Lock()
+
+
+def _prepare_agentic_stage1_archive(
     history: List[Dict[str, Any]],
     frozen_stage1_answer: str,
     frozen_jack_xml: str,
-) -> Optional[Path]:
-    """Best-effort archive Stage-1 native reasoning/tool chronology after XML succeeds.
+) -> Optional[Tuple[Path, str, str, str, str, int, int]]:
+    """Prepare immutable, privacy-approved archive bytes on the owning thread.
 
-    The archive is optional host-owned observability and is never automatically rehydrated
-    into model context. Persistence failure must not invalidate the completed frozen Stage-1
-    answer or the zero-answer-authority Stage-2 Jack XML. Stage-2 XML reasoning is intentionally
-    not stored.
+    Optional archive persistence never carries live history, turn ownership,
+    policy objects or the authoritative journal into an I/O worker.
     """
     if CFG.forensic_archive_mode == "off":
         _discard_agentic_stage1_forensic_snapshot(history)
         return None
-
     snapshot = _find_agentic_stage1_forensic_snapshot(history)
     if snapshot is None:
         LOG.warning(
@@ -6618,7 +6618,6 @@ def _archive_agentic_stage1_forensic(
             "frozen Stage-1 answer and Jack XML remain authoritative"
         )
         return None
-
     record = _json_forensic_copy(snapshot)
     record["archived_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     record["frozen_stage1_answer_sha256"] = _sha256_text(str(frozen_stage1_answer or ""))
@@ -6629,54 +6628,133 @@ def _archive_agentic_stage1_forensic(
         return None
     canonical = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     record["record_sha256"] = _sha256_text(canonical)
-
     target = record.get("active_response_target") or {}
     target_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(target.get("id") or "unknown-target"))
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    temp_path: Optional[Path] = None
     try:
         root = _forensic_archive_root() / "agentic" / stamp[:8]
-        root.mkdir(parents=True, exist_ok=True)
-        final_path = root / f"{stamp}_{target_id}_stage1.json"
-        if final_path.exists():
-            final_path = root / f"{stamp}_{target_id}_{uuid.uuid4().hex[:8]}_stage1.json"
-        temp_path = final_path.with_name(final_path.name + f".{uuid.uuid4().hex}.tmp")
         payload = json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True, default=str) + "\n"
-        with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, final_path)
     except Exception:
-        if temp_path is not None:
-            with contextlib.suppress(Exception):
-                temp_path.unlink()
-        LOG.exception(
-            "Agentic forensic Stage-1 archive failed; "
-            "frozen Stage-1 answer and Jack XML remain authoritative"
-        )
         _discard_agentic_stage1_forensic_snapshot(history)
+        LOG.exception("Agentic forensic Stage-1 archive preparation failed after durable commit")
         return None
+    return (root, stamp, target_id, payload, record["record_sha256"],
+            len(str(record.get("reasoning_trace") or "")),
+            len(record.get("tool_trajectory") or []))
 
+
+def _write_agentic_stage1_archive(
+    root: Path, stamp: str, target_id: str, payload: str,
+) -> Path:
+    """Persist only prepared bytes; no model, policy or journal authority here."""
+    # Serializes filename reservation and atomic replacement for concurrent
+    # optional archives, retaining the original same-process collision behavior.
+    with _AGENTIC_ARCHIVE_WRITE_LOCK:
+        temp_path: Optional[Path] = None
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            final_path = root / f"{stamp}_{target_id}_stage1.json"
+            if final_path.exists():
+                final_path = root / f"{stamp}_{target_id}_{uuid.uuid4().hex[:8]}_stage1.json"
+            temp_path = final_path.with_name(final_path.name + f".{uuid.uuid4().hex}.tmp")
+            with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, final_path)
+            return final_path
+        except BaseException:
+            if temp_path is not None:
+                with contextlib.suppress(Exception):
+                    temp_path.unlink()
+            raise
+
+
+def _finish_agentic_stage1_archive(
+    history: List[Dict[str, Any]],
+    final_path: Path,
+    digest: str,
+    reasoning_chars: int,
+    tool_messages: int,
+) -> Path:
     _discard_agentic_stage1_forensic_snapshot(history)
-    # Attach optional, genuinely saved evidence only after the journal has
-    # committed; no synthetic reference is manufactured when archive is off.
+    # Attach only genuinely saved evidence, on the original owner thread.
     lifecycle = _agentic_forensic_turn(history) if AGENTIC_MODE else None
     if lifecycle is not None:
         try:
             _agentic_forensic_journal().attach_evidence(
-                lifecycle.turn_id, str(final_path), str(record["record_sha256"])
+                lifecycle.turn_id, str(final_path), digest
             )
         except Exception:
             LOG.exception("Optional forensic ledger pointer unavailable; archive and answer intact")
     LOG.info(
         "Agentic forensic Stage-1 archive committed path=%s reasoning_chars=%d tool_messages=%d record_sha256=%s",
-        final_path,
-        len(str(record.get("reasoning_trace") or "")),
-        len(record.get("tool_trajectory") or []),
-        record.get("record_sha256"),
+        final_path, reasoning_chars, tool_messages, digest,
     )
     return final_path
+
+
+def _archive_agentic_stage1_forensic(
+    history: List[Dict[str, Any]],
+    frozen_stage1_answer: str,
+    frozen_jack_xml: str,
+) -> Optional[Path]:
+    """Synchronous archive entry for non-async callers; same persistence contract."""
+    prepared = _prepare_agentic_stage1_archive(history, frozen_stage1_answer, frozen_jack_xml)
+    if prepared is None:
+        return None
+    root, stamp, target_id, payload, digest, reasoning_chars, tool_messages = prepared
+    try:
+        final_path = _write_agentic_stage1_archive(root, stamp, target_id, payload)
+    except Exception:
+        _discard_agentic_stage1_forensic_snapshot(history)
+        LOG.exception("Agentic forensic Stage-1 archive failed; frozen answer remains authoritative")
+        return None
+    return _finish_agentic_stage1_archive(history, final_path, digest, reasoning_chars, tool_messages)
+
+
+async def _archive_agentic_stage1_forensic_async(
+    history: List[Dict[str, Any]],
+    frozen_stage1_answer: str,
+    frozen_jack_xml: str,
+) -> Optional[Path]:
+    """Await optional file I/O without blocking other inference streams.
+
+    Privacy screening and exact digest formation precede dispatch. A worker
+    can only persist immutable prepared bytes. No content release or journal
+    pointer is permitted before actual persistence settles. Cancellation
+    remains pending until this already-started optional operation has settled;
+    it cannot turn a committed answer into an uncommitted answer.
+    """
+    prepared = _prepare_agentic_stage1_archive(history, frozen_stage1_answer, frozen_jack_xml)
+    if prepared is None:
+        return None
+    root, stamp, target_id, payload, digest, reasoning_chars, tool_messages = prepared
+    cancelled = False
+    try:
+        worker = asyncio.create_task(asyncio.to_thread(
+            _write_agentic_stage1_archive, root, stamp, target_id, payload,
+        ))
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # As in the prior synchronous I/O path, do not abandon a
+                # partially written archive. Do not suppress caller cancellation.
+                cancelled = True
+                if worker.cancelled():
+                    break
+        final_path = worker.result()
+        return _finish_agentic_stage1_archive(history, final_path, digest, reasoning_chars, tool_messages)
+    except Exception:
+        _discard_agentic_stage1_forensic_snapshot(history)
+        LOG.exception("Agentic forensic Stage-1 archive failed; frozen answer remains authoritative")
+        return None
+    finally:
+        if cancelled:
+            _discard_agentic_stage1_forensic_snapshot(history)
+            raise asyncio.CancelledError
+
 
 
 def _archive_extended_forensic(
@@ -13357,15 +13435,17 @@ class JackQwenKernel:
         # The journal is authoritative. Optional archival must never turn a
         # successful durable commit into a degraded result with contradictory state.
         try:
-            _archive_agentic_stage1_forensic(history, frozen_stage1_answer, memory)
-        except Exception:
-            LOG.exception("Agentic optional Stage-1 forensic archive failed after durable commit")
-        try:
-            _agentic_shadow_record_commit(frozen_stage1_answer, unadorned_memory, tool_receipt, history=history)
-        except Exception:
-            LOG.exception("Agentic optional shadow record failed after durable commit")
-        _agentic_finish_delayed_one_hop(history)
-        history.clear()
+            try:
+                await _archive_agentic_stage1_forensic_async(history, frozen_stage1_answer, memory)
+            except Exception:
+                LOG.exception("Agentic optional Stage-1 forensic archive failed after durable commit")
+            try:
+                _agentic_shadow_record_commit(frozen_stage1_answer, unadorned_memory, tool_receipt, history=history)
+            except Exception:
+                LOG.exception("Agentic optional shadow record failed after durable commit")
+        finally:
+            _agentic_finish_delayed_one_hop(history)
+            history.clear()
         return PreparedCommit(
             frozen_xml=memory,
             frozen_answer=frozen_stage1_answer,
@@ -13375,7 +13455,7 @@ class JackQwenKernel:
             agentic_turn_id=visible_turn_id,
         )
 
-    def _complete_flash_stage1(
+    async def _complete_flash_stage1(
         self, history: List[Dict[str, Any]], usage: Dict[str, int], frozen_answer: str,
     ) -> KernelResult:
         """Flash: one model stage, then a host-only frozen-answer commit.
@@ -13396,11 +13476,12 @@ class JackQwenKernel:
         record.status = "complete"
         # Optional forensic archiving is strictly post-commit and non-authoritative.
         try:
-            _archive_agentic_stage1_forensic(history, frozen_answer, "")
+            await _archive_agentic_stage1_forensic_async(history, frozen_answer, "")
         except Exception:
             LOG.exception("Flash optional Stage-1 archive failed after durable commit")
-        _agentic_finish_delayed_one_hop(history)
-        history.clear()
+        finally:
+            _agentic_finish_delayed_one_hop(history)
+            history.clear()
         return KernelResult(
             content=wire, tool_calls=None, finish_reason="stop",
             usage=normalize_usage(dict(usage)), reasoning_content=None,
@@ -13814,7 +13895,7 @@ class JackQwenKernel:
                 if scope is not None:
                     scope["stage1_frozen"] = True
             if AGENTIC_FLASH_MODE:
-                completed = self._complete_flash_stage1(history, usage, frozen_stage1_answer)
+                completed = await self._complete_flash_stage1(history, usage, frozen_stage1_answer)
                 await self._retire_pending_tool_resume(state)
                 return completed
             try:
@@ -14031,7 +14112,7 @@ class JackQwenKernel:
             first_msg = ((first.get("choices") or [{}])[0].get("message") or {})
             frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
             if AGENTIC_FLASH_MODE:
-                return self._complete_flash_stage1(history, usage, frozen_stage1_answer)
+                return await self._complete_flash_stage1(history, usage, frozen_stage1_answer)
             try:
                 second = await self._run_stage(
                     history,
@@ -15209,7 +15290,7 @@ class JackQwenKernel:
                     if agentic_frozen_stage1_answer is None:
                         raise HTTPException(status_code=500, detail="Flash Stage-1 answer was unavailable at commit")
                     try:
-                        completed = self._complete_flash_stage1(
+                        completed = await self._complete_flash_stage1(
                             history, usage, agentic_frozen_stage1_answer
                         )
                     except Exception as exc:
@@ -15290,17 +15371,19 @@ class JackQwenKernel:
                     # A committed forensic transaction cannot be downgraded by
                     # non-authoritative archival/shadow telemetry failures.
                     try:
-                        _archive_agentic_stage1_forensic(
-                            history, agentic_frozen_stage1_answer, distilled_memory
-                        )
-                    except Exception:
-                        LOG.exception("Agentic optional Stage-1 forensic archive failed after durable commit")
-                    try:
-                        _agentic_shadow_record_commit(agentic_frozen_stage1_answer, unadorned_memory, tool_receipt, history=history)
-                    except Exception:
-                        LOG.exception("Agentic optional shadow record failed after durable commit")
-                    _agentic_finish_delayed_one_hop(history)
-                    history.clear()
+                        try:
+                            await _archive_agentic_stage1_forensic_async(
+                                history, agentic_frozen_stage1_answer, distilled_memory
+                            )
+                        except Exception:
+                            LOG.exception("Agentic optional Stage-1 forensic archive failed after durable commit")
+                        try:
+                            _agentic_shadow_record_commit(agentic_frozen_stage1_answer, unadorned_memory, tool_receipt, history=history)
+                        except Exception:
+                            LOG.exception("Agentic optional shadow record failed after durable commit")
+                    finally:
+                        _agentic_finish_delayed_one_hop(history)
+                        history.clear()
                 except Exception as exc:
                     if isinstance(exc, GenerationBudgetExceeded) or (
                         terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt)
