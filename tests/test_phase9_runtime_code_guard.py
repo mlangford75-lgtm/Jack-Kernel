@@ -798,3 +798,71 @@ def test_compact_route_measurement_retains_later_unavailability():
     later.blocked = False
     with pytest.raises(RuntimeCodeIntegrityCompromised):
         guard.verify_for("model")
+
+
+@pytest.mark.parametrize("scopes", [
+    ("model", "authority"), ("authority", "model", "model"),
+    ("executor", "authority"), ("observation",),
+    ("observation", "authority"), ("orchestration", "authority"),
+    ("orchestration", "model", "executor", "authority"),
+    ("model", "executor", "authority"), ("custom",),
+    ("custom", "model"), ("unknown",), ("shared",),
+])
+def test_sealed_slot_views_match_original_selection_order(scopes):
+    labels = ("executor", "shared", "model", "observation",
+              "authority", "shared", "orchestration", "custom", "model")
+    guard = RuntimeCodeAuthority()
+    owners = []
+    for i, scope in enumerate(labels):
+        owner = SimpleNamespace(go=lambda: None)
+        owners.append(owner)
+        guard.register(name=str(i), owner=owner, attribute="go", scope=scope)
+    guard.seal()
+    assert isinstance(guard._slots, tuple)
+    for selection, view in guard._sealed_slot_views.items():
+        expected = tuple(slot for slot in guard._slots
+                         if slot.scope == "shared" or slot.scope in selection)
+        assert len(view) == len(expected)
+        assert all(a is b for a, b in zip(view, expected))
+    guard.verify_for(*scopes)
+    for owner in owners:
+        owner.go = lambda: "changed"
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for(*scopes)
+    assert guard.mismatched_slots == tuple(
+        str(i) for i, scope in enumerate(labels)
+        if scope == "shared" or scope in scopes
+    )
+
+
+@pytest.mark.parametrize("field", ["_slots", "_sealed_slot_views"])
+def test_replacing_sealed_slot_index_or_manifest_revokes_shared_authority(field):
+    guard = _guard(SimpleNamespace(go=lambda: None))
+    old = getattr(guard, field)
+    setattr(guard, field, ())
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("model", "authority")
+    assert guard.mismatched_slots == ("p9-slot-index",)
+    setattr(guard, field, old)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("observation")
+
+
+def test_sealed_slot_views_preserve_live_default_and_independent_scope():
+    def run(value=1):
+        return value
+
+    guard = RuntimeCodeAuthority()
+    guard.register(name="model", owner=SimpleNamespace(go=run),
+                   attribute="go", scope="model")
+    guard.register(name="status", owner=SimpleNamespace(go=lambda: True),
+                   attribute="go", scope="observation")
+    guard.seal()
+    guard.verify_for("model", "authority")
+    run.__defaults__ = (2,)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("model", "authority")
+    guard.verify_for("observation")
+    run.__defaults__ = (1,)
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("model", "authority")

@@ -560,7 +560,9 @@ class RuntimeCodeAuthority:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._slots: list[ExecutableSlot] = []
+        self._slots: list[ExecutableSlot] | tuple[ExecutableSlot, ...] = []
+        self._sealed_slot_views = types.MappingProxyType({})
+        self._slot_view_identity = None
         self._modules: list[_ModuleIdentity] = []
         self._sources: list[_SourceIdentity] = []
         self._holders: list[_HolderIdentity] = []
@@ -700,6 +702,30 @@ class RuntimeCodeAuthority:
                     plans[id(fn)] = (fn, shape, plan)
             self._sealed_shape_plans = types.MappingProxyType(plans)
             self._plan_identity = self._sealed_shape_plans
+            # Freeze the registration order before deriving bounded, immutable
+            # views of the common admission/release scope combinations. The
+            # underlying slots retain their live owner and attribute references.
+            # Unfamiliar scope labels/combinations keep the original filter.
+            slots = tuple(self._slots)
+            views = {}
+            if all(type(slot.scope) is str for slot in slots):
+                for labels in (
+                    ("model", "authority"),
+                    ("executor", "authority"),
+                    ("observation",),
+                    ("observation", "authority"),
+                    ("orchestration", "authority"),
+                    ("orchestration", "model", "executor", "authority"),
+                    ("model", "executor", "authority"),
+                ):
+                    selection = frozenset(labels)
+                    views[selection] = tuple(
+                        slot for slot in slots
+                        if slot.scope == "shared" or slot.scope in selection
+                    )
+            self._slots = slots
+            self._sealed_slot_views = types.MappingProxyType(views)
+            self._slot_view_identity = (slots, self._sealed_slot_views)
             self._state = "ACTIVE"
 
     def _check_locked(self, *, scopes: frozenset[str] | None = None) -> None:
@@ -723,8 +749,29 @@ class RuntimeCodeAuthority:
             unavailable_scopes.add(scope)
             measurement_error = measurement_error or exc
 
-        for slot in self._slots:
-            if scopes is not None and slot.scope != "shared" and slot.scope not in scopes:
+        if self._state != "INITIALIZING":
+            identity = self._slot_view_identity
+            if (identity is None or self._slots is not identity[0]
+                    or self._sealed_slot_views is not identity[1]):
+                self._last_mismatches = ("p9-slot-index",)
+                self._invalidated_scopes.add("shared")
+                raise RuntimeCodeIntegrityCompromised(
+                    "runtime executable slot manifest/index binding changed"
+                )
+        # Use a sealed view only for exact supported strings; preserve the
+        # historical comparison semantics for other caller-provided scopes.
+        selected_slots = (
+            self._sealed_slot_views.get(scopes)
+            if scopes is not None and all(type(scope) is str for scope in scopes)
+            else None
+        )
+        if selected_slots is None:
+            selected_slots = self._slots
+            filter_scopes = scopes
+        else:
+            filter_scopes = None
+        for slot in selected_slots:
+            if filter_scopes is not None and slot.scope != "shared" and slot.scope not in filter_scopes:
                 continue
             try:
                 receiver, fn, shape = _resolve(slot.owner, slot.attribute, code_memo, plans)

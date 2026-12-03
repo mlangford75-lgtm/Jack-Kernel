@@ -56,7 +56,7 @@ jobs:
       - name: Qualify exact candidate secured workloads
         shell: pwsh
         run: |
-          python scripts/qualify_streaming_baseline.py --candidate-commit '${{ github.event.pull_request.head.sha }}' --output bench_results/candidate.json 2>&1 | Tee-Object bench_results/candidate.log
+          python scripts/qualify_streaming_baseline.py --repo . --candidate-commit '${{ github.event.pull_request.head.sha }}' --output bench_results/candidate.json 2>&1 | Tee-Object bench_results/candidate.log
           exit $LASTEXITCODE
       - name: Checkout pinned parent baseline for same-host comparison
         if: always() && (github.head_ref == 'experimental/audit5-remediation' || github.head_ref == 'experimental/backend-discovery')
@@ -73,10 +73,9 @@ jobs:
           $revision = (git rev-parse HEAD).Trim()
           $expected = '${{ github.head_ref == 'experimental/backend-discovery' && '9a2deea45ba1501acfd9d79b80121e4f307092e5' || '5b49f9ca529be65f6e56cb03bb081d3a537de5b7' }}'
           if ($revision -ne $expected) { throw 'Incorrect pinned parent baseline' }
-          $baselineHarness = (Get-FileHash scripts/qualify_streaming_baseline.py -Algorithm SHA256).Hash
-          $candidateHarness = (Get-FileHash ../scripts/qualify_streaming_baseline.py -Algorithm SHA256).Hash
-          if ($baselineHarness -ne $candidateHarness) { throw 'Comparison harness changed; paired evidence requires identical workload code' }
-          python scripts/qualify_streaming_baseline.py --candidate-commit $revision --output ../bench_results/baseline.json 2>&1 | Tee-Object ../bench_results/baseline.log
+          # Execute the exact same candidate harness against the pinned
+          # parent, including its subprocesses. No baseline files are edited.
+          python ../scripts/qualify_streaming_baseline.py --repo . --candidate-commit $revision --output ../bench_results/baseline.json 2>&1 | Tee-Object ../bench_results/baseline.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code HEAD --
           exit $LASTEXITCODE

@@ -89,7 +89,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 
-def _git_metadata() -> Dict[str, Any]:
+def _git_metadata(target_commit: str = TARGET_COMMIT) -> Dict[str, Any]:
     def run_git(*args: str) -> Tuple[int, str]:
         try:
             res = subprocess.run(
@@ -107,9 +107,9 @@ def _git_metadata() -> Dict[str, Any]:
         line.strip() for line in (diff_files + "\n" + cached_files).splitlines() if line.strip()
     })
     return {
-        "target_commit": TARGET_COMMIT,
+        "target_commit": target_commit,
         "actual_head": head if rc_head == 0 else "UNAVAILABLE",
-        "matches_target_commit": (rc_head == 0 and head == TARGET_COMMIT),
+        "matches_target_commit": (rc_head == 0 and head == target_commit),
         "tracked_modified_files": tracked_dirty,
         "production_tree_clean": (rc_diff == 0 and rc_cached == 0 and not tracked_dirty),
     }
@@ -1261,7 +1261,7 @@ def _spawn_jack_server(
     if lag_report is not None:
         if not secured:
             raise ValueError("Event-loop instrumentation requires secured Jack")
-        cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", "lag-server", "--lag-report", str(lag_report)]
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--repo", str(REPO_ROOT), "--worker", "lag-server", "--lag-report", str(lag_report)]
     elif secured:
         cmd = [sys.executable, str(REPO_ROOT / "jack_secure_entrypoint.py"), "--serve"]
     else:
@@ -1279,7 +1279,7 @@ async def _fetch_mock_stats(mock_port: int) -> Dict[str, Any]:
 
 
 async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
-    git_info = _git_metadata()
+    git_info = _git_metadata(args.candidate_commit or TARGET_COMMIT)
     print("=== STEP 0 QUALIFICATION TARGET ===", flush=True)
     print(f"  Target commit : {git_info['target_commit']}", flush=True)
     print(f"  Actual HEAD   : {git_info['actual_head']} (match={git_info['matches_target_commit']})", flush=True)
@@ -1335,7 +1335,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
     print("\n=== PART 1: GRANULAR SUBSYSTEM MICRO-BENCHMARKS (SECURED STACK) ===", flush=True)
     for count in canary_levels:
         proc = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "--worker", "microbench",
+            [sys.executable, str(Path(__file__).resolve()), "--repo", str(REPO_ROOT), "--worker", "microbench",
              "--canary-count", str(count), "--iterations", str(iters)],
             cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
         )
@@ -1413,7 +1413,7 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
         tmp_dir = Path(tmp_str)
         mock_port = _free_port()
         mock_proc = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--worker", "mock-backend", "--port", str(mock_port)],
+            [sys.executable, str(Path(__file__).resolve()), "--repo", str(REPO_ROOT), "--worker", "mock-backend", "--port", str(mock_port)],
             cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
@@ -1886,7 +1886,10 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def main() -> int:
+    global REPO_ROOT
     parser = argparse.ArgumentParser(description="Jack Kernel Step 0 Streaming Performance Qualification")
+    parser.add_argument("--repo", type=Path, default=None,
+                        help="Repository to measure with this identical harness, including workers")
     parser.add_argument("--worker", choices=("mock-backend", "microbench", "lag-server"), default=None)
     parser.add_argument("--lag-report", type=Path, default=None)
     parser.add_argument("--port", type=int, default=0)
@@ -1900,6 +1903,18 @@ def main() -> int:
     parser.add_argument("--candidate-commit", help="Qualify an exact clean secured candidate; no historical comparisons")
     parser.add_argument("--output", type=Path, default=None, help="Path to write JSON report")
     args = parser.parse_args()
+    if args.repo is not None:
+        original_root = REPO_ROOT
+        REPO_ROOT = args.repo.resolve(strict=True)
+        if not (REPO_ROOT / "jack_secure_entrypoint.py").is_file():
+            parser.error("--repo must identify a Jack source checkout")
+        # This harness can run from the candidate checkout while measuring the
+        # pinned parent. Remove the harness checkout from the import search
+        # path rather than allowing accidental fallback to candidate modules.
+        sys.path[:] = [entry for entry in sys.path
+                       if Path(entry or os.curdir).resolve() != original_root
+                       and Path(entry or os.curdir).resolve() != REPO_ROOT]
+        sys.path.insert(0, str(REPO_ROOT))
 
     if args.worker == "lag-server":
         if args.lag_report is None:
