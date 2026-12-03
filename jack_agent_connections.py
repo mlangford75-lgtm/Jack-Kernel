@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import sys
@@ -398,3 +399,93 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
         env = _codex_environment(token, home)
         return subprocess.run(command + overrides, cwd=workspace,
                               env=env, check=False).returncode
+
+
+
+def wait_for_managed_runtime(process, registry: Path, runtime_id: str,
+                             token: str, timeout: float = 60.0) -> LocalRuntime:
+    """Wait for this exact secured serving child, never another listener."""
+    manifest_path = registry / (runtime_id + ".json")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError("Secured Jack process exited before harness connection.")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = None
+        if (isinstance(manifest, dict)
+                and manifest.get("runtime_id") == runtime_id
+                and manifest.get("lane_id") == runtime_id
+                and manifest.get("pid") == process.pid
+                and manifest.get("status") == "ready"):
+            try:
+                runtime = verify_runtime(manifest, token)
+            except (OSError, ValueError):
+                # ASGI may publish readiness before the HTTP listener accepts.
+                pass
+            else:
+                if process.poll() is not None:
+                    raise RuntimeError("Secured Jack process exited during connection.")
+                return runtime
+        time.sleep(0.15)
+    raise RuntimeError("Secured Jack runtime did not become verifiable.")
+
+
+def stop_managed_server(process) -> None:
+    """Stop only the serving process started by this launcher."""
+    if process.poll() is not None:
+        return
+    try:
+        process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        process.wait(timeout=15)
+        return
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def run_managed_harness(command, server_env, installation: AgentInstallation,
+                        workspace: Path, registry: Path, token: str,
+                        package_root: Path) -> int:
+    """Start one secured serving child and connect one foreground stock harness.
+
+    Server logs are separated from the interactive agent terminal. No global
+    agent configuration, provider fallback or native execution authority changes.
+    """
+    workspace = workspace.resolve(strict=True)
+    if not workspace.is_dir():
+        raise ValueError("Workspace is not a directory.")
+    if installation.name not in {"Pi", "Codex CLI"}:
+        raise ValueError("Harness is not implemented.")
+    registry = registry.resolve()
+    registry.mkdir(parents=True, exist_ok=True)
+    runtime_id = "jack-harness-" + uuid.uuid4().hex
+    env = dict(server_env)
+    env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
+                "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
+    # Keep the foreground harness in the current terminal. The serving child
+    # gets a separate signal group so Ctrl+C in a harness does not stop Jack.
+    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+             if os.name == "nt" else {"start_new_session": True})
+    log_path = registry / (runtime_id + ".log")
+    with log_path.open("xb") as log:
+        print("Jack runtime log: " + str(log_path), flush=True)
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=subprocess.STDOUT, **group)
+        try:
+            runtime = wait_for_managed_runtime(process, registry, runtime_id, token)
+            print(f"Connecting {installation.name} to {runtime.runtime_id} "
+                  f"on {runtime.host}:{runtime.port} / {runtime.model}.", flush=True)
+            if installation.name == "Pi":
+                return launch_pi(installation, runtime, registry, workspace,
+                                 token, package_root)
+            return launch_codex(installation, runtime, workspace, token)
+        finally:
+            stop_managed_server(process)
