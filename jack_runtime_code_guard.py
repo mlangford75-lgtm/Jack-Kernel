@@ -398,7 +398,7 @@ def _matches_shape_plan(obj: Any, plan: tuple) -> bool:
     return False
 
 
-def _live_shape(fn: types.FunctionType, code_memo: dict | None, plans: Any = None) -> bytes:
+def _live_shape(fn: types.FunctionType, code_memo: dict | list | None, plans: Any = None) -> bytes:
     if plans is not None:
         entry = plans.get(id(fn))
         if entry is not None and entry[0] is fn:
@@ -408,10 +408,18 @@ def _live_shape(fn: types.FunctionType, code_memo: dict | None, plans: Any = Non
             except Exception:
                 # Preserve the full verifier's unavailable/mismatch semantics.
                 pass
+    # Active sweeps share one lazy, sweep-local memo holder. A successful
+    # structural plan never copies the sealed immutable transcript table.
+    # The first full-measurement fallback gets exactly the original bounded
+    # dictionary; subsequent fallbacks reuse it only within this sweep.
+    if type(code_memo) is list:
+        if type(code_memo[0]) is not dict:
+            code_memo[0] = dict(code_memo[0])
+        code_memo = code_memo[0]
     return _function_shape(fn, code_memo)
 
 
-def _resolve(owner: Any, name: str, code_memo: dict | None = None,
+def _resolve(owner: Any, name: str, code_memo: dict | list | None = None,
              plans: Any = None) -> tuple[Any, Any, bytes]:
     """Read the effective ordinary attribute; avoid invoking target itself."""
     try:
@@ -508,7 +516,7 @@ class _ExceptionHandlersIdentity:
     scope: str = "shared"
 
 
-def _exception_handler_snapshot(app: Any, code_memo: dict | None = None, plans: Any = None) -> tuple:
+def _exception_handler_snapshot(app: Any, code_memo: dict | list | None = None, plans: Any = None) -> tuple:
     try:
         return tuple((key, value, _live_shape(value, code_memo, plans))
                      for key, value in app.exception_handlers.items()
@@ -517,10 +525,19 @@ def _exception_handler_snapshot(app: Any, code_memo: dict | None = None, plans: 
         raise RuntimeCodeIntegrityUnavailable("exception handler identity unavailable") from exc
 
 
-def _route_snapshot(app: Any) -> tuple[_RouteIdentity, ...]:
-    """Record the actual registered router table, not lazy middleware state."""
+def _route_snapshot(app: Any, *, compact: bool = False) -> tuple:
+    """Measure the registered router table; compact records are sweep-local."""
     try:
         routes = tuple(app.routes)
+        if compact:
+            # Observe every route before comparing: a later measurement error
+            # must not be hidden by an earlier route mismatch. Keep the exact
+            # path/method grammar and route identity/order of the sealed view.
+            return tuple(
+                (route, getattr(route, "path", None),
+                 frozenset(str(x) for x in (getattr(route, "methods", None) or ())))
+                for route in routes
+            )
         return tuple(
             _RouteIdentity(
                 route=route,
@@ -692,10 +709,13 @@ class RuntimeCodeAuthority:
         unavailable_scopes: set[str] = set()
         measurement_error: RuntimeCodeIntegrityUnavailable | None = None
         # Only immutable, exact-identity code transcripts from the verified
-        # startup baseline may persist. Each check owns a fresh bounded memo;
-        # unfamiliar code is measured in full, never enrolled into the baseline.
-        # All mutable executable dependencies and source bytes remain live.
-        code_memo: dict = dict(self._sealed_code_transcripts)
+        # startup baseline may persist. At startup collect transcripts eagerly;
+        # active checks copy only if a full measurement actually needs a memo.
+        # Unfamiliar code is never enrolled into the sealed baseline. All
+        # mutable executable dependencies and source bytes remain live.
+        code_memo = (dict(self._sealed_code_transcripts)
+                     if self._state == "INITIALIZING" and scopes is None
+                     else [self._sealed_code_transcripts])
         plans = self._sealed_shape_plans
 
         def record_unavailable(scope: str, exc: RuntimeCodeIntegrityUnavailable) -> None:
@@ -769,14 +789,14 @@ class RuntimeCodeAuthority:
             if scopes is not None and table.scope != "shared" and table.scope not in scopes:
                 continue
             try:
-                observed = _route_snapshot(table.app)
+                observed = _route_snapshot(table.app, compact=True)
             except RuntimeCodeIntegrityUnavailable as exc:
                 record_unavailable(table.scope, exc)
                 continue
             if len(observed) != len(table.routes) or any(
-                current.route is not expected.route
-                or current.path != expected.path
-                or current.methods != expected.methods
+                current[0] is not expected.route
+                or current[1] != expected.path
+                or current[2] != expected.methods
                 for current, expected in zip(observed, table.routes)
             ):
                 mismatches.append(table.label)

@@ -706,3 +706,95 @@ def test_mutable_code_constant_is_not_admitted_as_immutable_plan():
     assert _function_shape(target) != old
     with pytest.raises(RuntimeCodeIntegrityCompromised):
         guard.verify()
+
+
+def test_active_plan_hits_do_not_copy_sealed_transcripts_and_fallback_is_local():
+    from jack_runtime_code_guard import _function_shape, _live_shape
+
+    def first():
+        return "first"
+
+    def second():
+        return "second"
+
+    guard = RuntimeCodeAuthority()
+    for fn in (first, second):
+        guard.register(name=fn.__name__, owner=SimpleNamespace(go=fn), attribute="go")
+    guard.seal()
+    sealed = guard._sealed_code_transcripts
+    plans = guard._sealed_shape_plans
+    holder = [sealed]
+    assert id(first) in plans and id(second) in plans
+    for fn in (first, second):
+        assert _live_shape(fn, holder, plans) == _function_shape(fn)
+    assert holder[0] is sealed
+
+    # Equal replacement code needs full fingerprinting but must not persist.
+    first.__code__ = first.__code__.replace()
+    assert _live_shape(first, holder, plans) == _function_shape(first)
+    local = holder[0]
+    assert type(local) is dict and local is not sealed
+    second.__code__ = second.__code__.replace()
+    assert _live_shape(second, holder, plans) == _function_shape(second)
+    assert holder[0] is local
+    guard.verify_for("model", "authority")
+    assert guard._sealed_code_transcripts is sealed
+    assert id(first.__code__) not in sealed and id(second.__code__) not in sealed
+    second.__code__ = second.__code__.replace(co_consts=(None, "changed"))
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("model", "authority")
+
+
+@pytest.mark.parametrize("mutation", ["order", "identity", "path", "methods", "count"])
+def test_compact_route_measurement_preserves_live_identity(mutation):
+    one = SimpleNamespace(path="/one", methods={"GET"})
+    two = SimpleNamespace(path="/two", methods={"POST"})
+    app = SimpleNamespace(routes=[one, two])
+    guard = RuntimeCodeAuthority()
+    guard.register(name="fn", owner=SimpleNamespace(go=lambda: None), attribute="go")
+    guard.register_route_table(name="routes", app=app, scope="model")
+    guard.seal()
+    guard.verify_for("model")
+    if mutation == "order":
+        app.routes.reverse()
+    elif mutation == "identity":
+        app.routes[0] = SimpleNamespace(path=one.path, methods=one.methods)
+    elif mutation == "path":
+        one.path = "/changed"
+    elif mutation == "methods":
+        one.methods.add("DELETE")
+    else:
+        app.routes.pop()
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("model")
+    assert guard.mismatched_slots == ("routes",)
+    guard.verify_for("observation")
+
+
+def test_compact_route_measurement_retains_later_unavailability():
+    class Route:
+        blocked = False
+        path = "/later"
+
+        @property
+        def methods(self):
+            if self.blocked:
+                raise OSError("synthetic measurement failure")
+            return {"GET"}
+
+    earlier = SimpleNamespace(path="/first", methods=None)
+    later = Route()
+    app = SimpleNamespace(routes=[earlier, later])
+    guard = RuntimeCodeAuthority()
+    guard.register(name="fn", owner=SimpleNamespace(go=lambda: None), attribute="go")
+    guard.register_route_table(name="routes", app=app)
+    guard.seal()
+    earlier.path = "/changed"
+    later.blocked = True
+    with pytest.raises(RuntimeCodeIntegrityUnavailable) as error:
+        guard.verify_for("model")
+    assert not isinstance(error.value, RuntimeCodeIntegrityCompromised)
+    assert guard.state == "SUSPENDED_UNVERIFIED"
+    later.blocked = False
+    with pytest.raises(RuntimeCodeIntegrityCompromised):
+        guard.verify_for("model")
