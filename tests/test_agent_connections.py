@@ -112,6 +112,7 @@ def test_agent_environment_does_not_inherit_jack_backend_secrets(monkeypatch):
 
 
 def test_discovery_reports_only_installed_commands(monkeypatch, tmp_path):
+    monkeypatch.setattr(connections, "_registered_codex_executable", lambda: None)
     executable = str(tmp_path / "pi")
     monkeypatch.setattr(connections.shutil, "which",
                         lambda name: executable if name == "pi" else None)
@@ -289,3 +290,43 @@ def test_codex_cleanup_after_failed_launch(monkeypatch, tmp_path):
         connections.launch_codex(connections.AgentInstallation(
             "Codex CLI", str(executable)), runtime, tmp_path, "")
     assert homes and not homes[0].exists()
+
+
+
+def test_codex_registered_package_discovery(monkeypatch, tmp_path):
+    root = tmp_path / "Windows"
+    shell = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    shell.parent.mkdir(parents=True)
+    shell.touch()
+    installed = tmp_path / "registered package"
+    binary = installed / "app" / "resources" / "codex.exe"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    monkeypatch.setenv("SystemRoot", str(root))
+    monkeypatch.setenv("JACK_CODEX_QUAL_TOKEN", "secret")
+    def run(args, **kwargs):
+        assert args[0] == str(shell)
+        assert "Get-AppxPackage" in args[-1]
+        assert "JACK_CODEX_QUAL_TOKEN" not in kwargs["env"]
+        return SimpleNamespace(returncode=0, stdout=str(installed) + "\n")
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    assert connections._registered_codex_executable() == str(binary)
+
+
+def test_codex_cleanup_retry_and_residue(monkeypatch, tmp_path, capsys):
+    home = tmp_path / "locked-home"
+    home.mkdir()
+    calls = []
+    class Locked:
+        name = str(home)
+        def cleanup(self):
+            calls.append(1)
+            raise PermissionError("fixture lock")
+    monkeypatch.setattr(connections.tempfile, "TemporaryDirectory",
+                        lambda **kwargs: Locked())
+    monkeypatch.setattr(connections.time, "sleep", lambda delay: None)
+    with connections._codex_session_home() as actual:
+        assert actual == home
+    assert len(calls) == 5
+    assert home.exists()
+    assert str(home) in capsys.readouterr().err
