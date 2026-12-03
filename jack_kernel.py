@@ -19590,7 +19590,7 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
 
 def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     """Connect to an explicitly selected, already-running local Jack runtime."""
-    from jack_agent_connections import discover_agents, launch_pi, verify_runtime
+    from jack_agent_connections import discover_agents, launch_codex, launch_pi, verify_runtime
 
     installations = discover_agents()
     print("\nAgent Connections (experimental)")
@@ -19599,7 +19599,9 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
         print("No supported agent executables were found on PATH.")
         return
     for index, installation in enumerate(installations, 1):
-        availability = "portable Pi candidate" if installation.name == "Pi" else "detected; adapter not implemented"
+        availability = {"Pi": "portable Pi candidate",
+                        "Codex CLI": "experimental inference only"}.get(
+                            installation.name, "detected; adapter not implemented")
         print(f"  {index}  {installation.name} [{availability}]")
     print("  0  Back")
     choice = _cli_input("Agent: ").strip()
@@ -19609,7 +19611,7 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     if not 1 <= selected <= len(installations):
         return
     installation = installations[selected - 1]
-    if installation.name != "Pi":
+    if installation.name not in {"Pi", "Codex CLI"}:
         print("This agent is detected, but its connection adapter is not implemented.")
         return
 
@@ -19640,18 +19642,26 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
         if not workspace.is_dir():
             print("Select an existing workspace directory.")
             return
-        print(f"Connecting Pi to {runtime.runtime_id} / {runtime.model}.")
-        print("This clean-test connection uses session-local Pi settings and does not start a private worker.")
-        if _cli_input("Launch Pi? [y/N]: ").strip().lower() not in {"y", "yes"}:
+        print(f"Connecting {installation.name} to {runtime.runtime_id} / {runtime.model}.")
+        if installation.name == "Pi":
+            print("This clean-test connection uses session-local Pi settings and does not start a private worker.")
+        else:
+            print("Experimental Codex inference only: native sandbox and approvals remain active.")
+            print("Jack executor admission is NOT qualified for Codex native tools.")
+            print("Use a disposable workspace; the temporary Codex home does not inherit personal settings.")
+        if _cli_input(f"Launch {installation.name}? [y/N]: ").strip().lower() not in {"y", "yes"}:
             return
         # Reverify the chosen identity immediately before launch.
         runtime = verify_runtime(runtimes[selected - 1], token)
-        code = launch_pi(installation, runtime, _runtime_registry_root(), workspace,
-                         token, Path(__file__).resolve().parent)
-        print(f"Pi session ended (exit code {code}).")
+        if installation.name == "Pi":
+            code = launch_pi(installation, runtime, _runtime_registry_root(), workspace,
+                             token, Path(__file__).resolve().parent)
+        else:
+            code = launch_codex(installation, runtime, workspace, token)
+        print(f"{installation.name} session ended (exit code {code}).")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
         # Never print exception text that may contain credentials or payloads.
-        print("Agent connection could not be established. Check the selected runtime, Jack API key, Pi installation and workspace.")
+        print("Agent connection could not be established. Check the selected runtime, Jack API key, agent installation and workspace.")
     except KeyboardInterrupt:
         print("\nAgent connection interrupted.")
 

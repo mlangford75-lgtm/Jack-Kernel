@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import tomllib
 
 import jack_agent_connections as connections
 
@@ -173,3 +174,118 @@ def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
     assert settings.read_bytes() == b'{"preserve":true}'
     for root in seen:
         assert not root.exists()
+
+
+def test_verified_context_window(monkeypatch, manifest):
+    monkeypatch.setattr(connections, "_identity_request", lambda *args: identity(
+        runtime_identity={"context_policy": {"context_length": 131072}}))
+    assert connections.verify_runtime(manifest, "").context_window == 131072
+
+
+@pytest.mark.parametrize("bad", [True, -1, 0, "131072", None])
+def test_invalid_context_is_not_invented(monkeypatch, manifest, bad):
+    monkeypatch.setattr(connections, "_identity_request", lambda *args: identity(
+        runtime_identity={"context_policy": {"context_length": bad}}))
+    assert connections.verify_runtime(manifest, "").context_window is None
+
+
+@pytest.mark.parametrize("token", ["", "only-selected-token"])
+@pytest.mark.parametrize("host,authority", [
+    ("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")])
+def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, authority):
+    workspace = tmp_path / "work space"
+    workspace.mkdir()
+    existing = tmp_path / "personal codex"
+    existing.mkdir()
+    personal = existing / "config.toml"
+    personal.write_bytes(b'model = "personal"')
+    executable = tmp_path / "codex.exe"
+    executable.touch()
+    monkeypatch.setenv("CODEX_HOME", str(existing))
+    monkeypatch.setenv("CODEX_API_KEY", "ambient")
+    monkeypatch.setenv("OPENAI_API_KEY", "cloud-secret")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("JACK_BACKEND_API_KEY", "backend-secret")
+    monkeypatch.setenv("JACK_PI_CONTROL_TOKEN", "worker-secret")
+    monkeypatch.setenv("JACK_CODEX_API_TOKEN", "ambient-jack-secret")
+    monkeypatch.setenv("HTTPS_PROXY", "https://example.invalid")
+    runtime = connections.LocalRuntime(
+        "jack-test", "lane-test", host, 8123, 'model "quoted" \\ unicode Ω', 131072)
+    homes = []
+
+    def run(args, *, cwd, env, check):
+        assert args[0] == str(executable.resolve())
+        assert cwd == workspace and not check
+        assert all(a == "-c" for a in args[1::2])
+        # Parse CLI overrides as actual TOML, including model escaping.
+        config = tomllib.loads("\n".join(args[2::2]))
+        provider = config["model_providers"][config["model_provider"]]
+        assert provider["base_url"] == f"http://{authority}:8123/v1"
+        assert provider["wire_api"] == "responses"
+        assert not provider["supports_websockets"]
+        assert not provider["requires_openai_auth"]
+        assert config["model"] == runtime.model
+        assert config["model_context_window"] == 131072
+        assert config["web_search"] == "disabled"
+        assert not {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY",
+                    "JACK_BACKEND_API_KEY", "JACK_PI_CONTROL_TOKEN", "HTTPS_PROXY"} & env.keys()
+        assert "127.0.0.1" in env["NO_PROXY"]
+        if token:
+            assert env["JACK_CODEX_API_TOKEN"] == token
+            assert provider["env_key"] == "JACK_CODEX_API_TOKEN"
+            assert token not in " ".join(args)
+        else:
+            assert "JACK_CODEX_API_TOKEN" not in env and "env_key" not in provider
+        home = Path(env["CODEX_HOME"])
+        assert home != existing and home.is_dir()
+        assert token == "" or token not in (home / "config.toml").read_text()
+        assert not (home / "auth.json").exists()
+        homes.append(home)
+        return SimpleNamespace(returncode=17)
+
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    assert connections.launch_codex(connections.AgentInstallation(
+        "Codex CLI", str(executable)), runtime, workspace, token) == 17
+    assert personal.read_bytes() == b'model = "personal"'
+    assert all(not home.exists() for home in homes)
+
+
+def test_codex_unknown_context_and_remote_endpoint():
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    args = connections._codex_overrides(runtime, "jack_test", "")
+    assert not any("model_context_window" in arg for arg in args)
+    remote = connections.LocalRuntime("r", "l", "example.org", 8001, "jack")
+    with pytest.raises(ValueError):
+        connections._codex_overrides(remote, "jack_test", "token")
+
+
+def test_codex_npm_shim_uses_node_without_shell(monkeypatch, tmp_path):
+    shim = tmp_path / "codex.cmd"
+    shim.touch()
+    entry = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    node = tmp_path / "node.exe"
+    node.touch()
+    monkeypatch.setattr(connections.shutil, "which",
+                        lambda name: str(node) if name == "node.exe" else None)
+    assert connections._codex_command(connections.AgentInstallation(
+        "Codex CLI", str(shim))) == [str(node.resolve()), str(entry.resolve())]
+    entry.unlink()
+    with pytest.raises(ValueError):
+        connections._codex_command(connections.AgentInstallation("Codex CLI", str(shim)))
+
+
+def test_codex_cleanup_after_failed_launch(monkeypatch, tmp_path):
+    executable = tmp_path / "codex.exe"
+    executable.touch()
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    homes = []
+    def fail(args, *, cwd, env, check):
+        homes.append(Path(env["CODEX_HOME"]))
+        raise OSError("test launch failure")
+    monkeypatch.setattr(connections.subprocess, "run", fail)
+    with pytest.raises(OSError):
+        connections.launch_codex(connections.AgentInstallation(
+            "Codex CLI", str(executable)), runtime, tmp_path, "")
+    assert homes and not homes[0].exists()

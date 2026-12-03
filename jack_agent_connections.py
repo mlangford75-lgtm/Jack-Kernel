@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from typing import Mapping, Any
 
 
@@ -31,6 +32,7 @@ class LocalRuntime:
     host: str
     port: int
     model: str
+    context_window: int | None = None
 
 
 def discover_agents() -> tuple[AgentInstallation, ...]:
@@ -45,7 +47,10 @@ def discover_agents() -> tuple[AgentInstallation, ...]:
                           ("OpenHands", "openhands"), ("Hermes", "hermes")):
         executable = None
         if os.name == "nt":
-            executable = shutil.which(command + ".cmd") or shutil.which(command + ".exe")
+            if name == "Codex CLI":
+                executable = shutil.which(command + ".exe") or shutil.which(command + ".cmd")
+            else:
+                executable = shutil.which(command + ".cmd") or shutil.which(command + ".exe")
         executable = executable or shutil.which(command)
         if executable:
             found.append(AgentInstallation(name, str(Path(executable).absolute())))
@@ -115,7 +120,12 @@ def verify_runtime(manifest: Mapping[str, Any], token: str) -> LocalRuntime:
     model = identity.get("virtual_model")
     if not isinstance(model, str) or not model.strip():
         raise ValueError("The runtime has no usable virtual model.")
-    return LocalRuntime(runtime_id, lane_id, host, port, model)
+    details = identity.get("runtime_identity")
+    policy = details.get("context_policy") if isinstance(details, dict) else None
+    context = policy.get("context_length") if isinstance(policy, dict) else None
+    if type(context) is not int or context <= 0:
+        context = None
+    return LocalRuntime(runtime_id, lane_id, host, port, model, context)
 
 
 def _pi_environment(token: str) -> dict[str, str]:
@@ -178,3 +188,107 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
                 "--no-session", "--provider", "jack-kernel", "--model", runtime.model,
                 "--models", "jack-kernel/*"]
         return subprocess.run(args, cwd=workspace, env=env, check=False).returncode
+
+
+def _codex_command(installation: AgentInstallation) -> list[str]:
+    """Launch an installed executable, not an interpolated command string.
+
+    The standard Windows npm shim is resolved to its installed JS entrypoint
+    and Node executable. An unknown batch wrapper is not treated as trusted
+    shell source. Native executables and POSIX executable launchers are direct.
+    """
+    if installation.name != "Codex CLI":
+        raise ValueError("Only a Codex CLI installation can use this connector.")
+    executable = Path(installation.executable).resolve(strict=True)
+    if not executable.is_file():
+        raise ValueError("The selected Codex executable is unavailable.")
+    if executable.suffix.lower() in {".cmd", ".bat", ".ps1"}:
+        if executable.name.lower() != "codex.cmd":
+            raise ValueError("Use an installed Codex executable or standard npm shim.")
+        entry = executable.parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+        node = shutil.which("node.exe") or shutil.which("node")
+        if not entry.is_file() or not node:
+            raise ValueError("The npm Codex entrypoint or Node runtime is unavailable.")
+        return [str(Path(node).resolve(strict=True)), str(entry.resolve(strict=True))]
+    return [str(executable)]
+
+
+def _codex_environment(token: str, home: Path) -> dict[str, str]:
+    """Supply only the selected Jack credential, never backend or cloud auth."""
+    excluded = {
+        "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
+        "OPENAI_ACCESS_TOKEN", "OPENAI_ADMIN_KEY", "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID", "CHATGPT_ACCESS_TOKEN",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    }
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("JACK_", "CODEX_"))
+           and k.upper() not in excluded}
+    env["CODEX_HOME"] = str(home)
+    env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+    if token:
+        env["JACK_CODEX_API_TOKEN"] = token
+    return env
+
+
+def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[str]:
+    """Use CLI precedence for the selected model and whole provider table.
+
+    Per-session provider IDs avoid merging an unrelated project provider table.
+    The credential is supplied through env_key, never TOML or argv.
+    """
+    host, port = _local_endpoint({"endpoint": {
+        "actual_host": runtime.host, "actual_port": runtime.port}})
+    authority = "[::1]" if host == "::1" else host
+    if not isinstance(runtime.model, str) or not runtime.model.strip():
+        raise ValueError("The runtime has no usable virtual model.")
+    def quoted(value: str) -> str:
+        # JSON basic-string escaping is compatible with TOML for these values.
+        # Escape DEL explicitly, since it is not permitted literally in TOML.
+        return json.dumps(value, ensure_ascii=False).replace(chr(127), r"\u007f")
+    fields = [
+        'name = "Jack Kernel"',
+        "base_url = " + quoted(f"http://{authority}:{port}/v1"),
+        'wire_api = "responses"',
+        "requires_openai_auth = false",
+        "supports_websockets = false",
+    ]
+    if token:
+        fields.append('env_key = "JACK_CODEX_API_TOKEN"')
+    values = [
+        "model_provider=" + quoted(provider),
+        "model=" + quoted(runtime.model),
+        "model_providers." + provider + "={" + ", ".join(fields) + "}",
+        'web_search="disabled"',
+    ]
+    if type(runtime.context_window) is int and runtime.context_window > 0:
+        values.append("model_context_window=" + str(runtime.context_window))
+    return [arg for value in values for arg in ("-c", value)]
+
+
+def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
+                 workspace: Path, token: str) -> int:
+    """Experimental inference connection, not a verified executor adapter.
+
+    Native Codex sandbox and approval enforcement remain in charge. The
+    temporary home avoids changing or importing the user's Codex configuration.
+    CLI overrides pin initial inference to the verified Jack endpoint. This is
+    not a confinement guarantee for a user who manually changes provider or for
+    arbitrary native tools, project hooks or subprocesses.
+    """
+    workspace = workspace.resolve(strict=True)
+    if not workspace.is_dir():
+        raise ValueError("The workspace is not a directory.")
+    command = _codex_command(installation)
+    provider = "jack_local_" + uuid.uuid4().hex
+    overrides = _codex_overrides(runtime, provider, token)
+    with tempfile.TemporaryDirectory(prefix="jack-codex-") as temporary:
+        home = Path(temporary)
+        # Defense in depth for normal shell children; this is not a credential
+        # isolation claim for an arbitrary Codex extension or local process.
+        (home / "config.toml").write_text(
+            '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
+            encoding="utf-8")
+        env = _codex_environment(token, home)
+        return subprocess.run(command + overrides, cwd=workspace,
+                              env=env, check=False).returncode
