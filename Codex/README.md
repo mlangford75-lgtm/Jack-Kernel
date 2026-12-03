@@ -20,13 +20,16 @@ configured. Codex receives only the selected Jack API token from Jack, via a
 provider environment key, not argv or a settings file. Stock native sandbox
 and approval mechanisms are not disabled or bypassed.
 
-A unique temporary CODEX_HOME is removed after normal exit or handled launch
-failure. This is a clean test session: existing personal settings, login and
+A unique temporary CODEX_HOME is cleaned up on normal exit or handled launch
+failure, with bounded retries and explicit reporting if native background
+processes still hold files open. This is a clean test session: existing personal settings, login and
 session history are not imported. Project and managed policy may still apply.
 Do not use this connector to bypass stricter organizational or personal
 requirements. A process crash may leave temporary state. A Windows npm shim
 is resolved to the installed Codex JS entrypoint and Node rather than
-interpolating model or workspace values into a batch command.
+interpolating model or workspace values into a batch command. Windows discovery
+also checks the current user's registered OpenAI Codex Appx package when no
+PATH installation is found; ambiguous or inaccessible packages remain undetected.
 
 The native shell environment excludes the selected credential in the temporary
 home as defense in depth; this does not establish credential isolation against
@@ -64,7 +67,11 @@ runtime already running, use:
     python -m Codex.qualify_cli --manifest PATH_TO_RUNTIME_MANIFEST --output PATH_TO_NEW_PRIVATE_DIRECTORY
 
 Add `--authenticated` for token-protected runtimes; the token is prompted
-without echo and is not passed on the command line. Output must be outside
+without echo and is not passed on the command line. For automation, use
+`--token-from-env` instead and inject `JACK_CODEX_QUAL_TOKEN` into the runner's
+process environment via the host's secret mechanism (not a command-line value
+or persisted configuration). The runner consumes and removes it before child
+launch. Do not log the parent environment. Output must be outside
 the repository, under an existing private parent. Run only on a disposable
 test host or trusted local environment. Each case gets an independent
 workspace and temporary Codex home. Noninteractive approval is set to
@@ -81,3 +88,9 @@ not successful sandbox denial. Native tool results do not establish L2.
 Timeout stops the run; inspect for surviving descendants before restarting.
 Cancellation, multi-turn/compaction, hook coverage, port fallback and Desktop
 remain separate live cases. No global hook configuration is installed.
+
+Cold context metadata may resolve after the first request. The runner verifies
+runtime/lane/endpoint/model binding separately, records context changes, and
+uses the latest verified context for each new case, not an existing session.
+Residual temporary homes are reported without discarding completed case evidence;
+cleanup remains unqualified until they are removed after native children settle.
