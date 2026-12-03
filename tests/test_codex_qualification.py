@@ -58,3 +58,75 @@ def test_report_replacement(tmp_path):
     assert json.loads((tmp_path / "report.json").read_text()) == {
         "status": "observations_collected"}
     assert not (tmp_path / "report.tmp").exists()
+
+
+
+def test_context_resolution_preserves_binding(monkeypatch):
+    from dataclasses import replace
+    from Codex import qualify_cli as q
+    initial = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    resolved = replace(initial, context_window=131072)
+    monkeypatch.setattr(q.connections, "verify_runtime", lambda *args: resolved)
+    report = {}
+    assert q.refresh_runtime({}, "", initial, report) == resolved
+    assert report["context_window_changes"][0]["previous"] is None
+    assert report["context_window_changes"][0]["current"] == 131072
+
+
+def test_binding_changes_still_rejected(monkeypatch):
+    import pytest
+    from dataclasses import replace
+    from Codex import qualify_cli as q
+    initial = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    for field, value in (("runtime_id", "other"), ("lane_id", "other"),
+                         ("host", "::1"), ("port", 8002), ("model", "other")):
+        changed = replace(initial, **{field: value})
+        monkeypatch.setattr(q.connections, "verify_runtime", lambda *args: changed)
+        with pytest.raises(RuntimeError):
+            q.refresh_runtime({}, "", initial, {})
+
+
+def test_explicit_environment_token_is_consumed(monkeypatch):
+    import os
+    import pytest
+    from Codex import qualify_cli as q
+    monkeypatch.setenv("JACK_CODEX_QUAL_TOKEN", "fixture-secret")
+    monkeypatch.setattr(q.getpass, "getpass", lambda *args: pytest.fail("unexpected prompt"))
+    assert q.selected_token(False, True) == "fixture-secret"
+    assert "JACK_CODEX_QUAL_TOKEN" not in os.environ
+    with pytest.raises(ValueError):
+        q.selected_token(False, True)
+    monkeypatch.setenv("JACK_CODEX_QUAL_TOKEN", "not-selected")
+    assert q.selected_token(False, False) == ""
+    assert "JACK_CODEX_QUAL_TOKEN" not in os.environ
+
+
+def test_interactive_token_remains_supported(monkeypatch):
+    from Codex import qualify_cli as q
+    monkeypatch.setattr(q.getpass, "getpass", lambda *args: "interactive")
+    assert q.selected_token(True, False) == "interactive"
+
+
+def test_case_preserves_observations_with_locked_home(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from Codex import qualify_cli as q
+    home = tmp_path / "locked-home"
+    home.mkdir()
+
+    @contextmanager
+    def session(*args):
+        yield home
+
+    def run(args, **kwargs):
+        kwargs["stdout"].write(b'{"type":"turn.completed"}\n')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(q.connections, "_codex_session_home", session)
+    monkeypatch.setattr(q.subprocess, "run", run)
+    runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    outcome = q.run_case(tmp_path, "inference", "read-only", "prompt",
+                         "MARK", ["codex"], runtime, "", 10)
+    assert outcome["turn_completed"] and outcome["returncode"] == 0
+    assert not outcome["temporary_home_removed"]
+    assert outcome["residual_session_home"] == str(home)
