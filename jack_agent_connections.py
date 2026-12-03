@@ -140,6 +140,43 @@ def _identity_request(host: str, port: int, path: str, token: str = "") -> dict:
         connection.close()
 
 
+def discover_live_runtimes(manifests):
+    """List only registrations matching a live public local identity.
+
+    Probe each endpoint once per discovery. Never send credentials while
+    listing. Authenticated identity verification remains mandatory at launch.
+    Registry records are left intact, including those of stopping runtimes.
+    """
+    observed = {}
+    seen = set()
+    result = []
+    for item in manifests:
+        if item.get("status") != "ready" or not item.get("process_alive"):
+            continue
+        runtime_id, lane_id = item.get("runtime_id"), item.get("lane_id")
+        if (not isinstance(runtime_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", runtime_id)
+                or not isinstance(lane_id, str) or not lane_id):
+            continue
+        try:
+            endpoint = _local_endpoint(item)
+        except ValueError:
+            continue
+        if endpoint not in observed:
+            try:
+                observed[endpoint] = _identity_request(*endpoint, "/")
+            except (ValueError, OSError):
+                observed[endpoint] = {}
+        identity = observed[endpoint]
+        key = (endpoint, runtime_id, lane_id)
+        if (key not in seen and identity.get("name") == "Jack Kernel"
+                and identity.get("runtime_id") == runtime_id
+                and identity.get("lane_id") == lane_id):
+            result.append(item)
+            seen.add(key)
+    return result
+
+
 def verify_runtime(manifest: Mapping[str, Any], token: str) -> LocalRuntime:
     """Bind to the selected live identity, not merely the advertised port."""
     runtime_id = manifest.get("runtime_id")
