@@ -19590,10 +19590,12 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
 
 def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     """Connect to an explicitly selected, already-running local Jack runtime."""
-    from jack_agent_connections import discover_agents, launch_codex, launch_pi, verify_runtime
+    from jack_agent_connections import (
+        discover_agents, discover_live_runtimes, launch_codex, launch_pi, verify_runtime,
+    )
 
     installations = discover_agents()
-    print("\nAgent Connections (experimental)")
+    print("\nHarness Launcher")
     print("Stock agents remain independently installed. No extension installation is required.")
     if not installations:
         print("No supported agent executables were found on PATH.")
@@ -19604,7 +19606,7 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
                             installation.name, "detected; adapter not implemented")
         print(f"  {index}  {installation.name} [{availability}]")
     print("  0  Back")
-    choice = _cli_input("Agent: ").strip()
+    choice = _cli_input("Harness: ").strip()
     if not choice.isascii() or not choice.isdecimal() or len(choice) > 4:
         return
     selected = int(choice)
@@ -19615,8 +19617,20 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
         print("This agent is detected, but its connection adapter is not implemented.")
         return
 
-    runtimes = [item for item in _list_runtime_manifests()
-                if item.get("status") == "ready" and item.get("process_alive")]
+    # Choose the workspace before selecting a running Jack instance.
+    raw = _cli_input("Workspace directory (0 Back): ").strip()
+    if not raw or raw == "0":
+        return
+    try:
+        workspace = Path(raw.strip('"')).expanduser().resolve(strict=True)
+        if not workspace.is_dir():
+            print("Select an existing workspace directory.")
+            return
+    except (OSError, ValueError, RuntimeError):
+        print("Select an existing workspace directory.")
+        return
+
+    runtimes = discover_live_runtimes(_list_runtime_manifests())
     if not runtimes:
         print("No running Jack runtime was found. Start Kernel in another terminal first.")
         return
@@ -19636,13 +19650,8 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     token = str(cfg.get("api_key") or "")
     try:
         runtime = verify_runtime(runtimes[selected - 1], token)
-        raw = _cli_input(f"Workspace [{Path.cwd()}]: ").strip()
-        workspace = Path(raw).expanduser() if raw else Path.cwd()
-        workspace = workspace.resolve(strict=True)
-        if not workspace.is_dir():
-            print("Select an existing workspace directory.")
-            return
         print(f"Connecting {installation.name} to {runtime.runtime_id} / {runtime.model}.")
+        print(f"Workspace: {workspace}")
         if installation.name == "Pi":
             print("This clean-test connection uses session-local Pi settings and does not start a private worker.")
         else:
@@ -19670,7 +19679,7 @@ def _print_main_menu_options() -> None:
     print(_ansi_rgb("  1", _JACK_ICE, bold=True) + "  Start Kernel")
     print(_ansi_rgb("  2", _JACK_STEEL, bold=True) + "  Model Selection")
     print(_ansi_rgb("  3", _JACK_STEEL, bold=True) + "  Agents")
-    print(_ansi_rgb("  A", _JACK_STEEL, bold=True) + "  Agent Connections (Experimental)")
+    print(_ansi_rgb("  A", _JACK_STEEL, bold=True) + "  Harness Launcher")
     print(_ansi_rgb("  4", _JACK_STEEL, bold=True) + "  Sampling settings")
     print(_ansi_rgb("  5", _JACK_STEEL, bold=True) + "  Server / agent endpoint")
     print(_ansi_rgb("  6", _JACK_STEEL, bold=True) + "  Advanced settings")
@@ -19689,13 +19698,9 @@ def _print_main_menu_options() -> None:
 
 
 def _print_compact_main_commands() -> None:
-    """Return control without repainting the branded screen."""
+    """Return to the canonical main menu without erasing action output."""
     print()
-    print(_ansi_rgb("Main:", _JACK_MUTED) +
-          " 1 Start  2 Models  3 Agents  4 Sampling  5 Endpoint  6 Advanced")
-    print("      7 Test  8 Reset  A Connections  P Thinking  F Forensic  L Loop  B Budgets  C Context  K Security  S Save  M Main screen  Q Quit")
-    print(_ansi_rgb("Use M only when you want the full status screen redrawn.", _JACK_MUTED))
-    print()
+    _print_main_menu_options()
 
 
 def _render_full_main_screen(cfg: Dict[str, Any], *, preserve_intro: bool = False) -> None:
@@ -19718,7 +19723,7 @@ def run_cli() -> None:
 
     # Render the complete branded main screen once.  Normal actions deliberately
     # do not repaint it; their results remain visible and control returns to the
-    # compact JACK prompt.  Esc/back or M explicitly requests a full redraw.
+    # canonical main menu.  Esc/back or M explicitly requests a full redraw.
     _render_full_main_screen(cfg, preserve_intro=intro_shown)
 
     while True:
