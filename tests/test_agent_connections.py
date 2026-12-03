@@ -330,3 +330,105 @@ def test_codex_cleanup_retry_and_residue(monkeypatch, tmp_path, capsys):
     assert len(calls) == 5
     assert home.exists()
     assert str(home) in capsys.readouterr().err
+
+
+
+def test_discovery_probes_shared_endpoint_once_and_hides_stale(monkeypatch, manifest):
+    ready = dict(manifest, status="ready", process_alive=True)
+    stale = dict(ready, runtime_id="old", lane_id="old")
+    dead = dict(ready, process_alive=False)
+    remote = dict(ready, endpoint={"actual_host": "example.org", "actual_port": 8123})
+    calls = []
+
+    def request(host, port, path, token=""):
+        calls.append((host, port, path, token))
+        return identity()
+
+    monkeypatch.setattr(connections, "_identity_request", request)
+    assert connections.discover_live_runtimes(
+        [stale, ready, dead, remote, ready]) == [ready]
+    assert calls == [("127.0.0.1", 8123, "/", "")]
+
+
+def test_managed_runtime_requires_owned_child(monkeypatch, tmp_path, manifest):
+    import json
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    path = tmp_path / "jack-test.json"
+    payload = dict(manifest, lane_id="jack-test", pid=9999, status="ready")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    runtime = connections.LocalRuntime("jack-test", "jack-test",
+                                       "127.0.0.1", 8123, "jack")
+    calls = []
+
+    def advance(delay):
+        payload["pid"] = process.pid
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def verify(item, token):
+        calls.append((item["pid"], token))
+        return runtime
+
+    monkeypatch.setattr(connections.time, "sleep", advance)
+    monkeypatch.setattr(connections, "verify_runtime", verify)
+    assert connections.wait_for_managed_runtime(
+        process, tmp_path, "jack-test", "selected") == runtime
+    assert calls == [(1234, "selected")]
+
+
+def test_managed_runtime_refuses_exited_child(monkeypatch, tmp_path):
+    process = SimpleNamespace(pid=1234, poll=lambda: 1)
+    monkeypatch.setattr(connections, "verify_runtime",
+                        lambda *a: pytest.fail("must not connect"))
+    with pytest.raises(RuntimeError, match="exited"):
+        connections.wait_for_managed_runtime(process, tmp_path, "r", "")
+
+
+@pytest.mark.parametrize("harness", ["Pi", "Codex CLI"])
+@pytest.mark.parametrize("launch_fails", [False, True])
+def test_managed_harness_uses_owned_runtime_and_stops_it(
+        monkeypatch, tmp_path, harness, launch_fails):
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    runtime = connections.LocalRuntime("r", "r", "127.0.0.1", 8124, "jack")
+    events = []
+    installation = connections.AgentInstallation(harness, "stock-agent")
+
+    def popen(command, **kwargs):
+        assert command == ["secured", "--serve"]
+        env = kwargs["env"]
+        assert env["JACK_RUNTIME_ID"] == env["JACK_LANE_ID"]
+        assert env["JACK_RUNTIME_ID"] != "stale"
+        assert env["JACK_RUNTIME_REGISTRY_DIR"] == str(tmp_path)
+        events.append("start")
+        return process
+
+    def ready(child, registry, runtime_id, token):
+        assert child is process
+        assert registry == tmp_path
+        assert token == "selected"
+        events.append("ready")
+        return runtime
+
+    def launch(*args):
+        assert args[0] == installation and args[1] == runtime
+        events.append("harness")
+        if launch_fails:
+            raise OSError("fixture launch failure")
+        return 7
+
+    monkeypatch.setattr(connections.subprocess, "Popen", popen)
+    monkeypatch.setattr(connections, "wait_for_managed_runtime", ready)
+    monkeypatch.setattr(connections, "launch_pi", launch)
+    monkeypatch.setattr(connections, "launch_codex", launch)
+    monkeypatch.setattr(connections, "stop_managed_server",
+                        lambda child: events.append("stop") if child is process
+                        else pytest.fail("unowned child"))
+    def run():
+        return connections.run_managed_harness(
+            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale"},
+            installation, tmp_path, tmp_path, "selected", tmp_path)
+    if launch_fails:
+        with pytest.raises(OSError):
+            run()
+    else:
+        assert run() == 7
+    assert events == ["start", "ready", "harness", "stop"]
