@@ -13,12 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def kernel(tmp_path, monkeypatch):
+def kernel(tmp_path, monkeypatch, request):
     monkeypatch.setenv("JACK_REASONING_LEVEL", "agentic")
     monkeypatch.setenv("JACK_AGENTIC_PROFILE", "flash")
     monkeypatch.setenv("JACK_BACKEND_PROFILE", "lmstudio")
     monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
-    monkeypatch.setenv("JACK_FORENSIC_ARCHIVE_MODE", "off")
+    monkeypatch.setenv("JACK_FORENSIC_ARCHIVE_MODE", getattr(request, "param", "off"))
     monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "flash.sqlite3"))
     monkeypatch.setenv("JACK_AGENTIC_TASK_ANCHOR", "1")
     name = "jack_flash_direct_" + uuid.uuid4().hex
@@ -201,8 +201,9 @@ def test_previous_flash_trailer_remains_recoverable(kernel):
     assert journal.ledger(successor)["scope_origin"] == "verified_predecessor"
 
 
+@pytest.mark.parametrize("kernel", ["stage"], indirect=True)
 def test_flash_async_archive_preserves_committed_journal_pointer(kernel, tmp_path, monkeypatch):
-    monkeypatch.setattr(kernel.CFG, "forensic_archive_mode", "stage")
+    assert kernel.CFG.forensic_archive_mode == "stage"
     monkeypatch.setattr(kernel, "_forensic_archive_root", lambda: tmp_path / "archive")
     history = [{"role": "user", "content": "Original request"}]
     work_id = kernel._agentic_begin_turn(history, fresh=True)
