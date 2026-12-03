@@ -1234,6 +1234,7 @@ def _spawn_jack_server(
     cache_byte_diag: Optional[str] = None,
     max_concurrent: int = 1,
     lag_report: Optional[Path] = None,
+    forensic_archive_mode: str = "off",
 ) -> Tuple[subprocess.Popen, str]:
     api_key = "bench-jack-api-key-0123456789abcdef"
     env = os.environ.copy()
@@ -1248,7 +1249,8 @@ def _spawn_jack_server(
         "JACK_REASONING_LEVEL": reasoning_level,
         "JACK_AGENTIC_PROFILE": agentic_profile,
         "JACK_CONTEXT_MONITOR": "0",
-        "JACK_FORENSIC_ARCHIVE_MODE": "off",
+        "JACK_FORENSIC_ARCHIVE_MODE": forensic_archive_mode,
+        "JACK_FORENSIC_ARCHIVE_DIR": str(tmp_dir / f"archive_{jack_port}"),
         "JACK_MAX_CONCURRENT": str(max_concurrent),
         "JACK_LOG_LEVEL": "WARNING",
         "JACK_CACHE_PREFIX_BYTE_DIAGNOSTICS": (cache_byte_diag if cache_byte_diag is not None
@@ -1873,6 +1875,169 @@ async def _run_suite(args: argparse.Namespace) -> Dict[str, Any]:
                             proc.wait(timeout=10)
             except Exception as exc:
                 record_failure("W8_event_loop_lag", exc)
+
+
+            if args.candidate_commit:
+                # W9: only diagnostic polling varies. Use a single warmed
+                # secured runtime, fixed mock output and a symmetric schedule.
+                # Report failed polls rather than discarding them as noise.
+                try:
+                    import httpx
+                    poll_results = []
+                    results["end_to_end"]["W9_matched_diagnostic_polling"] = poll_results
+                    concurrency = 2 if args.quick else 6
+                    count = 160 if args.quick else 500
+                    port = _free_port()
+                    proc, key = _spawn_jack_server(
+                        jack_port=port, mock_port=mock_port, tmp_dir=tmp_dir,
+                        secured=True, max_concurrent=concurrency,
+                    )
+                    try:
+                        url = f"http://127.0.0.1:{port}"
+                        headers = {"Authorization": f"Bearer {key}"}
+                        await _wait_http_ready(f"{url}/health", headers=headers)
+                        for period in (None, 0.15, 1.5, 1.5, 0.15, None):
+                            trial = len(poll_results)
+                            stop = asyncio.Event()
+                            probes = []
+
+                            async def identity_poller():
+                                async with httpx.AsyncClient(timeout=10.0) as client:
+                                    while not stop.is_set():
+                                        started = time.perf_counter()
+                                        try:
+                                            response = await client.get(
+                                                f"{url}/jack/runtime-identity", headers=headers)
+                                            status = response.status_code
+                                        except Exception as exc:
+                                            status = type(exc).__name__
+                                        probes.append({
+                                            "status": status,
+                                            "start": started,
+                                            "end": time.perf_counter(),
+                                        })
+                                        try:
+                                            await asyncio.wait_for(stop.wait(), timeout=period)
+                                        except asyncio.TimeoutError:
+                                            pass
+
+                            # Every trial uses the identical fragment count and
+                            # concurrent request fanout. Unique IDs prevent
+                            # accidental attribution to an earlier request.
+                            before = _proc_counters(proc.pid)
+                            tasks = [asyncio.create_task(_stream_chat_request(
+                                url, key, [{"role": "user", "content": "BENCH_SPEC=" + json.dumps({
+                                    "req_id": f"w9_{trial}_{index}", "rate_tps": 0,
+                                    "reasoning_words": 0, "content_tokens": count,
+                                })}])) for index in range(concurrency)]
+                            poll = asyncio.create_task(identity_poller()) if period is not None else None
+                            try:
+                                outputs = await asyncio.gather(*tasks)
+                            finally:
+                                stop.set()
+                                for task in tasks:
+                                    if not task.done():
+                                        task.cancel()
+                                await asyncio.gather(*tasks, return_exceptions=True)
+                                if poll is not None:
+                                    await poll
+                            after = _proc_counters(proc.pid)
+                            for output in outputs:
+                                _require_mock_output(output, content_chunks=count)
+                            start = min(o["client_start_monotonic"] for o in outputs)
+                            end = max(o["client_end_monotonic"] for o in outputs)
+                            overlapping = [p for p in probes if p["start"] < end and p["end"] > start]
+                            item = {
+                                "trial": trial, "concurrency": concurrency,
+                                "poll_interval_s": period,
+                                "aggregate_fragments_per_sec": count * concurrency / max(end - start, 1e-6),
+                                "batch_wall_s": end - start,
+                                "completion_lag_s": end - min(o["client_end_monotonic"] for o in outputs),
+                                "ttft_ms": [o["ttft_ms"] for o in outputs],
+                                "inter_chunk_ms": [o["inter_chunk_ms"] for o in outputs],
+                                "process_counters": _counter_delta(before, after),
+                                "polls": probes,
+                                "overlapping_poll_count": len(overlapping),
+                                "successful_overlapping_poll_ms": _percentiles([
+                                    (p["end"] - p["start"]) * 1000
+                                    for p in overlapping if p["status"] == 200]),
+                                "output_verified": True,
+                            }
+                            poll_results.append(item)
+                            checkpoint()
+                            if period is not None and not any(p["status"] == 200 for p in overlapping):
+                                raise RuntimeError("W9 polling trial lacked successful overlapping observation")
+                            if any(p["status"] != 200 for p in probes):
+                                raise RuntimeError("W9 diagnostic probe failed; see recorded statuses")
+                            print(f"  W9 [{trial} poll={period}] {item['aggregate_fragments_per_sec']:.1f} fragments/s", flush=True)
+                    finally:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+                except Exception as exc:
+                    record_failure("W9_matched_diagnostic_polling", exc)
+
+                # W10: isolate optional Stage-1 archival from the mandatory
+                # Flash durable journal and source/release checks. The latter
+                # remain active in both variants. Fresh runtimes, ABBA order.
+                try:
+                    import hashlib
+                    archive_results = []
+                    results["end_to_end"]["W10_matched_flash_archival"] = archive_results
+                    for trial, mode in enumerate(("off", "stage", "stage", "off")):
+                        port = _free_port()
+                        proc, key = _spawn_jack_server(
+                            jack_port=port, mock_port=mock_port, tmp_dir=tmp_dir,
+                            secured=True, reasoning_level="Local Agentic (Preserve Thinking)",
+                            agentic_profile="flash", max_concurrent=1,
+                            forensic_archive_mode=mode,
+                        )
+                        try:
+                            url = f"http://127.0.0.1:{port}"
+                            await _wait_http_ready(f"{url}/health", headers={"Authorization": f"Bearer {key}"})
+                            count = 160 if args.quick else 500
+                            expected = "".join(f"tok{i:04d} " for i in range(count)).strip()
+                            before = _proc_counters(proc.pid)
+                            output = await _stream_chat_request(url, key, [
+                                {"role": "user", "content": "BENCH_SPEC=" + json.dumps({
+                                    "req_id": f"w10_{trial}", "rate_tps": 0,
+                                    "reasoning_words": 0, "content_tokens": count,
+                                })}])
+                            after = _proc_counters(proc.pid)
+                            wire = output["received_content"]
+                            trailer = re.fullmatch(
+                                re.escape(expected) + r"\n\n\[Agentic Turn ID: [A-Za-z0-9_-]{22}\]", wire)
+                            if trailer is None or output["terminal_reason"] != "stop" or output["tool_calls"]:
+                                raise RuntimeError("W10 expected exact frozen A1 and host-owned Flash Work ID")
+                            archive_root = tmp_dir / f"archive_{port}"
+                            archives = sorted(archive_root.rglob("*_stage1.json"))
+                            if len(archives) != (1 if mode == "stage" else 0):
+                                raise RuntimeError(f"W10 unexpected archive count for {mode}")
+                            sizes = []
+                            for archive in archives:
+                                record = json.loads(archive.read_text(encoding="utf-8"))
+                                digest = record.pop("record_sha256")
+                                canonical = json.dumps(record, ensure_ascii=False, sort_keys=True,
+                                                       separators=(",", ":"), default=str)
+                                if hashlib.sha256(canonical.encode("utf-8")).hexdigest() != digest:
+                                    raise RuntimeError("W10 archive record digest mismatch")
+                                if record["frozen_stage1_answer_sha256"] != hashlib.sha256(expected.encode("utf-8")).hexdigest():
+                                    raise RuntimeError("W10 archive frozen answer digest mismatch")
+                                sizes.append(archive.stat().st_size)
+                            item = {
+                                "trial": trial, "archive_mode": mode,
+                                "batch_wall_s": output["total_elapsed_s"],
+                                "first_delta_ms": output["ttft_ms"],
+                                "process_counters": _counter_delta(before, after),
+                                "archive_bytes": sizes, "output_verified": True,
+                            }
+                            archive_results.append(item)
+                            checkpoint()
+                            print(f"  W10 [{trial} archive={mode}] {item['batch_wall_s']:.3f}s", flush=True)
+                        finally:
+                            proc.terminate()
+                            proc.wait(timeout=10)
+                except Exception as exc:
+                    record_failure("W10_matched_flash_archival", exc)
 
             results["mock_backend_stats"] = await _fetch_mock_stats(mock_port)
             checkpoint()
