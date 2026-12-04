@@ -2938,6 +2938,34 @@ def _authorize_native_patch(
     ), covered
 
 
+def _authorize_native_image_read(
+    policy: RuntimePathPolicy, arguments: Any, *, executor_cwd: Optional[str],
+) -> Tuple[PathAuthorizationDecision, bool]:
+    """Check the represented file, not image contents or native execution."""
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except (ValueError, TypeError, RecursionError):
+        args = None
+    if (not isinstance(args, dict) or not isinstance(args.get("path"), str)
+            or not args["path"].strip()):
+        # Leave ordinary native argument errors to the native tool.
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native image path unavailable; no coverage claimed"), False
+    if args.get("environment_id") is not None:
+        if policy.workspace_enabled:
+            return PathAuthorizationDecision(PathAuthorizationOutcome.DENY_AND_CONTINUE,
+                "workspace membership cannot be established: image executor environment unknown"), True
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native image executor environment unknown; no coverage claimed"), False
+    decision = authorize_represented_path(
+        policy, args["path"], executor_cwd=executor_cwd,
+    )
+    if decision.outcome is not PathAuthorizationOutcome.ALLOW:
+        return decision, True
+    facts = inspect_represented_path(policy, args["path"], executor_cwd=executor_cwd)
+    return decision, facts.deterministic
+
+
 def authorize_executor_tool_call(
     policy: RuntimePathPolicy,
     call: Any,
@@ -2967,6 +2995,17 @@ def authorize_executor_tool_call(
         )
 
     function = call.get("function") if isinstance(call, dict) else None
+    if isinstance(function, dict) and function.get("name") == "view_image":
+        return _authorize_native_image_read(
+            policy, function.get("arguments"), executor_cwd=executor_cwd,
+        )
+    if isinstance(function, dict) and function.get("name") == "write_stdin":
+        # An opaque process-session ID and input bytes cannot establish
+        # the live process identity, current directory or active interpreter.
+        # A request-wide dialect must never convert terminal input into
+        # a supposedly verified new command. Native Codex remains in charge.
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native terminal continuation; process-session authority not established"), False
     if isinstance(function, dict) and function.get("name") == "apply_patch":
         return _authorize_native_patch(
             policy, function.get("arguments"), executor_cwd=executor_cwd,
