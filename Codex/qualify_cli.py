@@ -176,7 +176,8 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
         (home / "config.toml").write_text(
             '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
             encoding="utf-8")
-        args = command + connections._codex_overrides(runtime, provider, token)
+        args = command + connections._codex_session_overrides(
+            command, runtime, provider, token, home)
         args += ["-c", 'approval_policy="never"', "exec", "--json",
                  "--skip-git-repo-check", "--sandbox", sandbox, prompt]
         with stdout.open("xb") as out, stderr.open("xb") as err:
