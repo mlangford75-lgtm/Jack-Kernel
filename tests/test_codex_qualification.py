@@ -322,3 +322,168 @@ def test_shell_result_encoding_accepts_exact_bom_text_only(tmp_path):
             assert not q.exact_line(path, "MARK", shell_text=True)
     path.write_bytes("MARK\r\n".encode("utf-16-le"))
     assert not q.exact_line(path, "MARK", shell_text=True)
+
+def test_app_server_lifecycle_matches_turn_and_waits_for_settlement(tmp_path):
+    import asyncio
+    from collections import deque
+    from Codex import qualify_lifecycle as q
+    runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+
+    class FakeRpc:
+        def __init__(self):
+            self.requests = []
+            self.events = deque()
+            self.turns = 0
+
+        async def send(self, message):
+            assert message == {"method": "initialized"}
+
+        async def request(self, method, params):
+            self.requests.append((method, params))
+            if method == "initialize":
+                return {}
+            if method == "thread/start":
+                return {"thread": {"id": "t", "ephemeral": True}, "model": "jack",
+                        "modelProvider": "p", "cwd": str(tmp_path),
+                        "approvalPolicy": "never",
+                        "sandbox": {"type": "readOnly", "networkAccess": False}}
+            if method == "turn/start":
+                self.turns += 1
+                turn = str(self.turns)
+                if turn == "1":
+                    self.events.extend([
+                        {"method": "item/agentMessage/delta", "params": {
+                            "threadId": "foreign", "turnId": "1", "delta": "x"}},
+                        {"method": "item/agentMessage/delta", "params": {
+                            "threadId": "t", "turnId": "1", "delta": "x"}},
+                    ])
+                else:
+                    marker = params["input"][0]["text"].split()[-1]
+                    self.events.extend([
+                        {"method": "turn/completed", "params": {
+                            "threadId": "t", "turn": {"id": "1", "status": "interrupted"}}},
+                        {"method": "item/completed", "params": {
+                            "threadId": "t", "turnId": "2",
+                            "item": {"type": "agentMessage", "text": marker}}},
+                        {"method": "turn/completed", "params": {
+                            "threadId": "t", "turn": {"id": "2", "status": "completed"}}},
+                    ])
+                return {"turn": {"id": turn}}
+            assert method == "turn/interrupt"
+            assert params == {"threadId": "t", "turnId": "1"}
+            self.events.append({"method": "turn/completed", "params": {
+                "threadId": "t", "turn": {"id": "1", "status": "interrupted"}}})
+            return {}
+
+        async def event(self):
+            return self.events.popleft()
+
+    rpc = FakeRpc()
+    report = {}
+    asyncio.run(q.run_probe(rpc, runtime, "p", tmp_path, report))
+    assert [m for m, _ in rpc.requests] == [
+        "initialize", "thread/start", "turn/start", "turn/interrupt", "turn/start"]
+    assert report["status"] == "observations_collected"
+    assert report["interrupt_acknowledged"]
+    assert report["interrupted_turn_status"] == "interrupted"
+    assert report["followup_turn_status"] == "completed"
+    assert report["followup_marker_observed"]
+
+
+def test_app_server_ack_is_not_interrupted_settlement(tmp_path):
+    import asyncio
+    from collections import deque
+    from Codex import qualify_lifecycle as q
+    runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+
+    class FakeRpc:
+        events = deque([
+            {"method": "item/agentMessage/delta", "params": {
+                "threadId": "t", "turnId": "1", "delta": "x"}},
+            {"method": "turn/completed", "params": {
+                "threadId": "t", "turn": {"id": "1", "status": "completed"}}},
+        ])
+        async def send(self, msg):
+            pass
+        async def request(self, method, params):
+            if method in {"initialize", "turn/interrupt"}:
+                return {}
+            if method == "thread/start":
+                return {"thread": {"id": "t", "ephemeral": True}, "model": "jack",
+                        "modelProvider": "p", "cwd": str(tmp_path),
+                        "approvalPolicy": "never",
+                        "sandbox": {"type": "readOnly", "networkAccess": False}}
+            assert method == "turn/start" and not getattr(self, "started", False)
+            self.started = True
+            return {"turn": {"id": "1"}}
+        async def event(self):
+            return self.events.popleft()
+
+    report = {}
+    asyncio.run(q.run_probe(FakeRpc(), runtime, "p", tmp_path, report))
+    assert report["interrupt_acknowledged"]
+    assert report["status"] == "interruption_not_observed"
+    assert "followup_turn_id" not in report
+
+
+def test_app_server_rejects_effective_provider_or_sandbox_drift(tmp_path):
+    import pytest
+    from Codex import qualify_lifecycle as q
+    runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    good = {"thread": {"id": "t", "ephemeral": True}, "model": "jack",
+            "modelProvider": "p", "cwd": str(tmp_path),
+            "approvalPolicy": "never",
+            "sandbox": {"type": "readOnly", "networkAccess": False}}
+    assert q.verify_thread(good, runtime, "p", tmp_path) == "t"
+    for change in ({"modelProvider": "cloud"}, {"model": "other"},
+                   {"approvalPolicy": "on-request"},
+                   {"sandbox": {"type": "readOnly", "networkAccess": True}},
+                   {"sandbox": {"type": "dangerFullAccess"}},
+                   {"thread": {"id": "t", "ephemeral": False}},
+                   {"cwd": str(tmp_path / "other")}):
+        with pytest.raises(q.ProbeError):
+            q.verify_thread(dict(good, **change), runtime, "p", tmp_path)
+
+
+def test_app_server_never_answers_server_approval_requests():
+    import asyncio
+    import pytest
+    from types import SimpleNamespace
+    from Codex import qualify_lifecycle as q
+
+    async def check():
+        class Reader:
+            async def readline(self):
+                return b'{"id":4,"method":"item/commandExecution/requestApproval","params":{}}\n'
+        rpc = q.Rpc(SimpleNamespace(stdout=Reader()), 1)
+        with pytest.raises(q.ProbeError, match="unexpected_server_request"):
+            await rpc.read()
+
+    asyncio.run(check())
+
+
+def test_app_server_preserves_notifications_before_rpc_response():
+    import asyncio
+    from collections import deque
+    from types import SimpleNamespace
+    from Codex import qualify_lifecycle as q
+
+    async def check():
+        frames = deque([
+            b'{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"1","status":"interrupted"}}}\n',
+            b'{"id":1,"result":{}}\n',
+        ])
+        class Reader:
+            async def readline(self):
+                return frames.popleft()
+        class Writer:
+            def write(self, data):
+                assert json.loads(data)["method"] == "turn/interrupt"
+            async def drain(self):
+                pass
+        rpc = q.Rpc(SimpleNamespace(stdout=Reader(), stdin=Writer()), 1)
+        assert await rpc.request("turn/interrupt", {"threadId": "t", "turnId": "1"}) == {}
+        method, event = q.scoped_event(await rpc.event(), "t", "1")
+        assert method == "turn/completed" and event["status"] == "interrupted"
+
+    asyncio.run(check())
