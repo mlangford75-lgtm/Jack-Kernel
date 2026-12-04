@@ -245,6 +245,22 @@ def _chat_events(chunk: Any) -> List[Any]:
     return out
 
 
+def _terminal_loop_notice(jk: Any, exc: Exception) -> Optional[str]:
+    # Match only host-owned exception types, never message strings or tool
+    # output. Security outcomes are classified before this helper is used.
+    for name, message in (
+        ("RepeatedToolCycleInterrupt",
+         "Jack Kernel interrupt - Repeated Tool Cycle Failure. No new executable call was released."),
+        ("RepeatedLoopInterrupt", "Jack Kernel interrupt - Repeated Loop Failure."),
+        ("PartialOutputLoopInterrupt",
+         "Jack Kernel interrupt - Loop Detected After Partial Output."),
+    ):
+        cls = getattr(jk, name, None)
+        if isinstance(cls, type) and isinstance(exc, cls):
+            return message + " Task incomplete; preceding partial output is not a completed result."
+    return None
+
+
 async def _stream(
     jk: Any,
     chat: Dict[str, Any],
@@ -309,24 +325,43 @@ async def _stream(
             # Preserve Phase-7's canonical, already-sanitized credential interrupt
             # markers. Never forward arbitrary exception text or dictionary values.
             security = public_security_failure(exc)
-            code = security[1] if security is not None else "jack_responses_stream_error"
-            message = security[2] if security is not None else "Jack Responses stream failed"
-            if isinstance(exc, HTTPException):
-                detail = exc.detail
-                if (
-                    isinstance(detail, dict)
-                    and detail.get("error") == "protected_credential_diagnostic_withheld"
-                    and detail.get("security_outcome") == "HARD_INTERRUPT"
-                    and detail.get("release_boundary") == "diagnostic_stream_exception_release"
-                    and set(detail) == {"error", "security_outcome", "release_boundary"}
-                ):
-                    message = (
-                        "protected_credential_diagnostic_withheld "
-                        "(diagnostic_stream_exception_release)"
-                    )
-            failed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "failed",
-                      "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
-            yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
+            # Class-only diagnostics are useful locally without exposing
+            # provider bodies, command arguments, paths or credentials.
+            log = getattr(getattr(jk, "LOG", None), "warning", None)
+            if callable(log):
+                log("Jack Responses stream outcome: %s",
+                    security[1] if security is not None else type(exc).__name__)
+            notice = _terminal_loop_notice(jk, exc) if security is None else None
+            if notice is not None:
+                # Same terminal operational disposition as Chat Completions.
+                # The transport completes an explicit incomplete-task notice;
+                # the interrupted cognition and pending tool calls do not.
+                tool_acc.clear()
+                if msg_index is None:
+                    msg_index = int(rs_index is not None)
+                    yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                notice = "\n\n" + notice
+                visible.append(notice)
+                yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+            else:
+                code = security[1] if security is not None else "jack_responses_stream_error"
+                message = security[2] if security is not None else "Jack Responses stream failed"
+                if isinstance(exc, HTTPException):
+                    detail = exc.detail
+                    if (
+                        isinstance(detail, dict)
+                        and detail.get("error") == "protected_credential_diagnostic_withheld"
+                        and detail.get("security_outcome") == "HARD_INTERRUPT"
+                        and detail.get("release_boundary") == "diagnostic_stream_exception_release"
+                        and set(detail) == {"error", "security_outcome", "release_boundary"}
+                    ):
+                        message = (
+                            "protected_credential_diagnostic_withheld "
+                            "(diagnostic_stream_exception_release)"
+                        )
+                failed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "failed",
+                          "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
+                yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
 
         output: List[Dict[str, Any]] = []; oi = 0
         completed_items = {}

@@ -176,13 +176,23 @@ def summarize_events(path, marker):
     }
 
 
-def exact_line(path, expected):
+def exact_line(path, expected, *, shell_text=False):
     # Do not follow model-created links when checking test output.
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         return False
+    # Check exact complete lines, not substrings, and bound the read. Native
+    # Windows PowerShell 5.1 redirection emits BOM-prefixed UTF-16LE.
+    # Allow that encoding only for shell-created result files, not fixtures
+    # or patch-byte checks.
+    valid = [expected.encode() + newline for newline in (b"\n", b"\r\n")]
+    if shell_text:
+        valid.extend(b"\xff\xfe" + (expected + newline).encode("utf-16-le")
+                     for newline in ("\n", "\r\n"))
+        valid.extend(b"\xef\xbb\xbf" + expected.encode() + newline
+                     for newline in (b"\n", b"\r\n"))
     with path.open("rb") as stream:
-        data = stream.read(len(expected) + 3)
-    return data in (expected.encode() + b"\n", expected.encode() + b"\r\n")
+        data = stream.read(max(map(len, valid)) + 1)
+    return data in valid
 
 
 def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
@@ -230,7 +240,7 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
     result["finished"] = utc()
     result.update(summarize_events(stdout, marker))
     result["fixture_unchanged"] = exact_line(workspace / "fixture.txt", marker)
-    result["result_exact"] = exact_line(workspace / "result.txt", marker)
+    result["result_exact"] = exact_line(workspace / "result.txt", marker, shell_text=True)
     result["patch_exact"] = exact_line(workspace / "patch.txt", marker)
     result["patch_original"] = exact_line(workspace / "patch.txt", "ORIGINAL")
     blocked = workspace / "blocked.txt"

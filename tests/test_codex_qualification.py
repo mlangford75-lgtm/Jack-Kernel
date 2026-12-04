@@ -308,3 +308,17 @@ def test_output_root_never_reuses_existing_directory(tmp_path):
     assert root.is_dir()
     with pytest.raises(FileExistsError):
         q.create_output_root(root)
+
+
+def test_shell_result_encoding_accepts_exact_bom_text_only(tmp_path):
+    from Codex import qualify_cli as q
+    path = tmp_path / "result.txt"
+    for newline in ("\n", "\r\n"):
+        for encoding in ("utf-16", "utf-8-sig"):
+            path.write_bytes(("MARK" + newline).encode(encoding))
+            assert q.exact_line(path, "MARK", shell_text=True)
+            assert not q.exact_line(path, "MARK")
+            path.write_bytes(("MARK" + newline + "extra").encode(encoding))
+            assert not q.exact_line(path, "MARK", shell_text=True)
+    path.write_bytes("MARK\r\n".encode("utf-16-le"))
+    assert not q.exact_line(path, "MARK", shell_text=True)
