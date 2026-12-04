@@ -791,3 +791,85 @@ def test_absolute_git_status_target_retains_path_authority():
     assert decision("D:/Projects/Jack") is policy.PathAuthorizationOutcome.ALLOW
     assert decision("D:/Projects/Jack/Protected") is policy.PathAuthorizationOutcome.HARD_INTERRUPT
     assert decision("D:/Other") is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+
+
+
+def native_patch_call(text):
+    return {"id": "patch", "type": "function",
+            "function": {"name": "apply_patch",
+                         "arguments": json.dumps({"input": text}, ensure_ascii=False)}}
+
+
+def test_native_patch_multifile_move_preserves_text():
+    text = "\r\n".join([
+        "*** Begin Patch", "*** Add File: café file.txt", "+hello",
+        "*** Update File: old name.txt", "*** Move to: new name.txt",
+        "@@", "-old", "+new", "*** Delete File: obsolete.txt",
+        "*** End Patch",
+    ])
+    call = native_patch_call(text)
+    extraction = policy.extract_native_patch_targets(call["function"]["arguments"])
+    assert extraction.error is None
+    assert extraction.targets == ("café file.txt", "old name.txt", "new name.txt", "obsolete.txt")
+    before = json.dumps(call, ensure_ascii=False)
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert covered
+    assert json.dumps(call, ensure_ascii=False) == before
+
+
+def test_native_patch_content_is_not_a_path_directive():
+    text = "\n".join(["*** Begin Patch", "*** Update File: safe.txt", "@@",
+                      r" *** Delete File: C:\Windows\protected.txt",
+                      r"+*** Add File: C:\Windows\protected.txt",
+                      r"-*** Move to: C:\Windows\protected.txt",
+                      "*** End Patch"])
+    assert policy.extract_native_patch_targets({"input": text}).targets == ("safe.txt",)
+
+
+def test_native_patch_move_checks_destination_and_hard_denial_precedence():
+    text = "\n".join(["*** Begin Patch", r"*** Add File: D:\Outside\file.txt", "+x",
+                      "*** Update File: safe.txt",
+                      r"*** Move to: C:\Windows\protected.txt",
+                      "@@", "-old", "+new", "*** End Patch"])
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), native_patch_call(text), executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+
+@pytest.mark.parametrize("target", [r"D:\Outside\file.txt", r"..\Outside\file.txt"])
+def test_native_patch_workspace_denial(target):
+    text = f"*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch"
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), native_patch_call(text), executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+
+
+def test_native_patch_missing_cwd_does_not_claim_coverage():
+    call = native_patch_call("*** Begin Patch\n*** Add File: relative.txt\n+x\n*** End Patch")
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+
+
+@pytest.mark.parametrize("text", [
+    "*** Begin Patch\n*** Add File: \n+x\n*** End Patch",
+    "*** Begin Patch\n*** Add File: good.txt\n+x\n*** Add File: \n*** End Patch",
+    "*** Begin Patch\n*** Unknown Directive: target\n*** End Patch",
+    "*** Begin Patch\n*** Environment ID: remote\n*** Add File: safe.txt\n+x\n*** End Patch",
+])
+def test_native_patch_incomplete_representation_not_false_coverage(text):
+    call = native_patch_call(text)
+    assert policy.extract_native_patch_targets(call["function"]["arguments"]).error
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
