@@ -538,3 +538,60 @@ def test_codex_catalog_probe_isolated_and_falls_back(monkeypatch, tmp_path):
     assert len(calls) == 2
     assert not any(arg.startswith("model_catalog_json=") for arg in args)
     assert (tmp_path / "jack-model-catalog.json").is_file()
+
+
+
+def _codex_shell_hook(**overrides):
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+             "tool_input": {"command": "echo marker"}, "tool_use_id": "call-1",
+             "session_id": "session-1", "turn_id": "turn-1", "cwd": "/workspace"}
+    event.update(overrides)
+    return event
+
+
+def test_codex_hook_preserves_full_released_arguments():
+    import json
+    from Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call
+    event = parse_shell_hook(_codex_shell_hook())
+    arguments = {"cmd": "echo marker", "workdir": "/different",
+                 "shell": "pwsh", "sandbox_permissions": "use_default",
+                 "yield_time_ms": 1000}
+    call = {"id": "call-1", "function": {"name": "exec_command",
+                                       "arguments": json.dumps(arguments)}}
+    actual = reconcile_released_shell_call(event, call)
+    assert actual == arguments
+    assert event.reported_cwd == "/workspace"
+    actual["workdir"] = "/mutated"
+    assert json.loads(call["function"]["arguments"]) == arguments
+
+
+@pytest.mark.parametrize("override", [
+    {"hook_event_name": "PostToolUse"}, {"tool_name": "exec_command"},
+    {"tool_use_id": ""}, {"session_id": None}, {"turn_id": 1},
+    {"cwd": ""}, {"tool_input": {"command": "echo marker", "workdir": "/x"}},
+    {"tool_input": {"command": 1}},
+])
+def test_codex_hook_rejects_unestablished_projection(override):
+    from Codex.hook_contract import parse_shell_hook, HookContractError
+    with pytest.raises(HookContractError):
+        parse_shell_hook(_codex_shell_hook(**override))
+
+
+@pytest.mark.parametrize("call", [
+    {"id": "call-2", "function": {"name": "exec_command", "arguments": {"cmd": "echo marker"}}},
+    {"id": "call-1", "function": {"name": "write_stdin", "arguments": {"cmd": "echo marker"}}},
+    {"id": "call-1", "function": {"name": "exec_command", "arguments": {"cmd": "echo different"}}},
+    {"id": "call-1", "function": {"name": "exec_command", "arguments": "invalid"}},
+])
+def test_codex_hook_rejects_mismatched_released_call(call):
+    from Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call, HookContractError
+    with pytest.raises(HookContractError):
+        reconcile_released_shell_call(parse_shell_hook(_codex_shell_hook()), call)
+
+
+def test_codex_hook_denial_envelope():
+    from Codex.hook_contract import deny_pre_tool_use
+    assert deny_pre_tool_use("Jack policy denied operation") == {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse",
+                               "permissionDecision": "deny",
+                               "permissionDecisionReason": "Jack policy denied operation"}}
