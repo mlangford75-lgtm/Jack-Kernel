@@ -228,6 +228,9 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
         assert config["model"] == runtime.model
         assert config["model_context_window"] == 131072
         assert config["web_search"] == "disabled"
+        assert config["features"]["plugins"] is False
+        assert "approval_policy" not in config
+        assert "sandbox_mode" not in config
         assert not {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY",
                     "JACK_BACKEND_API_KEY", "JACK_PI_CONTROL_TOKEN", "HTTPS_PROXY"} & env.keys()
         assert "127.0.0.1" in env["NO_PROXY"]
@@ -467,3 +470,13 @@ def test_managed_ownership_rejects_unrelated_and_exited_process(monkeypatch):
     assert not connections._managed_process_matches(process, "1234")
     process.poll = lambda: 0
     assert not connections._managed_process_matches(process, 1234)
+
+
+
+def test_codex_cleanup_readonly_owned_file(tmp_path):
+    import stat
+    with connections._codex_session_home() as home:
+        pack = home / "pack.idx"
+        pack.write_bytes(b"fixture")
+        pack.chmod(stat.S_IREAD)
+    assert not home.exists()
