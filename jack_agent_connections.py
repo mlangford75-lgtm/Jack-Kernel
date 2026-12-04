@@ -346,6 +346,11 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[s
         # This is session-local, not a global Codex feature change.
         "features.plugins=false",
     ]
+    # The fresh Windows Codex home otherwise defaults to a disabled sandbox
+    # backend in the qualified stock releases. Activate restricted tokens;
+    # leave the native sandbox scope and approval policy to Codex.
+    if os.name == "nt":
+        values.append('windows.sandbox="unelevated"')
     if type(runtime.context_window) is int and runtime.context_window > 0:
         values.append("model_context_window=" + str(runtime.context_window))
     return [arg for value in values for arg in ("-c", value)]
