@@ -336,6 +336,17 @@ def verify_backend_model(runtime, token, expected):
     return model
 
 
+def create_output_root(root):
+    # Windows Python 3.13+ gives mode 0700 special ACL semantics. Retain
+    # the operator-selected parent's ACL inheritance so the native Codex
+    # restricted-token sandbox can traverse to its authorized workspace.
+    # No ACL edits, elevation, or grants outside the chosen output root.
+    if os.name == "nt":
+        root.mkdir(parents=False, exist_ok=False)
+    else:
+        root.mkdir(mode=0o700, parents=False, exist_ok=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
@@ -346,7 +357,7 @@ def main():
     parser.add_argument("--expected-backend-model",
                         help="Optional expected live backend model for a controlled test")
     parser.add_argument("--output", required=True, type=Path,
-                        help="New, non-existing private local evidence directory")
+                        help="New local evidence directory under an operator-selected private, sandbox-traversable parent")
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument("--authenticated", action="store_true",
                       help="Prompt privately for the selected Jack API token")
@@ -396,7 +407,7 @@ def main():
     root = options.output.resolve()
     if root == repo or repo in root.parents:
         parser.error("Evidence directory must be outside the repository")
-    root.mkdir(mode=0o700, parents=False, exist_ok=False)
+    create_output_root(root)
     snapshot = global_config_snapshot()
     marker = "JACK_QUAL_" + uuid.uuid4().hex
     report = {

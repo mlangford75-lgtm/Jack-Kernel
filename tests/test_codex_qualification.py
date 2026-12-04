@@ -278,3 +278,33 @@ def test_backend_model_is_resolved_and_bound_to_selected_runtime(monkeypatch):
     health["lane_id"] = "wrong"
     with pytest.raises(ValueError, match="identity changed"):
         q.verify_backend_model(runtime, "fixture", "ling-3.0-tiny")
+
+
+def test_output_root_preserves_windows_inherited_acl(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from Codex import qualify_cli as q
+    root = Mock()
+    monkeypatch.setattr(q, "os", SimpleNamespace(name="nt"))
+    q.create_output_root(root)
+    root.mkdir.assert_called_once_with(parents=False, exist_ok=False)
+
+
+def test_output_root_keeps_posix_private_mode(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from Codex import qualify_cli as q
+    root = Mock()
+    monkeypatch.setattr(q, "os", SimpleNamespace(name="posix"))
+    q.create_output_root(root)
+    root.mkdir.assert_called_once_with(mode=0o700, parents=False, exist_ok=False)
+
+
+def test_output_root_never_reuses_existing_directory(tmp_path):
+    import pytest
+    from Codex import qualify_cli as q
+    root = tmp_path / "evidence"
+    q.create_output_root(root)
+    assert root.is_dir()
+    with pytest.raises(FileExistsError):
+        q.create_output_root(root)

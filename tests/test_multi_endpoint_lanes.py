@@ -422,3 +422,45 @@ def test_other_lane_cannot_remove_or_overwrite_registration(monkeypatch, tmp_pat
     mod._write_runtime_manifest("stopping")
     mod._remove_runtime_manifest()
     assert json.loads(path.read_text(encoding="utf-8")) == original
+
+
+def test_runtime_registration_distinguishes_reused_windows_pid(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    monkeypatch.setattr(mod, "_pid_liveness", lambda pid: True)
+    epoch = 116444736000000000
+    actual = epoch + 200 * 10_000_000
+    monkeypatch.setattr(mod, "_windows_process_birth", lambda pid: actual)
+    assert mod._runtime_registration_liveness({"pid": 123, "process_birth_filetime": actual}) is True
+    assert mod._runtime_registration_liveness({"pid": 123, "process_birth_filetime": actual - 1}) is False
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 100}) is False
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 201}) is True
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 199}) is True
+    monkeypatch.setattr(mod, "_windows_process_birth", lambda pid: None)
+    assert mod._runtime_registration_liveness({"pid": 123, "process_birth_filetime": actual}) is None
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 100}) is True
+
+
+def test_reap_and_listing_reject_reused_pid_but_keep_current_process(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    root = mod._runtime_registry_root()
+    root.mkdir(parents=True)
+    epoch = 116444736000000000
+    birth = epoch + 200 * 10_000_000
+    monkeypatch.setattr(mod, "_pid_liveness", lambda pid: True)
+    monkeypatch.setattr(mod, "_windows_process_birth", lambda pid: birth)
+    for name, started in (("reused", 100), ("live", 201)):
+        payload = {"runtime_id": name, "lane_id": name, "pid": 123,
+                   "status": "ready", "started_at_unix": started,
+                   "endpoint": {"runtime_id": name, "lane_id": name}}
+        (root / (name + ".json")).write_text(json.dumps(payload), encoding="utf-8")
+    entries = {entry["runtime_id"]: entry for entry in mod._list_runtime_manifests()}
+    assert entries["reused"]["status"] == "stale"
+    assert entries["reused"]["process_alive"] is False
+    assert entries["live"]["process_alive"] is True
+    own = mod._write_runtime_manifest(claim=True)
+    try:
+        assert own.exists()
+        assert not (root / "reused.json").exists()
+        assert (root / "live.json").exists()
+    finally:
+        mod._remove_runtime_manifest()

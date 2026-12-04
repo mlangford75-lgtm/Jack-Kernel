@@ -591,6 +591,59 @@ def _pid_is_alive(pid: Any) -> bool:
         return False
 
 
+def _windows_process_birth(pid: Any) -> Optional[int]:
+    """Exact creation FILETIME, or None when unavailable; never signal a PID."""
+    if os.name != "nt" or type(pid) is not int or not 0 < pid < 2**31:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        api.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        api.OpenProcess.restype = wintypes.HANDLE
+        api.CloseHandle.argtypes = [wintypes.HANDLE]
+        api.CloseHandle.restype = wintypes.BOOL
+        api.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        api.GetProcessTimes.restype = wintypes.BOOL
+        handle = api.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        try:
+            creation, exit_time, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            if not api.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(exit_time),
+                                       ctypes.byref(kernel), ctypes.byref(user)):
+                return None
+            return (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+        finally:
+            api.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _runtime_registration_liveness(payload: Any) -> Optional[bool]:
+    """Distinguish the registered process from a later occupant of its PID."""
+    if not isinstance(payload, dict):
+        return None
+    pid = payload.get("pid")
+    live = _pid_liveness(pid)
+    if live is not True:
+        return live
+    birth = _windows_process_birth(pid)
+    recorded = payload.get("process_birth_filetime")
+    if type(recorded) is int and recorded > 0:
+        return None if birth is None else birth == recorded
+    # Legacy Windows records lack a creation token. A process created
+    # appreciably after the recorded runtime start cannot be that runtime
+    # under a stable system clock. Keep ambiguous records; discovery still
+    # requires the live runtime/lane handshake.
+    started = payload.get("started_at_unix")
+    if birth is not None and type(started) in (int, float) and 0 < started < 1e12:
+        creation_unix = (birth - 116444736000000000) / 10_000_000
+        if creation_unix > started + 2.0:
+            return False
+    return True
+
+
 @contextlib.contextmanager
 def _runtime_registry_lock(root: Path):
     """Serialize cooperating runtime writers; OS releases the lock on exit."""
@@ -646,7 +699,7 @@ def _reap_stale_runtime_manifests(root: Path, current: Path) -> None:
             endpoint = payload.get("endpoint")
             if not isinstance(endpoint, dict) or endpoint.get("runtime_id") != runtime or endpoint.get("lane_id") != lane:
                 continue
-            if _pid_liveness(payload.get("pid")) is not False:
+            if _runtime_registration_liveness(payload) is not False:
                 continue
             # Older versions did not take this lock. Avoid deleting a record
             # that visibly changed while we inspected it.
@@ -698,6 +751,7 @@ def _runtime_registry_payload(status: str) -> Dict[str, Any]:
         "status": status,
         "mode": CFG.reasoning_level,
         "started_at_unix": RUNTIME_STARTED_AT_UNIX,
+        "process_birth_filetime": _windows_process_birth(os.getpid()),
         "endpoint": _runtime_endpoint_details(),
         "backend": {
             "profile": CFG.backend_profile,
@@ -725,7 +779,7 @@ def _write_runtime_manifest(status: str = "ready", *, claim: bool = False) -> Pa
                 except (OSError, ValueError):
                     existing = None
                 existing_pid = existing.get("pid") if isinstance(existing, dict) else None
-                if _pid_liveness(existing_pid) is not False:
+                if _runtime_registration_liveness(existing) is not False:
                     if not (isinstance(existing, dict)
                             and existing_pid == os.getpid()
                             and existing.get("runtime_id") == RUNTIME_ID
@@ -794,11 +848,11 @@ def _list_runtime_manifests() -> List[Dict[str, Any]]:
             continue
         if not isinstance(payload, dict):
             continue
-        live = _pid_is_alive(payload.get("pid"))
+        live = _runtime_registration_liveness(payload)
         item = dict(payload)
-        item["process_alive"] = live
-        if not live and item.get("status") == "ready":
-            item["status"] = "stale"
+        item["process_alive"] = live is True
+        if live is not True and item.get("status") == "ready":
+            item["status"] = "stale" if live is False else "unverified"
         entries.append(item)
     return entries
 
