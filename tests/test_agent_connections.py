@@ -214,7 +214,10 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
         "jack-test", "lane-test", host, 8123, 'model "quoted" \\ unicode Ω', 131072)
     homes = []
 
-    def run(args, *, cwd, env, check):
+    def run(args, *, cwd, env, check, **kwargs):
+        if "debug" in args:
+            assert "JACK_CODEX_API_TOKEN" not in env
+            return SimpleNamespace(returncode=0, stdout='{"models":[]}')
         assert args[0] == str(executable.resolve())
         assert cwd == workspace and not check
         assert all(a == "-c" for a in args[1::2])
@@ -229,6 +232,10 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
         assert config["model_context_window"] == 131072
         assert config["web_search"] == "disabled"
         assert config["features"]["plugins"] is False
+        if connections.os.name == "nt":
+            assert config["windows"]["sandbox"] == "unelevated"
+        else:
+            assert "windows" not in config
         assert "approval_policy" not in config
         assert "sandbox_mode" not in config
         assert not {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY",
@@ -480,3 +487,54 @@ def test_codex_cleanup_readonly_owned_file(tmp_path):
         pack.write_bytes(b"fixture")
         pack.chmod(stat.S_IREAD)
     assert not home.exists()
+
+
+
+def test_codex_catalog_derives_local_identity_and_direct_tools():
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001,
+                                       "local-virtual-model", 65536)
+    template = {
+        "slug": "cloud-model", "display_name": "Cloud",
+        "context_window": 400000, "shell_type": "unified_exec",
+        "apply_patch_tool_type": "freeform", "tool_mode": None,
+        "truncation_policy": {"mode": "tokens", "limit": 10000},
+        "base_instructions": "Installed harness instructions",
+        "upgrade": {"model": "cloud-upgrade"},
+        "supports_search_tool": True, "experimental_supported_tools": ["cloud"],
+    }
+    catalog = connections._codex_local_catalog(
+        {"models": [dict(template, tool_mode="code_mode_only"), template]}, runtime)
+    entry = catalog["models"][0]
+    assert entry["slug"] == entry["display_name"] == runtime.model
+    assert entry["context_window"] == entry["max_context_window"] == 65536
+    assert entry["shell_type"] == "unified_exec"
+    assert entry["apply_patch_tool_type"] == "freeform"
+    assert entry["default_reasoning_level"] is None
+    assert entry["experimental_supported_tools"] == []
+    assert not entry["supports_search_tool"]
+    assert "upgrade" not in entry
+    assert template["slug"] == "cloud-model"
+    assert connections._codex_local_catalog(
+        {"models": [dict(template, tool_mode="code_mode_only")]}, runtime) is None
+
+
+def test_codex_catalog_probe_isolated_and_falls_back(monkeypatch, tmp_path):
+    import json
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack", 8192)
+    template = {"shell_type": "unified_exec", "apply_patch_tool_type": "freeform",
+                "truncation_policy": {"mode": "tokens", "limit": 1000}}
+    calls = []
+
+    def run(args, **kwargs):
+        assert kwargs["cwd"] == tmp_path
+        assert "JACK_CODEX_API_TOKEN" not in kwargs["env"]
+        assert "secret-token" not in args
+        calls.append(args)
+        return SimpleNamespace(returncode=0 if len(calls) == 1 else 1,
+                               stdout=json.dumps({"models": [template]}))
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    args = connections._codex_session_overrides(
+        ["codex"], runtime, "jack_test", "secret-token", tmp_path)
+    assert len(calls) == 2
+    assert not any(arg.startswith("model_catalog_json=") for arg in args)
+    assert (tmp_path / "jack-model-catalog.json").is_file()
