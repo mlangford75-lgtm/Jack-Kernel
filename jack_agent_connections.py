@@ -356,6 +356,110 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[s
     return [arg for value in values for arg in ("-c", value)]
 
 
+def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
+    """Describe the local gateway using a native direct-tool profile.
+
+    Do not inherit cloud model identity, context sizes, reasoning presets,
+    upgrade targets, service tiers or extra hosted tool capabilities.
+    """
+    if type(runtime.context_window) is not int or runtime.context_window <= 0:
+        return None
+    models = bundled.get("models") if isinstance(bundled, dict) else None
+    if not isinstance(models, list):
+        return None
+    for item in models:
+        if (not isinstance(item, dict)
+                or item.get("tool_mode") is not None
+                or item.get("shell_type") != "unified_exec"
+                or item.get("apply_patch_tool_type") != "freeform"
+                or item.get("use_responses_lite", False) is not False):
+            continue
+        truncation = item.get("truncation_policy")
+        if not isinstance(truncation, dict):
+            continue
+        entry = {
+            "slug": runtime.model,
+            "display_name": runtime.model,
+            "description": "Local Jack Kernel gateway",
+            "supported_reasoning_levels": [],
+            "default_reasoning_level": None,
+            "shell_type": item["shell_type"],
+            "apply_patch_tool_type": item["apply_patch_tool_type"],
+            "visibility": "list",
+            "supported_in_api": True,
+            "priority": 0,
+            "support_verbosity": False,
+            "supports_reasoning_summary_parameter": False,
+            "supports_search_tool": False,
+            "truncation_policy": truncation,
+            "experimental_supported_tools": [],
+            "context_window": runtime.context_window,
+            "max_context_window": runtime.context_window,
+            "use_responses_lite": False,
+        }
+        # Retain the installed harness's instructions for its direct tools,
+        # not instructions copied from an unrelated cloud model externally.
+        if isinstance(item.get("base_instructions"), str):
+            entry["base_instructions"] = item["base_instructions"]
+        elif isinstance(item.get("model_messages"), dict):
+            entry["model_messages"] = item["model_messages"]
+        else:
+            entry["base_instructions"] = "Assist the user with their coding tasks."
+        return {"models": [entry]}
+    return None
+
+
+def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
+                             provider: str, token: str, home: Path) -> list[str]:
+    """Build session-local settings shared by launch and qualification.
+
+    The bundled diagnostic is optional, bounded, credential-free and does
+    not refresh a remote catalog. Unsupported clients keep inference using
+    their native fallback metadata; do not invent a compatible tool profile.
+    """
+    overrides = _codex_overrides(runtime, provider, token)
+    if type(runtime.context_window) is not int or runtime.context_window <= 0:
+        print("Codex tool catalog unavailable: Jack context window is not known; "
+              "using native fallback metadata.", flush=True)
+        return overrides
+    try:
+        result = subprocess.run(
+            command + ["debug", "models", "--bundled"],
+            cwd=home, env=_codex_environment("", home), stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", errors="strict",
+            timeout=15, check=False)
+        catalog = (_codex_local_catalog(json.loads(result.stdout), runtime)
+                   if result.returncode == 0 else None)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        catalog = None
+    if catalog is None:
+        print("Codex direct-tool catalog unavailable; using native fallback metadata.",
+              flush=True)
+        return overrides
+    path = home / "jack-model-catalog.json"
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(catalog, stream, ensure_ascii=False)
+    # Use the same installed CLI to verify schema acceptance, not a remote
+    # model listing or a catalog from a different release.
+    catalog_arg = "model_catalog_json=" + json.dumps(str(path), ensure_ascii=False)
+    try:
+        check = subprocess.run(
+            command + ["-c", catalog_arg, "debug", "models", "--bundled"],
+            cwd=home, env=_codex_environment("", home), stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=15, check=False)
+        if check.returncode != 0:
+            print("Codex rejected the local catalog settings; using native fallback metadata.",
+                  flush=True)
+            return overrides
+    except (OSError, subprocess.TimeoutExpired):
+        print("Codex catalog compatibility check unavailable; using native fallback metadata.",
+              flush=True)
+        return overrides
+    print("Codex local direct-tool catalog configured (native execution remains Codex-owned).",
+          flush=True)
+    return overrides + ["-c", catalog_arg]
+
+
 @contextmanager
 def _codex_session_home(prefix: str = "jack-codex-"):
     """Retain case outcomes even if a native background child locks its home.
@@ -405,13 +509,13 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
         raise ValueError("The workspace is not a directory.")
     command = _codex_command(installation)
     provider = "jack_local_" + uuid.uuid4().hex
-    overrides = _codex_overrides(runtime, provider, token)
     with _codex_session_home() as home:
         # Defense in depth for normal shell children; this is not a credential
         # isolation claim for an arbitrary Codex extension or local process.
         (home / "config.toml").write_text(
             '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
             encoding="utf-8")
+        overrides = _codex_session_overrides(command, runtime, provider, token, home)
         env = _codex_environment(token, home)
         return subprocess.run(command + overrides, cwd=workspace,
                               env=env, check=False).returncode
