@@ -76,6 +76,53 @@ def reconcile_released_shell_call(observed: ShellHookObservation,
         raise HookContractError("Invalid released arguments") from None
 
 
+@dataclass(frozen=True)
+class PatchHookObservation:
+    call_id: str
+    patch: str
+    session_id: str
+    turn_id: str
+    reported_cwd: str
+
+
+def parse_patch_hook(event: Any) -> PatchHookObservation:
+    """Read the demonstrated native patch hook without normalizing patch text."""
+    if (not isinstance(event, dict) or event.get("tool_name") != "apply_patch"
+            or event.get("hook_event_name") != "PreToolUse"):
+        raise HookContractError("Unsupported Codex patch hook")
+    value = event.get("tool_input")
+    fields = [event.get(name) for name in ("tool_use_id", "session_id", "turn_id", "cwd")]
+    if (not isinstance(value, dict) or set(value) != {"command"}
+            or not isinstance(value["command"], str)
+            or any(not isinstance(field, str) or not field.strip() for field in fields)):
+        raise HookContractError("Incomplete patch hook representation")
+    return PatchHookObservation(fields[0], value["command"], fields[1], fields[2], fields[3])
+
+
+def reconcile_released_patch_call(observed: PatchHookObservation,
+                                   expected_call: Any) -> dict:
+    """Bind the exact freeform payload to a previously released pending call.
+
+    Matching text is not proof of effective cwd, execution, or hook trust.
+    """
+    if not isinstance(expected_call, dict) or expected_call.get("id") != observed.call_id:
+        raise HookContractError("Released call identity mismatch")
+    function = expected_call.get("function")
+    if not isinstance(function, dict) or function.get("name") != "apply_patch":
+        raise HookContractError("Released tool identity mismatch")
+    arguments = function.get("arguments")
+    try:
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments)
+        if not isinstance(arguments, dict) or arguments.get("input") != observed.patch:
+            raise HookContractError("Released patch mismatch")
+        return json.loads(json.dumps(arguments, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as exc:
+        if isinstance(exc, HookContractError):
+            raise
+        raise HookContractError("Invalid released patch arguments") from None
+
+
 def deny_pre_tool_use(reason: str) -> dict:
     """Exact stock Codex denial envelope demonstrated by live testing.
 
