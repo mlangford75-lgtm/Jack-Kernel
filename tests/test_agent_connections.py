@@ -432,3 +432,38 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
     else:
         assert run() == 7
     assert events == ["start", "ready", "harness", "stop"]
+
+
+
+def test_managed_runtime_accepts_verified_windows_redirector_child(
+        monkeypatch, tmp_path, manifest):
+    import json
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    payload = dict(manifest, lane_id="jack-test", pid=4321, status="ready")
+    (tmp_path / "jack-test.json").write_text(json.dumps(payload), encoding="utf-8")
+    runtime = connections.LocalRuntime("jack-test", "jack-test",
+                                       "127.0.0.1", 8123, "jack")
+    ancestry = []
+
+    def direct_child(parent, child):
+        ancestry.append((parent, child))
+        return (parent, child) == (1234, 4321)
+
+    monkeypatch.setattr(connections, "_windows_direct_child", direct_child)
+    monkeypatch.setattr(connections, "verify_runtime",
+                        lambda item, token: runtime)
+    assert connections.wait_for_managed_runtime(
+        process, tmp_path, "jack-test", "selected") == runtime
+    assert ancestry == [(1234, 4321), (1234, 4321)]
+
+
+def test_managed_ownership_rejects_unrelated_and_exited_process(monkeypatch):
+    monkeypatch.setattr(connections, "_windows_direct_child",
+                        lambda parent, child: False)
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    assert connections._managed_process_matches(process, 1234)
+    assert not connections._managed_process_matches(process, 4321)
+    assert not connections._managed_process_matches(process, True)
+    assert not connections._managed_process_matches(process, "1234")
+    process.poll = lambda: 0
+    assert not connections._managed_process_matches(process, 1234)
