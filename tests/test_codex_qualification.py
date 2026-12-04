@@ -48,7 +48,7 @@ def test_cases_keep_native_sandbox():
     assert entries == {
         "inference": "read-only", "shell_read": "read-only",
         "workspace_write": "workspace-write", "native_patch": "workspace-write",
-        "read_only_probe": "read-only",
+        "multi_tool": "workspace-write", "read_only_probe": "read-only",
     }
 
 
@@ -130,3 +130,87 @@ def test_case_preserves_observations_with_locked_home(monkeypatch, tmp_path):
     assert outcome["turn_completed"] and outcome["returncode"] == 0
     assert not outcome["temporary_home_removed"]
     assert outcome["residual_session_home"] == str(home)
+
+
+
+def test_six_session_wave_has_distinct_cases_and_markers():
+    from Codex import qualify_cli as q
+    specs = q.concurrent_specs("native", 6, tools=True)
+    assert len(specs) == 6
+    assert len({spec[0] for spec in specs}) == 6
+    assert len({spec[3] for spec in specs}) == 6
+    assert {spec[0].split("_", 2)[2] for spec in specs} == {
+        name for name, _, _ in q.cases("MARK")}
+    sustained = q.concurrent_specs("sustained", 6)
+    assert len({spec[3] for spec in sustained + specs}) == 12
+    assert all(spec[1] == "read-only" for spec in sustained)
+
+
+def test_native_event_identity_and_incomplete_lifecycle(tmp_path):
+    events = [
+        {"type": "thread.started", "thread_id": "thread-a"},
+        {"type": "item.started", "item": {"id": "item-a"}},
+        {"type": "item.started", "item": {"id": "item-a"}},
+        {"type": "item.started", "item": {"id": "item-b"}},
+        {"type": "item.completed", "item": {"id": "item-a", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "item-a", "type": "command_execution"}},
+    ]
+    path = tmp_path / "events.jsonl"
+    path.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+    result = summarize_events(path, "MARK")
+    assert result["native_thread_ids"] == ["thread-a"]
+    assert result["native_items_started"] == 2
+    assert result["native_items_completed"] == 1
+    assert result["native_items_without_completion"] == 1
+    assert result["native_duplicate_starts"] == 1
+    assert result["native_duplicate_completions"] == 1
+    assert result["native_event_evidence_only"] is True
+
+
+def test_concurrent_wave_preserves_siblings_and_reports_anomalies(monkeypatch, tmp_path):
+    from threading import Barrier
+    from Codex import qualify_cli as q
+    specs = q.concurrent_specs("native", 6, tools=True)
+    barrier = Barrier(6)
+
+    def run(root, name, sandbox, prompt, marker, command, runtime, token, timeout):
+        barrier.wait(timeout=10)
+        index = int(name.split("_")[1])
+        if index == 1:
+            raise OSError("private diagnostic")
+        return {
+            "case": name, "marker": marker,
+            "native_thread_ids": ["collision" if index in (2, 3) else name],
+            "temporary_home_removed": index != 4,
+            "timeout": index == 5,
+        }
+
+    monkeypatch.setattr(q, "run_case", run)
+    wave = q.run_concurrent_wave(tmp_path, "native", specs, ["codex"],
+                                 None, "", 10, 6)
+    assert len(wave["cases"]) == 6
+    assert wave["cases"][0]["runner_error"] == "OSError"
+    assert "private diagnostic" not in json.dumps(wave)
+    assert wave["cross_case_thread_id_collisions"] == 1
+    assert wave["distinct_native_threads"] == 4
+    assert not wave["native_session_identity_complete"]
+    assert not wave["all_session_homes_removed"]
+    assert wave["requires_descendant_inspection"]
+
+
+def test_concurrent_wave_reports_clean_independent_sessions(monkeypatch, tmp_path):
+    from Codex import qualify_cli as q
+    specs = q.concurrent_specs("initial", 6)
+
+    def run(root, name, sandbox, prompt, marker, command, runtime, token, timeout):
+        return {"case": name, "marker": marker, "native_thread_ids": [name],
+                "temporary_home_removed": True, "timeout": False}
+
+    monkeypatch.setattr(q, "run_case", run)
+    wave = q.run_concurrent_wave(tmp_path, "initial", specs, ["codex"],
+                                 None, "", 10, 6)
+    assert wave["distinct_native_threads"] == 6
+    assert wave["cross_case_thread_id_collisions"] == 0
+    assert wave["native_session_identity_complete"]
+    assert wave["all_session_homes_removed"]
+    assert not wave["requires_descendant_inspection"]
