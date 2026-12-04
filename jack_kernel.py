@@ -19685,12 +19685,12 @@ def _print_main_menu_options() -> None:
     print(_ansi_rgb("  1", _JACK_ICE, bold=True) + "  Start Kernel")
     print(_ansi_rgb("  2", _JACK_STEEL, bold=True) + "  Model Selection")
     print(_ansi_rgb("  3", _JACK_STEEL, bold=True) + "  Agents")
-    print(_ansi_rgb("  A", _JACK_STEEL, bold=True) + "  Harness Launcher")
-    print(_ansi_rgb("  4", _JACK_STEEL, bold=True) + "  Sampling settings")
-    print(_ansi_rgb("  5", _JACK_STEEL, bold=True) + "  Server / agent endpoint")
-    print(_ansi_rgb("  6", _JACK_STEEL, bold=True) + "  Advanced settings")
-    print(_ansi_rgb("  7", _JACK_STEEL, bold=True) + "  Test backend connection")
-    print(_ansi_rgb("  8", _JACK_STEEL, bold=True) + "  Reset Jack defaults")
+    print(_ansi_rgb("  4", _JACK_STEEL, bold=True) + "  Harness Launcher")
+    print(_ansi_rgb("  5", _JACK_STEEL, bold=True) + "  Sampling settings")
+    print(_ansi_rgb("  6", _JACK_STEEL, bold=True) + "  Server / agent endpoint")
+    print(_ansi_rgb("  7", _JACK_STEEL, bold=True) + "  Advanced settings")
+    print(_ansi_rgb("  8", _JACK_STEEL, bold=True) + "  Test backend connection")
+    print(_ansi_rgb("  9", _JACK_STEEL, bold=True) + "  Reset Jack defaults")
     print(_ansi_rgb("  P", _JACK_STEEL, bold=True) + "  Preserve thinking")
     print(_ansi_rgb("  F", _JACK_STEEL, bold=True) + "  Forensic archive")
     print(_ansi_rgb("  L", _JACK_STEEL, bold=True) + "  Loop Detector")
@@ -19745,14 +19745,16 @@ def run_cli() -> None:
             elif choice == "3":
                 _run_transactional_editor(_edit_reasoning, cfg)
             elif choice == "4":
-                _run_transactional_editor(_edit_sampling, cfg)
+                _connect_agent_from_cli(cfg)
             elif choice == "5":
-                _run_transactional_editor(_edit_network, cfg)
+                _run_transactional_editor(_edit_sampling, cfg)
             elif choice == "6":
-                _run_transactional_editor(_edit_advanced, cfg)
+                _run_transactional_editor(_edit_network, cfg)
             elif choice == "7":
-                _test_backend(cfg)
+                _run_transactional_editor(_edit_advanced, cfg)
             elif choice == "8":
+                _test_backend(cfg)
+            elif choice == "9":
                 confirm = _cli_input("Reset all settings to Jack defaults? [y/N]: ").strip().lower()
                 if confirm in {"y", "yes"}:
                     saved_security = cfg.get("security_path_policy")
@@ -19764,8 +19766,6 @@ def run_cli() -> None:
                     if session_canaries is not None:
                         cfg["_security_session_canaries"] = session_canaries
                     print("Defaults restored; security policy retained. Use Security Center to change it.")
-            elif choice == "a":
-                _connect_agent_from_cli(cfg)
             elif choice == "p":
                 _run_transactional_editor(_edit_preserve_thinking, cfg)
             elif choice == "f":
