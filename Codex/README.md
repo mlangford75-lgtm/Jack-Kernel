@@ -6,9 +6,13 @@ semantics, security gates, agent prompts or backend policy are required.
 
 ## Launch
 
-Install stock Codex independently. Start a secured Jack runtime. Open a second
-Jack launcher, select Agent Connections, select Codex CLI, choose the running
-Jack runtime and an existing disposable workspace, then confirm.
+Install stock Codex independently. In Jack, select A — Harness Launcher,
+select Codex CLI and enter an existing disposable workspace. Select 1 — Start
+Kernel. Jack starts its secured server child, verifies its exact registered
+runtime and actual listener, and launches the foreground harness automatically.
+Exiting the harness stops that owned server and returns to Jack. Select None
+(server only) in Harness Launcher to use the ordinary server-only mode.
+Server diagnostics are saved to a runtime-specific local log.
 
 The launcher verifies public and authenticated runtime/lane identity before
 starting Codex. It pins the selected virtual model and actual local listener
