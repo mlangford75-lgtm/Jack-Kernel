@@ -2817,6 +2817,114 @@ def _authorize_codex_command(
         "native command shell and cwd contract unavailable; no coverage claimed"), False
 
 
+def extract_native_patch_targets(arguments: Any) -> StructuredToolPathExtraction:
+    """Recognize represented targets in the native Responses patch surrogate.
+
+    This is a bounded target reader, not a replacement for the Codex parser.
+    Preserve the original text and leave patch application/validation to Codex.
+    Context and added/removed source lines are never file directives.
+    """
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except (ValueError, TypeError, RecursionError):
+        args = None
+    if not isinstance(args, dict) or set(args) != {"input"} or not isinstance(args["input"], str):
+        return StructuredToolPathExtraction(True, error="native patch representation unavailable")
+
+    lines = args["input"].strip().split("\n")
+    # Rust lines() accepts CRLF, not Unicode line/paragraph separators.
+    lines = [line.removesuffix("\r") for line in lines]
+    # Native Codex also accepts the documented lenient EOF wrapper.
+    if (len(lines) >= 4 and lines[0] in ("<<EOF", "<<'EOF'", '<<"EOF"')
+            and lines[-1].endswith("EOF")):
+        lines = lines[1:-1]
+    if len(lines) < 3 or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
+        return StructuredToolPathExtraction(True, error="native patch boundaries unavailable")
+
+    targets = []
+    mode = None
+    move_allowed = False
+    for line in lines[1:-1]:
+        if mode == "update" and move_allowed and line.startswith("*** Move to: "):
+            target = line[len("*** Move to: "):]
+            if not target.strip():
+                break
+            targets.append(target)
+            move_allowed = False
+            continue
+        move_allowed = False
+        if mode == "add" and line.startswith("+"):
+            continue
+        if mode == "update" and (
+            line.startswith((" ", "+", "-"))
+            or line in ("", "@@", "*** End of File")
+            or line.startswith("@@ ")
+        ):
+            continue
+
+        # Only at a file boundary: the native parser tolerates padding on
+        # file headers. Never strip a diff prefix to search for a directive.
+        header = line.strip()
+        for marker, operation in (
+            ("*** Add File: ", "add"),
+            ("*** Delete File: ", "delete"),
+            ("*** Update File: ", "update"),
+        ):
+            if header.startswith(marker):
+                target = header[len(marker):]
+                if target.strip():
+                    targets.append(target)
+                    mode = operation
+                    move_allowed = operation == "update"
+                    break
+        else:
+            # Unknown representation (including alternate execution
+            # environments): don't invent coverage or reinterpret source.
+            return StructuredToolPathExtraction(
+                True, tuple(targets), error="native patch target coverage incomplete")
+        if not targets:
+            break
+    else:
+        if targets:
+            return StructuredToolPathExtraction(True, tuple(targets))
+
+    return StructuredToolPathExtraction(
+        True, tuple(targets), error="native patch target coverage incomplete")
+
+
+def _authorize_native_patch(
+    policy: RuntimePathPolicy, arguments: Any, *, executor_cwd: Optional[str],
+) -> Tuple[PathAuthorizationDecision, bool]:
+    extraction = extract_native_patch_targets(arguments)
+    denied = None
+    covered = not extraction.error
+    # A positive NEVER target wins over an ordinary denial anywhere in the
+    # same native operation. Never split or rewrite the original patch.
+    for target in extraction.targets:
+        decision = authorize_represented_path(
+            policy, target, executor_cwd=executor_cwd,
+        )
+        if decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
+            return decision, True
+        if decision.outcome is PathAuthorizationOutcome.DENY_AND_CONTINUE:
+            if denied is None:
+                denied = decision
+        if decision.canonical_target is None:
+            covered = False
+    if denied is not None:
+        return denied, True
+    if extraction.error and policy.workspace_enabled:
+        return PathAuthorizationDecision(
+            PathAuthorizationOutcome.DENY_AND_CONTINUE,
+            "workspace membership cannot be established: native patch target coverage incomplete",
+        ), True
+    return PathAuthorizationDecision(
+        PathAuthorizationOutcome.ALLOW,
+        "native patch represented targets authorized" if covered else
+        "native patch target authority incomplete; no full coverage claimed",
+    ), covered
+
+
 def authorize_executor_tool_call(
     policy: RuntimePathPolicy,
     call: Any,
@@ -2846,6 +2954,10 @@ def authorize_executor_tool_call(
         )
 
     function = call.get("function") if isinstance(call, dict) else None
+    if isinstance(function, dict) and function.get("name") == "apply_patch":
+        return _authorize_native_patch(
+            policy, function.get("arguments"), executor_cwd=executor_cwd,
+        )
     if isinstance(function, dict) and str(function.get("name") or "").strip().casefold() in _CODEX_COMMAND_TOOL_NAMES:
         return _authorize_codex_command(
             policy, call, executor_cwd=executor_cwd, command_dialect=command_dialect,
