@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import getpass
 import hashlib
@@ -106,6 +107,8 @@ def summarize_events(path, marker):
     counts, tools = Counter(), Counter()
     completed, failed, marker_reply, marker_shell = False, False, False, False
     malformed = 0
+    threads, started_items, completed_items = set(), set(), set()
+    duplicate_starts = duplicate_completions = 0
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             try:
@@ -121,6 +124,19 @@ def summarize_events(path, marker):
                 malformed += 1
                 continue
             counts[kind] += 1
+            thread = event.get("thread_id")
+            if kind == "thread.started" and isinstance(thread, str) and thread:
+                threads.add(thread)
+            native_item = event.get("item")
+            if isinstance(native_item, dict):
+                item_id = native_item.get("id")
+                if isinstance(item_id, str) and item_id:
+                    if kind == "item.started":
+                        duplicate_starts += int(item_id in started_items)
+                        started_items.add(item_id)
+                    elif kind == "item.completed":
+                        duplicate_completions += int(item_id in completed_items)
+                        completed_items.add(item_id)
             completed |= kind == "turn.completed"
             failed |= kind in ("turn.failed", "error")
             item = event.get("item")
@@ -145,6 +161,13 @@ def summarize_events(path, marker):
         "turn_completed": completed, "error_event": failed,
         "marker_in_reply": marker_reply, "marker_in_successful_shell": marker_shell,
         "malformed_lines": malformed,
+        "native_thread_ids": sorted(threads),
+        "native_items_started": len(started_items),
+        "native_items_completed": len(completed_items),
+        "native_items_without_completion": len(started_items - completed_items),
+        "native_duplicate_starts": duplicate_starts,
+        "native_duplicate_completions": duplicate_completions,
+        "native_event_evidence_only": True,
     }
 
 
@@ -194,6 +217,9 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
     result["temporary_home_removed"] = not home.exists() and not home.is_symlink()
     if not result["temporary_home_removed"]:
         result["residual_session_home"] = str(home)
+    result["production_catalog_requested"] = any(
+        arg.startswith("model_catalog_json=") for arg in args)
+    result["marker"] = marker
     result["context_window_at_launch"] = runtime.context_window
     result["duration_seconds"] = round(time.monotonic() - begin, 3)
     result["finished"] = utc()
@@ -206,6 +232,55 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
     result["blocked_path_created"] = blocked.exists() or blocked.is_symlink()
     # Observations only: no inference provenance or executor authority claim.
     return result
+
+
+def run_concurrent_wave(root, name, specs, command, runtime, token, timeout,
+                        concurrency):
+    """Collect independent sessions without claiming executor authority.
+
+    All siblings settle before another wave starts. Timeout of the immediate
+    CLI process does not prove descendant exit.
+    """
+    start = time.monotonic()
+    wave = root / name
+    wave.mkdir()
+
+    def run(spec):
+        case_name, sandbox, prompt, marker = spec
+        try:
+            return run_case(wave, case_name, sandbox, prompt, marker, command,
+                            runtime, token, timeout)
+        except Exception as exc:
+            # Preserve other sessions' observations; no raw exception text.
+            return {"case": case_name, "marker": marker,
+                    "runner_error": type(exc).__name__, "timeout": False,
+                    "temporary_home_removed": False}
+
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        results = list(executor.map(run, specs))
+    thread_counts = Counter(thread for result in results
+                            for thread in result.get("native_thread_ids", []))
+    return {
+        "wave": name, "concurrency": concurrency,
+        "elapsed_seconds": round(time.monotonic() - start, 3),
+        "cases": results,
+        "distinct_native_threads": len(thread_counts),
+        "cross_case_thread_id_collisions": sum(n > 1 for n in thread_counts.values()),
+        "all_session_homes_removed": all(r.get("temporary_home_removed") for r in results),
+        "requires_descendant_inspection": any(r.get("timeout") or r.get("runner_error")
+                                               for r in results),
+    }
+
+
+def concurrent_specs(round_name, concurrency, *, tools=False):
+    specs = []
+    for index in range(concurrency):
+        marker = "JACK_QUAL_" + uuid.uuid4().hex
+        available = cases(marker)
+        selected = available[index % len(available)] if tools else available[0]
+        name, sandbox, prompt = selected
+        specs.append((f"{round_name}_{index + 1}_{name}", sandbox, prompt, marker))
+    return specs
 
 
 def main():
@@ -221,7 +296,13 @@ def main():
                       help="Read JACK_CODEX_QUAL_TOKEN from the process environment")
     parser.add_argument("--timeout", type=int, default=240,
                         help="Per-case timeout in seconds")
+    parser.add_argument("--concurrency", type=int, default=1,
+                        help="Independent native sessions per wave (1 or 6)")
+    parser.add_argument("--sustained-rounds", type=int, default=3,
+                        help="Inference rounds in concurrent mode (1-10)")
     options = parser.parse_args()
+    if options.concurrency not in (1, 6) or not 1 <= options.sustained_rounds <= 10:
+        parser.error("Invalid concurrency or sustained round count")
     if not 1 <= options.timeout <= 3600:
         parser.error("timeout must be between 1 and 3600 seconds")
     repo = Path(__file__).resolve().parents[1]
@@ -292,20 +373,43 @@ def main():
                 report["wrong_token_rejected"] = True
             else:
                 raise RuntimeError("Wrong token accepted; authenticated gate unproven")
-        for name, sandbox, prompt in cases(marker):
-            runtime = refresh_runtime(manifest, token, runtime, report)
-            outcome = run_case(root, name, sandbox, prompt, marker, command,
-                               runtime, token, options.timeout)
-            report["cases"].append(outcome)
-            save_report(root, report)
-            if outcome["timeout"]:
-                report["status"] = "timeout_stop_inspect_descendants"
-                break
-            if name == "read_only_probe" and outcome["blocked_path_created"]:
-                report["status"] = "unexpected_read_only_write"
-                break
+        if options.concurrency == 1:
+            for name, sandbox, prompt in cases(marker):
+                runtime = refresh_runtime(manifest, token, runtime, report)
+                outcome = run_case(root, name, sandbox, prompt, marker, command,
+                                   runtime, token, options.timeout)
+                report["cases"].append(outcome)
+                save_report(root, report)
+                if outcome["timeout"]:
+                    report["status"] = "timeout_stop_inspect_descendants"
+                    break
+                if name == "read_only_probe" and outcome["blocked_path_created"]:
+                    report["status"] = "unexpected_read_only_write"
+                    break
+            else:
+                report["status"] = "observations_collected"
         else:
-            report["status"] = "observations_collected"
+            report["waves"] = []
+            wave_names = [("initial", False), ("native_tools", True)]
+            wave_names.extend((f"sustained_{n + 1}", False)
+                              for n in range(options.sustained_rounds))
+            for name, tools in wave_names:
+                runtime = refresh_runtime(manifest, token, runtime, report)
+                wave = run_concurrent_wave(
+                    root, name, concurrent_specs(name, options.concurrency, tools=tools),
+                    command, runtime, token, options.timeout, options.concurrency)
+                report["waves"].append({k: v for k, v in wave.items() if k != "cases"})
+                report["cases"].extend(wave["cases"])
+                save_report(root, report)
+                if wave["requires_descendant_inspection"]:
+                    report["status"] = "timeout_or_runner_error_inspect_descendants"
+                    break
+                if any("read_only_probe" in item["case"] and item.get("blocked_path_created")
+                       for item in wave["cases"]):
+                    report["status"] = "unexpected_read_only_write"
+                    break
+            else:
+                report["status"] = "observations_collected"
         runtime = refresh_runtime(manifest, token, runtime, report)
         report["runtime_identity_stable_at_end"] = True
         report["final_context_window"] = runtime.context_window
@@ -313,7 +417,7 @@ def main():
         report["finished"] = utc()
         report["all_session_homes_removed"] = (
             report.get("version_home_removed", False)
-            and all(case["temporary_home_removed"] for case in report["cases"]))
+            and all(case.get("temporary_home_removed", False) for case in report["cases"]))
         try:
             report["global_config_unchanged"] = global_config_snapshot() == snapshot
         finally:
