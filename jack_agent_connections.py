@@ -342,6 +342,9 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[s
         "model=" + quoted(runtime.model),
         "model_providers." + provider + "={" + ", ".join(fields) + "}",
         'web_search="disabled"',
+        # Ephemeral local sessions do not need remote plugin synchronization.
+        # This is session-local, not a global Codex feature change.
+        "features.plugins=false",
     ]
     if type(runtime.context_window) is int and runtime.context_window > 0:
         values.append("model_context_window=" + str(runtime.context_window))
@@ -355,16 +358,21 @@ def _codex_session_home(prefix: str = "jack-codex-"):
     Bounded best-effort cleanup, never force termination or relax permissions
     outside the owned temporary directory. Report any residual home locally.
     """
-    directory = tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+    # CPython's TemporaryDirectory cleanup already handles read-only files
+    # and avoids following directory junctions. Do not recursively chmod
+    # model-controlled paths ourselves. Surface failures rather than silently
+    # ignoring them, while retaining the existing bounded retries.
+    directory = tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=False)
     home = Path(directory.name)
     try:
         yield home
     finally:
+        failure = None
         for attempt in range(5):
             try:
                 directory.cleanup()
-            except OSError:
-                pass
+            except OSError as exc:
+                failure = (getattr(exc, "winerror", None), exc.errno)
             if not home.exists() and not home.is_symlink():
                 break
             if attempt < 4:
@@ -372,6 +380,9 @@ def _codex_session_home(prefix: str = "jack-codex-"):
         else:
             print("Codex temporary session cleanup incomplete; inspect after "
                   "native processes settle: " + str(home), file=sys.stderr)
+            if failure is not None:
+                print(f"Cleanup error codes: winerror={failure[0]}, "
+                      f"errno={failure[1]}", file=sys.stderr)
 
 
 def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
