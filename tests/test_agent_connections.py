@@ -595,3 +595,47 @@ def test_codex_hook_denial_envelope():
         "hookSpecificOutput": {"hookEventName": "PreToolUse",
                                "permissionDecision": "deny",
                                "permissionDecisionReason": "Jack policy denied operation"}}
+
+
+
+def test_codex_patch_hook_preserves_exact_freeform_payload():
+    from Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call
+    patch = "*** Begin Patch\r\n*** Add File: café.txt\r\n+  text\r\n*** End Patch\r\n"
+    observation = parse_patch_hook(_codex_shell_hook(
+        tool_name="apply_patch", tool_input={"command": patch}))
+    original = {"input": patch}
+    call = {"id": "call-1", "function": {"name": "apply_patch",
+                                       "arguments": original}}
+    actual = reconcile_released_patch_call(observation, call)
+    assert actual == original
+    actual["input"] = "changed"
+    assert original["input"] == patch
+    assert observation.reported_cwd == "/workspace"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"hook_event_name": "PostToolUse"}, {"tool_name": "Bash"},
+    {"tool_use_id": ""}, {"session_id": None}, {"turn_id": 1},
+    {"cwd": ""}, {"tool_input": {"input": "patch"}},
+    {"tool_input": {"command": 1}},
+])
+def test_codex_patch_hook_rejects_unestablished_projection(overrides):
+    from Codex.hook_contract import parse_patch_hook, HookContractError
+    event = _codex_shell_hook(tool_name="apply_patch")
+    event.update(overrides)
+    with pytest.raises(HookContractError):
+        parse_patch_hook(event)
+
+
+@pytest.mark.parametrize("call", [
+    {"id": "wrong", "function": {"name": "apply_patch", "arguments": {"input": "patch"}}},
+    {"id": "call-1", "function": {"name": "exec_command", "arguments": {"input": "patch"}}},
+    {"id": "call-1", "function": {"name": "apply_patch", "arguments": {"input": "patch\n"}}},
+    {"id": "call-1", "function": {"name": "apply_patch", "arguments": "invalid"}},
+])
+def test_codex_patch_hook_rejects_mismatched_release(call):
+    from Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call, HookContractError
+    observation = parse_patch_hook(_codex_shell_hook(
+        tool_name="apply_patch", tool_input={"command": "patch"}))
+    with pytest.raises(HookContractError):
+        reconcile_released_patch_call(observation, call)
