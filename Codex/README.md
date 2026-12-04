@@ -6,7 +6,7 @@ semantics, security gates, agent prompts or backend policy are required.
 
 ## Launch
 
-Install stock Codex independently. In Jack, select A — Harness Launcher,
+Install stock Codex independently. In Jack, select 4 — Harness Launcher,
 select Codex CLI and enter an existing disposable workspace. Select 1 — Start
 Kernel. Jack starts its secured server child, verifies its exact registered
 runtime and actual listener, and launches the foreground harness automatically.
