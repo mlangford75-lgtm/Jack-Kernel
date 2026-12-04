@@ -402,11 +402,72 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
 
 
 
+def _windows_direct_child(parent_pid: int, child_pid: int) -> bool:
+    """Recognize the CPython venv redirector's actual serving child.
+
+    Query Windows process ancestry, not an untrusted registry parent field.
+    A live original Popen handle and exact runtime identity are still required.
+    """
+    if os.name != "nt" or type(child_pid) is not int or child_pid <= 0:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessEntry(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        snapshot = kernel32.CreateToolhelp32Snapshot
+        snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        snapshot.restype = wintypes.HANDLE
+        first = kernel32.Process32FirstW
+        next_entry = kernel32.Process32NextW
+        for fn in (first, next_entry):
+            fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+            fn.restype = wintypes.BOOL
+        close = kernel32.CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        close.restype = wintypes.BOOL
+        handle = snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        if handle in (None, ctypes.c_void_p(-1).value):
+            return False
+        try:
+            entry = ProcessEntry()
+            entry.dwSize = ctypes.sizeof(entry)
+            present = first(handle, ctypes.byref(entry))
+            while present:
+                if entry.th32ProcessID == child_pid:
+                    return entry.th32ParentProcessID == parent_pid
+                present = next_entry(handle, ctypes.byref(entry))
+        finally:
+            close(handle)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return False
+
+
+def _managed_process_matches(process, pid) -> bool:
+    if type(pid) is not int or pid <= 0 or process.poll() is not None:
+        return False
+    return pid == process.pid or _windows_direct_child(process.pid, pid)
+
+
 def wait_for_managed_runtime(process, registry: Path, runtime_id: str,
                              token: str, timeout: float = 60.0) -> LocalRuntime:
     """Wait for this exact secured serving child, never another listener."""
     manifest_path = registry / (runtime_id + ".json")
     deadline = time.monotonic() + timeout
+    next_progress = time.monotonic() + 5.0
+    status = "waiting for secured runtime registration"
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError("Secured Jack process exited before harness connection.")
@@ -417,18 +478,27 @@ def wait_for_managed_runtime(process, registry: Path, runtime_id: str,
         if (isinstance(manifest, dict)
                 and manifest.get("runtime_id") == runtime_id
                 and manifest.get("lane_id") == runtime_id
-                and manifest.get("pid") == process.pid
                 and manifest.get("status") == "ready"):
-            try:
-                runtime = verify_runtime(manifest, token)
-            except (OSError, ValueError):
-                # ASGI may publish readiness before the HTTP listener accepts.
-                pass
+            if not _managed_process_matches(process, manifest.get("pid")):
+                status = "registered process ownership not verified"
             else:
-                if process.poll() is not None:
-                    raise RuntimeError("Secured Jack process exited during connection.")
-                return runtime
+                status = "verifying live endpoint and runtime identity"
+                try:
+                    runtime = verify_runtime(manifest, token)
+                except (OSError, ValueError):
+                    # ASGI may publish readiness before the listener accepts.
+                    pass
+                else:
+                    if not _managed_process_matches(process, manifest.get("pid")):
+                        raise RuntimeError("Secured Jack process exited during connection.")
+                    print(f"Secured Jack ready (launcher PID {process.pid}, "
+                          f"server PID {manifest['pid']}).", flush=True)
+                    return runtime
+        if time.monotonic() >= next_progress:
+            print("Jack startup: " + status + ".", flush=True)
+            next_progress = time.monotonic() + 5.0
         time.sleep(0.15)
+    print("Jack startup failed: " + status + ".", flush=True)
     raise RuntimeError("Secured Jack runtime did not become verifiable.")
 
 
@@ -480,6 +550,7 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=subprocess.STDOUT, **group)
         try:
+            print(f"Jack server starting (launcher PID {process.pid}); verifying readiness.", flush=True)
             runtime = wait_for_managed_runtime(process, registry, runtime_id, token)
             print(f"Connecting {installation.name} to {runtime.runtime_id} "
                   f"on {runtime.host}:{runtime.port} / {runtime.model}.", flush=True)
