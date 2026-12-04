@@ -2838,16 +2838,18 @@ def extract_native_patch_targets(arguments: Any) -> StructuredToolPathExtraction
     if (len(lines) >= 4 and lines[0] in ("<<EOF", "<<'EOF'", '<<"EOF"')
             and lines[-1].endswith("EOF")):
         lines = lines[1:-1]
-    if len(lines) < 3 or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
+    if len(lines) < 2 or lines[0].strip() != "*** Begin Patch" or lines[-1].strip() != "*** End Patch":
         return StructuredToolPathExtraction(True, error="native patch boundaries unavailable")
 
     targets = []
     mode = None
     move_allowed = False
+    incomplete = False
     for line in lines[1:-1]:
         if mode == "update" and move_allowed and line.startswith("*** Move to: "):
             target = line[len("*** Move to: "):]
             if not target.strip():
+                incomplete = True
                 break
             targets.append(target)
             move_allowed = False
@@ -2861,10 +2863,17 @@ def extract_native_patch_targets(arguments: Any) -> StructuredToolPathExtraction
             or line.startswith("@@ ")
         ):
             continue
+        if not line.strip():
+            continue
 
-        # Only at a file boundary: the native parser tolerates padding on
-        # file headers. Never strip a diff prefix to search for a directive.
+        # A remote/alternate environment selector is not a local path fact.
+        # Do not claim local authority over its operations.
+        if line.strip().startswith("*** Environment ID:"):
+            return StructuredToolPathExtraction(
+                True, error="native patch environment is not established")
+
         header = line.strip()
+        found = False
         for marker, operation in (
             ("*** Add File: ", "add"),
             ("*** Delete File: ", "delete"),
@@ -2876,20 +2885,18 @@ def extract_native_patch_targets(arguments: Any) -> StructuredToolPathExtraction
                     targets.append(target)
                     mode = operation
                     move_allowed = operation == "update"
-                    break
-        else:
-            # Unknown representation (including alternate execution
-            # environments): don't invent coverage or reinterpret source.
-            return StructuredToolPathExtraction(
-                True, tuple(targets), error="native patch target coverage incomplete")
-        if not targets:
+                    found = True
+                break
+        if not found:
+            # Stop at an unknown grammar boundary rather than treating
+            # arbitrary following lines as directives or claiming coverage.
+            incomplete = True
             break
-    else:
-        if targets:
-            return StructuredToolPathExtraction(True, tuple(targets))
 
     return StructuredToolPathExtraction(
-        True, tuple(targets), error="native patch target coverage incomplete")
+        True, tuple(targets),
+        error="native patch target coverage incomplete" if incomplete else None,
+    )
 
 
 def _authorize_native_patch(
@@ -2911,6 +2918,12 @@ def _authorize_native_patch(
                 denied = decision
         if decision.canonical_target is None:
             covered = False
+        elif decision.outcome is PathAuthorizationOutcome.ALLOW:
+            facts = inspect_represented_path(
+                policy, target, executor_cwd=executor_cwd,
+            )
+            if not facts.deterministic:
+                covered = False
     if denied is not None:
         return denied, True
     if extraction.error and policy.workspace_enabled:
