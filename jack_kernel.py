@@ -521,13 +521,11 @@ def _runtime_manifest_path() -> Path:
     return _runtime_registry_root() / f"{_safe_runtime_identifier(RUNTIME_ID, 'runtime')}.json"
 
 
-def _pid_is_alive(pid: Any) -> bool:
-    try:
-        value = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if value <= 0:
-        return False
+def _pid_liveness(pid: Any) -> Optional[bool]:
+    """True = present, False = demonstrably absent, None = indeterminate."""
+    if type(pid) is not int or not 0 < pid < 2**31:
+        return None
+    value = pid
 
     if os.name == "nt":
         # Windows does not provide POSIX kill(pid, 0) liveness semantics.
@@ -558,26 +556,105 @@ def _pid_is_alive(pid: Any) -> bool:
                 PROCESS_QUERY_LIMITED_INFORMATION, False, value
             )
             if not handle:
-                return False
+                # ERROR_INVALID_PARAMETER for a nonexistent positive PID.
+                # Access denied and other query failures do not prove death.
+                return False if ctypes.get_last_error() == 87 else None
             try:
                 exit_code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(
                     handle, ctypes.byref(exit_code)
                 ):
-                    return False
+                    return None
                 return int(exit_code.value) == STILL_ACTIVE
             finally:
                 kernel32.CloseHandle(handle)
         except Exception:
-            return False
+            return None
 
     try:
         os.kill(value, 0)
         return True
     except PermissionError:
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except (OSError, OverflowError):
+        return None
+
+
+def _pid_is_alive(pid: Any) -> bool:
+    # Preserve the boolean worker-discovery contract. Only the runtime
+    # registry's destructive housekeeping consumes the three-state result.
+    try:
+        return _pid_liveness(int(pid)) is True
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+@contextlib.contextmanager
+def _runtime_registry_lock(root: Path):
+    """Serialize cooperating runtime writers; OS releases the lock on exit."""
+    root.mkdir(parents=True, exist_ok=True)
+    # Keep one stable lock file. Never unlink it while another writer may
+    # hold its handle. No credentials or runtime history are stored here.
+    with (root / ".registry.lock").open("a+b") as handle:
+        deadline = time.monotonic() + 5.0
+        if os.name == "nt":
+            import msvcrt
+            def acquire():
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            def release():
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            def acquire():
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            def release():
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        while True:
+            try:
+                acquire()
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Jack runtime registry lock unavailable")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            release()
+
+
+def _reap_stale_runtime_manifests(root: Path, current: Path) -> None:
+    """Under the registry lock, remove only positively dead, named records."""
+    for path in root.glob("*.json"):
+        if path == current or path.is_symlink():
+            continue
+        try:
+            raw = path.read_bytes()
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                continue
+            runtime = payload.get("runtime_id")
+            lane = payload.get("lane_id")
+            if not isinstance(runtime, str) or not runtime or not isinstance(lane, str) or not lane:
+                continue
+            if path.name != f"{_safe_runtime_identifier(runtime, 'runtime')}.json":
+                continue
+            endpoint = payload.get("endpoint")
+            if not isinstance(endpoint, dict) or endpoint.get("runtime_id") != runtime or endpoint.get("lane_id") != lane:
+                continue
+            if _pid_liveness(payload.get("pid")) is not False:
+                continue
+            # Older versions did not take this lock. Avoid deleting a record
+            # that visibly changed while we inspected it.
+            if not path.is_symlink() and path.read_bytes() == raw:
+                path.unlink()
+        except (OSError, ValueError):
+            # Cleanup is housekeeping, not a prerequisite for useful work.
+            continue
 
 
 def _runtime_endpoint_details() -> Dict[str, Any]:
@@ -636,60 +713,73 @@ def _runtime_registry_payload(status: str) -> Dict[str, Any]:
 
 def _write_runtime_manifest(status: str = "ready", *, claim: bool = False) -> Path:
     root = _runtime_registry_root()
-    root.mkdir(parents=True, exist_ok=True)
     path = _runtime_manifest_path()
     payload = _runtime_registry_payload(status)
     encoded = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
-    if claim:
-        if path.exists():
+    with _runtime_registry_lock(root):
+        if claim:
+            if path.exists():
+                try:
+                    existing = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    existing = None
+                existing_pid = existing.get("pid") if isinstance(existing, dict) else None
+                if _pid_liveness(existing_pid) is not False:
+                    if not (isinstance(existing, dict)
+                            and existing_pid == os.getpid()
+                            and existing.get("runtime_id") == RUNTIME_ID
+                            and existing.get("lane_id") == LANE_ID):
+                        raise RuntimeError(
+                            f"Jack runtime_id {RUNTIME_ID!r} is already owned by live pid or unverified owner"
+                        )
+                path.unlink(missing_ok=True)
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             try:
-                existing = json.loads(path.read_text(encoding="utf-8"))
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
             except Exception:
-                existing = {}
-            existing_pid = existing.get("pid") if isinstance(existing, dict) else None
-            if _pid_is_alive(existing_pid) and int(existing_pid) != os.getpid():
-                raise RuntimeError(
-                    f"Jack runtime_id {RUNTIME_ID!r} is already owned by live pid {existing_pid}"
-                )
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                path.unlink(missing_ok=True)
+                raise
+            _reap_stale_runtime_manifests(root, path)
+            return path
+
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-        except Exception:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            raise
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return path
+        if not _owns_runtime_registration(existing):
+            return path
+        temp = root / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        try:
+            temp.write_text(encoded, encoding="utf-8")
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
         return path
 
-    temp = root / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-    temp.write_text(encoded, encoding="utf-8")
-    os.replace(temp, path)
-    return path
+
+def _owns_runtime_registration(payload: Any) -> bool:
+    return (isinstance(payload, dict)
+            and payload.get("runtime_id") == RUNTIME_ID
+            and payload.get("lane_id") == LANE_ID
+            and payload.get("pid") == os.getpid())
 
 
 def _remove_runtime_manifest() -> None:
     path = _runtime_manifest_path()
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError):
-        return
-    if not isinstance(payload, dict):
-        return
-    if payload.get("runtime_id") != RUNTIME_ID or int(payload.get("pid") or -1) != os.getpid():
+    if not path.parent.exists():
         return
     try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+        with _runtime_registry_lock(path.parent):
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if _owns_runtime_registration(payload):
+                path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        # Abnormal teardown is recovered at the next successful startup.
+        return
 
 
 def _list_runtime_manifests() -> List[Dict[str, Any]]:

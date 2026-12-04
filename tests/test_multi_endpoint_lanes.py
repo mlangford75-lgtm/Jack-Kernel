@@ -130,7 +130,7 @@ def test_duplicate_live_runtime_id_is_rejected(monkeypatch, tmp_path):
             existing = json.loads(first_path.read_text(encoding="utf-8"))
             existing["pid"] = os.getpid() + 100000
             first_path.write_text(json.dumps(existing), encoding="utf-8")
-            second._pid_is_alive = lambda pid: True
+            second._pid_liveness = lambda pid: True
             with pytest.raises(RuntimeError, match="already owned by live pid"):
                 second._write_runtime_manifest("ready", claim=True)
         finally:
@@ -366,3 +366,59 @@ def test_runtime_activity_wrapper_preserves_original_cognition_exception(monkeyp
         assert mod.KERNEL._activity_telemetry_degraded is False
 
     asyncio.run(exercise())
+
+
+def test_startup_reaps_only_proven_dead_runtime_registrations(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    root = mod._runtime_registry_root()
+    root.mkdir(parents=True)
+    def record(name, pid, *, endpoint=True):
+        path = root / (name + ".json")
+        payload = {"runtime_id": name, "lane_id": "other-lane", "pid": pid,
+                   "status": "ready"}
+        if endpoint:
+            payload["endpoint"] = {"runtime_id": name, "lane_id": "other-lane"}
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    dead = record("dead", 12345)
+    live = record("live", 12346)
+    unknown = record("unknown", 12347)
+    foreign = record("foreign", 12345, endpoint=False)
+    invalid = root / "invalid.json"
+    invalid.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(mod, "_pid_liveness",
+                        lambda pid: {12345: False, 12346: True}.get(pid))
+    own = mod._write_runtime_manifest(claim=True)
+    try:
+        assert own.exists()
+        assert not dead.exists()
+        assert all(path.exists() for path in (live, unknown, foreign, invalid))
+    finally:
+        mod._remove_runtime_manifest()
+    assert not own.exists()
+
+
+def test_unknown_pid_cannot_be_reclaimed_or_removed(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    path = mod._write_runtime_manifest(claim=True)
+    original = json.loads(path.read_text(encoding="utf-8"))
+    original["pid"] = 12345
+    path.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(mod, "_pid_liveness", lambda pid: None)
+    with pytest.raises(RuntimeError, match="unverified owner"):
+        mod._write_runtime_manifest(claim=True)
+    mod._write_runtime_manifest("stopping")
+    mod._remove_runtime_manifest()
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+
+
+def test_other_lane_cannot_remove_or_overwrite_registration(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    path = mod._write_runtime_manifest(claim=True)
+    original = json.loads(path.read_text(encoding="utf-8"))
+    original["lane_id"] = "different-lane"
+    path.write_text(json.dumps(original), encoding="utf-8")
+    mod._write_runtime_manifest("stopping")
+    mod._remove_runtime_manifest()
+    assert json.loads(path.read_text(encoding="utf-8")) == original
