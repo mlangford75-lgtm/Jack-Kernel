@@ -873,3 +873,42 @@ def test_native_patch_incomplete_representation_not_false_coverage(text):
     decision, covered = policy.authorize_executor_tool_call(build(), call)
     assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
     assert covered
+
+
+
+@pytest.mark.parametrize("target,outcome", [
+    (r"D:\Projects\Jack\image.png", policy.PathAuthorizationOutcome.ALLOW),
+    (r"D:\Other\image.png", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"C:\Windows\image.png", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    ("image.png", policy.PathAuthorizationOutcome.ALLOW),
+])
+def test_native_image_represented_target(target, outcome):
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), structured_call("view_image", {"path": target}),
+        executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is outcome
+    assert covered
+
+
+def test_native_image_unresolved_cwd_and_environment():
+    call = structured_call("view_image", {"path": "image.png"})
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+    remote = structured_call("view_image", {"path": "image.png", "environment_id": "remote"})
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), remote)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+
+
+@pytest.mark.parametrize("chars", ["", "yes\n", "some application input\n"])
+def test_native_terminal_input_does_not_invent_shell_contract(chars):
+    call = structured_call("write_stdin", {"session_id": 42, "chars": chars})
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack",
+        command_dialect="powershell", at_executor_admission=True)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
