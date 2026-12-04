@@ -214,3 +214,67 @@ def test_concurrent_wave_reports_clean_independent_sessions(monkeypatch, tmp_pat
     assert wave["native_session_identity_complete"]
     assert wave["all_session_homes_removed"]
     assert not wave["requires_descendant_inspection"]
+
+
+def test_port_selection_uses_live_identity_not_configured_model(monkeypatch):
+    from Codex import qualify_cli as q
+    item = {"runtime_id": "active", "lane_id": "lane", "status": "ready",
+            "endpoint": {"actual_host": "127.0.0.1", "actual_port": 8001},
+            "backend": {"configured_model": None, "max_concurrent_requests": 6}}
+    stale = dict(item, runtime_id="stale")
+    wrong_lane = dict(item, lane_id="wrong")
+    calls = []
+    def request(host, port, path, token=""):
+        calls.append((host, port, path, token))
+        if path == "/":
+            return {"name": "Jack Kernel", "runtime_id": "active", "lane_id": "lane"}
+        return {"current_runtime_id": "active", "runtimes": [stale, wrong_lane, item]}
+    monkeypatch.setattr(q.connections, "_identity_request", request)
+    assert q.select_runtime_manifest(8001, "fixture") == item
+    assert calls == [("127.0.0.1", 8001, "/", ""),
+                     ("127.0.0.1", 8001, "/jack/runtimes", "fixture")]
+
+
+def test_port_selection_never_sends_token_to_unidentified_listener(monkeypatch):
+    import pytest
+    from Codex import qualify_cli as q
+    def request(host, port, path, token=""):
+        assert path == "/" and not token
+        return {"name": "Other server"}
+    monkeypatch.setattr(q.connections, "_identity_request", request)
+    with pytest.raises(ValueError, match="does not identify"):
+        q.select_runtime_manifest(8001, "fixture")
+
+
+def test_port_selection_rejects_stale_or_ambiguous_registration(monkeypatch):
+    import pytest
+    from Codex import qualify_cli as q
+    item = {"runtime_id": "active", "lane_id": "lane", "status": "ready",
+            "endpoint": {"actual_host": "127.0.0.1", "actual_port": 8001}}
+    for entries in ([dict(item, lane_id="wrong")], [item, item],
+                    [dict(item, status="stopping")]):
+        def request(host, port, path, token=""):
+            if path == "/":
+                return {"name": "Jack Kernel", "runtime_id": "active", "lane_id": "lane"}
+            return {"current_runtime_id": "active", "runtimes": entries}
+        monkeypatch.setattr(q.connections, "_identity_request", request)
+        with pytest.raises(ValueError, match="unique ready registration"):
+            q.select_runtime_manifest(8001, "")
+
+
+def test_backend_model_is_resolved_and_bound_to_selected_runtime(monkeypatch):
+    import pytest
+    from Codex import qualify_cli as q
+    runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    health = {"name": "Jack Kernel", "runtime_id": "r", "lane_id": "l",
+              "virtual_model": "jack", "backend_model": "ling-3.0-tiny"}
+    def request(host, port, path, token=""):
+        assert (host, port, path, token) == ("127.0.0.1", 8001, "/health", "fixture")
+        return health
+    monkeypatch.setattr(q.connections, "_identity_request", request)
+    assert q.verify_backend_model(runtime, "fixture", "ling-3.0-tiny") == "ling-3.0-tiny"
+    with pytest.raises(ValueError, match="backend model"):
+        q.verify_backend_model(runtime, "fixture", "another-model")
+    health["lane_id"] = "wrong"
+    with pytest.raises(ValueError, match="identity changed"):
+        q.verify_backend_model(runtime, "fixture", "ling-3.0-tiny")

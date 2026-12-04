@@ -292,10 +292,59 @@ def concurrent_specs(round_name, concurrency, *, tools=False):
     return specs
 
 
+def select_runtime_manifest(port, token):
+    """Select the operator-named listener, not an arbitrary registry entry."""
+    host = "127.0.0.1"
+    identity = connections._identity_request(host, port, "/")
+    runtime_id, lane_id = identity.get("runtime_id"), identity.get("lane_id")
+    if (identity.get("name") != "Jack Kernel"
+            or not isinstance(runtime_id, str) or not runtime_id
+            or not isinstance(lane_id, str) or not lane_id):
+        raise ValueError("Selected port does not identify a Jack runtime")
+    registry = connections._identity_request(host, port, "/jack/runtimes", token)
+    if registry.get("current_runtime_id") != runtime_id:
+        raise ValueError("Selected runtime changed during discovery")
+    matches = []
+    for item in registry.get("runtimes", []):
+        if (not isinstance(item, dict) or item.get("runtime_id") != runtime_id
+                or item.get("lane_id") != lane_id
+                or item.get("status") != "ready"):
+            continue
+        try:
+            endpoint = connections._local_endpoint(item)
+        except ValueError:
+            continue
+        if endpoint == (host, port):
+            matches.append(item)
+    if len(matches) != 1:
+        raise ValueError("No unique ready registration matches the selected runtime")
+    # The caller still runs the normal authenticated identity verification.
+    return matches[0]
+
+
+def verify_backend_model(runtime, token, expected):
+    """Observe the resolved model, never the optional configured-model field."""
+    health = connections._identity_request(runtime.host, runtime.port, "/health", token)
+    if (health.get("name") != "Jack Kernel"
+            or health.get("runtime_id") != runtime.runtime_id
+            or health.get("lane_id") != runtime.lane_id
+            or health.get("virtual_model") != runtime.model):
+        raise ValueError("Runtime identity changed during model verification")
+    model = health.get("backend_model")
+    if model != expected:
+        raise ValueError("Live backend model does not match the requested test model")
+    return model
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True, type=Path,
-                        help="Selected Jack runtime registration JSON file")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--manifest", type=Path,
+                           help="Selected Jack runtime registration JSON file")
+    selection.add_argument("--port", type=int,
+                           help="Discover the live Jack runtime on this explicit loopback port")
+    parser.add_argument("--expected-backend-model",
+                        help="Optional expected live backend model for a controlled test")
     parser.add_argument("--output", required=True, type=Path,
                         help="New, non-existing private local evidence directory")
     auth = parser.add_mutually_exclusive_group()
@@ -314,6 +363,8 @@ def main():
         parser.error("Invalid concurrency or sustained round count")
     if not 1 <= options.timeout <= 3600:
         parser.error("timeout must be between 1 and 3600 seconds")
+    if options.port is not None and not 1 <= options.port <= 65535:
+        parser.error("port must be between 1 and 65535")
     repo = Path(__file__).resolve().parents[1]
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
@@ -322,12 +373,21 @@ def main():
         cwd=repo, text=True).strip()
     if dirty:
         parser.error("Use a clean checkout of the qualification revision")
-    manifest = json.loads(options.manifest.read_text(encoding="utf-8-sig"))
     try:
         token = selected_token(options.authenticated, options.token_from_env)
-    except ValueError as exc:
+        manifest = (select_runtime_manifest(options.port, token)
+                    if options.port is not None else
+                    json.loads(options.manifest.read_text(encoding="utf-8-sig")))
+        runtime = connections.verify_runtime(manifest, token)
+        if options.concurrency > 1:
+            backend = manifest.get("backend")
+            limit = backend.get("max_concurrent_requests") if isinstance(backend, dict) else None
+            if type(limit) is not int or limit < options.concurrency:
+                raise ValueError("Selected Jack runtime has insufficient concurrent request slots")
+        resolved_model = (verify_backend_model(runtime, token, options.expected_backend_model)
+                          if options.expected_backend_model else None)
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    runtime = connections.verify_runtime(manifest, token)
     installation = next((agent for agent in connections.discover_agents()
                          if agent.name == "Codex CLI"), None)
     if installation is None:
@@ -346,6 +406,7 @@ def main():
                     "host": runtime.host, "port": runtime.port, "model": runtime.model,
                     "context_window": runtime.context_window},
         "authenticated": bool(token), "marker": marker, "cases": [],
+        "initial_verified_backend_model": resolved_model,
         "status": "incomplete",
         "inference_provenance": "requires matching Jack-side Responses evidence",
         "executor_authority": "not qualified; native Codex sandbox owns execution",
@@ -425,6 +486,9 @@ def main():
         runtime = refresh_runtime(manifest, token, runtime, report)
         report["runtime_identity_stable_at_end"] = True
         report["final_context_window"] = runtime.context_window
+        if options.expected_backend_model:
+            report["final_verified_backend_model"] = verify_backend_model(
+                runtime, token, options.expected_backend_model)
     finally:
         report["finished"] = utc()
         report["all_session_homes_removed"] = (
