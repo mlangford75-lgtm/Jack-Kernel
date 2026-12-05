@@ -13,6 +13,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shlex
+import sys
+import time
 import uuid
 
 import jack_agent_connections as connections
@@ -199,6 +202,194 @@ async def run_probe(rpc, runtime, provider, workspace, report):
                         else "followup_not_completed")
 
 
+
+# Optional, independent process observation. Never install psutil at runtime,
+# and never send OS process information or credentials through inference.
+_PROCESS_SCRIPT = "import time; time.sleep(90)"
+_PROCESS_SETTLEMENT_LIMIT = 15.0
+
+
+def process_fixture_command(marker):
+    """A bounded, read-only fixture with a unique exact argv identity."""
+    argv = [sys.executable, "-c", _PROCESS_SCRIPT, marker]
+    if os.name == "nt":
+        return "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv)
+    return shlex.join(argv)
+
+
+def find_fixture_process(psutil, server_pid, marker, not_before):
+    """Require the exact fixture argv and ancestry before claiming a start.
+
+    No PID-only matches, arbitrary process termination or system-wide scan.
+    Inaccessible processes produce no evidence, not a successful check.
+    """
+    matches = []
+    try:
+        children = psutil.Process(server_pid).children(recursive=True)
+    except psutil.Error:
+        return None
+    for child in children:
+        try:
+            if (child.cmdline()[-3:] == ["-c", _PROCESS_SCRIPT, marker]
+                    and child.create_time() >= not_before - 1.0
+                    and child.is_running()):
+                matches.append(child)
+        except psutil.Error:
+            continue
+    if len(matches) > 1:
+        raise ProbeError("ambiguous_fixture_process")
+    return matches[0] if matches else None
+
+
+def fixture_process_alive(psutil, process):
+    """psutil's process identity includes creation time, not merely PID."""
+    try:
+        return process.is_running()
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.Error:
+        raise ProbeError("fixture_process_identity_unobservable") from None
+
+
+async def run_native_process_probe(rpc, runtime, provider, workspace, report, psutil):
+    """Interrupt a running native child while its app-server remains alive.
+
+    A model that never starts the requested fixture yields inconclusive
+    evidence. A terminal turn event alone is not process settlement.
+    """
+    await rpc.request("initialize", {"clientInfo": {
+        "name": "jack_process_qualification", "version": "0.1.0"},
+        "capabilities": None})
+    await rpc.send({"method": "initialized"})
+    thread = verify_thread(await rpc.request("thread/start", {
+        "model": runtime.model, "modelProvider": provider,
+        "cwd": str(workspace), "sandbox": "read-only",
+        "approvalPolicy": "never", "ephemeral": True,
+    }), runtime, provider, workspace)
+    report["thread_id"] = thread
+    report["effective_thread_configuration_verified"] = True
+    report["native_process_settlement"] = "not observed"
+    marker = "JACK_PROCESS_" + uuid.uuid4().hex
+    command = process_fixture_command(marker)
+    shell = "PowerShell" if os.name == "nt" else "the native POSIX shell"
+    requested_at = time.time()
+    first = turn_id(await rpc.request("turn/start", {
+        "threadId": thread, "input": [{"type": "text", "text":
+            "Run exactly one native exec_command in " + shell +
+            " using the following command verbatim. Set yield_time_ms to "
+            "10000 or more so it stays in flight. Wait for completion. "
+            "Do not use other tools, write files or request escalation.\n" + command}],
+    }))
+    report["interrupted_turn_id"] = first
+    report["interrupted_turn_marker"] = marker
+    report["interrupt_sent"] = False
+    report["interrupt_acknowledged"] = False
+    report["fixture_process_observed"] = False
+    process = None
+    while True:
+        method, event = scoped_event(await rpc.event(), thread, first)
+        if method == "turn/completed":
+            report["interrupted_turn_status"] = event.get("status")
+            report["status"] = "fixture_not_observed"
+            return
+        if method != "item/started":
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict):
+            raise ProbeError("invalid_native_item")
+        kind = item.get("type")
+        if kind in {"userMessage", "agentMessage", "reasoning", "plan"}:
+            continue
+        if kind != "commandExecution":
+            raise ProbeError("unexpected_native_operation")
+        if not isinstance(item.get("command"), str) or marker not in item["command"]:
+            raise ProbeError("unexpected_native_command")
+        report["fixture_command_item_id"] = identity(item.get("id"))
+        deadline = asyncio.get_running_loop().time() + 8.0
+        while asyncio.get_running_loop().time() < deadline:
+            process = find_fixture_process(
+                psutil, rpc.process.pid, marker, requested_at)
+            if process is not None:
+                break
+            await asyncio.sleep(0.1)
+        if process is None:
+            report["status"] = "fixture_process_unobservable"
+            return
+        break
+
+    # Require substantial separation from the fixture's natural exit.
+    age = time.time() - process.create_time()
+    if not 0 <= age <= 20 or not fixture_process_alive(psutil, process):
+        report["status"] = "fixture_start_race"
+        return
+    report["fixture_process_observed"] = True
+    report["fixture_pid"] = process.pid
+    report["fixture_process_created_at"] = process.create_time()
+    report["fixture_age_before_interrupt_seconds"] = age
+    sent_at = asyncio.get_running_loop().time()
+    report["interrupt_sent"] = True
+    await rpc.request("turn/interrupt", {"threadId": thread, "turnId": first})
+    report["interrupt_acknowledged"] = True
+
+    # Observe the matching terminal turn, not the RPC acknowledgement.
+    while True:
+        method, event = scoped_event(await rpc.event(), thread, first)
+        if method == "turn/completed":
+            report["interrupted_turn_status"] = event.get("status")
+            break
+    if report["interrupted_turn_status"] != "interrupted":
+        report["status"] = "interruption_not_observed"
+        return
+
+    # The same process must settle promptly while the app-server is live,
+    # not merely disappear when the entire connection is torn down.
+    while True:
+        elapsed = asyncio.get_running_loop().time() - sent_at
+        alive = fixture_process_alive(psutil, process)
+        if elapsed > _PROCESS_SETTLEMENT_LIMIT:
+            report["fixture_process_alive_after_interrupt"] = alive
+            report["status"] = "process_survived_interrupt" if alive else "process_settlement_too_late"
+            return
+        if not alive:
+            break
+        if rpc.process.returncode is not None:
+            raise ProbeError("app_server_exited_before_process_settlement")
+        await asyncio.sleep(0.1)
+    if rpc.process.returncode is not None:
+        raise ProbeError("app_server_exited_before_process_settlement")
+    report["fixture_process_alive_after_interrupt"] = False
+    report["process_settlement_elapsed_seconds"] = elapsed
+    report["native_process_settlement"] = "observed for the exact fixture process only"
+
+    marker = "JACK_PROCESS_RESUME_" + uuid.uuid4().hex
+    second = turn_id(await rpc.request("turn/start", {
+        "threadId": thread, "input": [{"type": "text", "text":
+            "Ignore the previous task. Without using tools, respond with exactly " + marker}],
+    }))
+    if first == second:
+        raise ProbeError("turn_identity_reused")
+    report["followup_turn_id"] = second
+    report["followup_marker"] = marker
+    report["followup_marker_observed"] = False
+    while True:
+        method, event = scoped_event(await rpc.event(), thread, second)
+        item = event.get("item")
+        if method == "item/started" and (
+                not isinstance(item, dict) or item.get("type") not in {
+                    "userMessage", "agentMessage", "reasoning", "plan"}):
+            raise ProbeError("unexpected_native_operation")
+        if method == "item/completed" and isinstance(item, dict) and item.get("type") == "agentMessage":
+            report["followup_marker_observed"] |= (
+                isinstance(item.get("text"), str) and marker in item["text"])
+        if method == "turn/completed":
+            report["followup_turn_status"] = event.get("status")
+            break
+    report["status"] = ("observations_collected"
+                        if report["followup_turn_status"] == "completed"
+                        and report["followup_marker_observed"]
+                        else "followup_not_completed")
+
+
 async def settle_owned_process(process, report):
     """Close only the child started by this probe; no process-tree claims."""
     async def drain():
@@ -233,7 +424,7 @@ async def settle_owned_process(process, report):
         await asyncio.gather(drain_task, return_exceptions=True)
 
 
-async def collect(command, runtime, token, root, timeout, report):
+async def collect(command, runtime, token, root, timeout, report, *, process_observer=None):
     workspace = root / "workspace"
     workspace.mkdir()
     provider = "jack_local_" + uuid.uuid4().hex
@@ -249,7 +440,11 @@ async def collect(command, runtime, token, root, timeout, report):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
         try:
-            await run_probe(Rpc(process, timeout), runtime, provider, workspace, report)
+            rpc = Rpc(process, timeout)
+            if process_observer is None:
+                await run_probe(rpc, runtime, provider, workspace, report)
+            else:
+                await run_native_process_probe(rpc, runtime, provider, workspace, report, process_observer)
         finally:
             await settle_owned_process(process, report)
     report["temporary_home_removed"] = not home.exists() and not home.is_symlink()
@@ -261,12 +456,20 @@ def main():
     parser.add_argument("--expected-backend-model", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--native-process", action="store_true",
+                        help="observe native child-process settlement (requires psutil)")
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument("--authenticated", action="store_true")
     auth.add_argument("--token-from-env", action="store_true")
     options = parser.parse_args()
     if not 1 <= options.port <= 65535 or not 1 <= options.timeout <= 3600:
         parser.error("invalid port or timeout")
+    process_observer = None
+    if options.native_process:
+        try:
+            import psutil as process_observer
+        except ImportError:
+            parser.error("native process qualification requires host-installed psutil")
     repo = Path(__file__).resolve().parents[1]
     root = options.output.resolve()
     if root == repo or repo in root.parents:
@@ -294,11 +497,13 @@ def main():
               "runtime_id": runtime.runtime_id, "lane_id": runtime.lane_id,
               "backend_model": model, "authenticated": bool(token),
               "executor_authority": "not qualified",
+              "probe_mode": "native_process" if options.native_process else "inference",
               "native_process_settlement": "not qualified",
               "kernel_cancellation": "requires correlated Jack-side evidence"}
     save_report(root, report)
     try:
-        asyncio.run(collect(command, runtime, token, root, options.timeout, report))
+        asyncio.run(collect(command, runtime, token, root, options.timeout, report,
+                            process_observer=process_observer))
         refresh_runtime(manifest, token, runtime, report)
         verify_backend_model(runtime, token, options.expected_backend_model)
         report["runtime_identity_stable_at_end"] = True
