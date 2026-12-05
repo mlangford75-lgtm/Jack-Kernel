@@ -912,3 +912,40 @@ def test_native_terminal_input_does_not_invent_shell_contract(chars):
         command_dialect="powershell", at_executor_admission=True)
     assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
     assert not covered
+
+
+@pytest.mark.parametrize("workspace", [r"D:\Projects\Jack", None])
+def test_native_command_unknown_environment_does_not_claim_local_authority(workspace):
+    call = structured_call("exec_command", {
+        "cmd": "Get-Content safe.txt", "shell": "powershell",
+        "workdir": r"D:\Projects\Jack", "environment_id": "remote",
+    })
+    decision, covered = policy.authorize_executor_tool_call(
+        build(workspace=workspace), call)
+    expected = (policy.PathAuthorizationOutcome.DENY_AND_CONTINUE if workspace
+                else policy.PathAuthorizationOutcome.ALLOW)
+    assert decision.outcome is expected
+    assert covered is bool(workspace)
+
+
+def test_native_command_positive_never_precedes_ordinary_denial():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": "rm D:/Outside/file.txt; rm D:/Projects/Jack/Protected/file.txt",
+        "shell": "bash", "workdir": r"D:\Projects\Jack",
+    })
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+
+def test_native_command_missing_base_does_not_hide_absolute_never():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": "rm relative.txt; rm D:/Projects/Jack/Protected/file.txt",
+        "shell": "bash",
+    })
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
