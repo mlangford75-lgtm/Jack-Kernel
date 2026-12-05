@@ -595,4 +595,3 @@ def test_native_process_probe_does_not_equate_turn_interrupt_with_process_exit(t
         else:
             assert report["status"] == "observations_collected"
             assert rpc.turns == 2
-
