@@ -229,7 +229,7 @@ class WindowsSessionScope:
 
         async def wait_empty(seconds):
             deadline = asyncio.get_running_loop().time() + seconds
-            while self.active_count():
+            while self.active_count() or process.returncode is None:
                 if asyncio.get_running_loop().time() >= deadline:
                     return False
                 await asyncio.sleep(0.1)
@@ -244,7 +244,17 @@ class WindowsSessionScope:
             if not graceful:
                 self.terminate_owned_scope()
                 if not await wait_empty(5):
-                    raise RuntimeError("Owned session scope failed to settle")
+                    # A bootstrap that never joined the job is not covered
+                    # by job termination. Stop only our own subprocess handle.
+                    # This is startup-failure cleanup, not scope qualification.
+                    if self.active_count() == 0 and process.returncode is None:
+                        report["unjoined_bootstrap_forced_stop"] = True
+                        try:
+                            process.terminate()
+                        except ProcessLookupError:
+                            pass
+                    if not await wait_empty(5):
+                        raise RuntimeError("Owned session scope failed to settle")
             await asyncio.wait_for(process.wait(), 5)
             report["owned_scope_members_after_close"] = self.active_count()
             report["app_server_returncode"] = process.returncode
