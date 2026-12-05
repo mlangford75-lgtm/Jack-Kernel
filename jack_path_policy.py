@@ -2867,6 +2867,17 @@ def _authorize_codex_command(
         return directory_decision, True
     if command_decision is not None:
         return command_decision, True
+    if policy.workspace_enabled:
+        # This is a known native command capability, not an unknown custom
+        # tool or a parser failure. A directory check alone cannot establish
+        # represented command operands. Recover the missing shell selection
+        # at release; admission needs actual executor dialect evidence.
+        # Do not infer a shell from the host OS, and do not hard-interrupt
+        # merely because a required contract fact is absent.
+        return PathAuthorizationDecision(
+            PathAuthorizationOutcome.DENY_AND_CONTINUE,
+            "Workspace Lock requires command semantics: native command shell is not established",
+        ), True
     if directory_decision is not None:
         return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
             "native command workdir checked; shell semantics are not established",
