@@ -2798,6 +2798,28 @@ def _codex_requested_shell_dialect(shell: Any) -> Optional[str]:
     return None
 
 
+def _codex_missing_shell_path_intent(command: str) -> bool:
+    """Identify a known filesystem verb needing a shell contract.
+
+    This is a recovery trigger, not a path extraction or executor attestation.
+    Recognize only a literal leading verb or bounded CMD delegation; do not
+    inspect source text, infer an interpreter, or reject unknown commands.
+    """
+    match = re.match(r"^[ \t]*([A-Za-z][A-Za-z0-9.-]*)(?=[ \t]|$)", command)
+    if match is None:
+        return False
+    name = match.group(1).casefold()
+    if name in (_POWERSHELL_PATH_COMMANDS | _BASH_PATH_COMMANDS | {"get-filehash"}):
+        return True
+    if name in {"cmd", "cmd.exe"}:
+        return bool(re.match(
+            r"^[ \t]+(?:(?:/d|/q|/s)[ \t]+)*/c[ \t]+"
+            r"(?:type|dir|del|erase|copy|move|md|rd)(?=[ \t]|$)",
+            command[match.end():], re.IGNORECASE,
+        ))
+    return False
+
+
 def _authorize_codex_command(
     policy: RuntimePathPolicy,
     call: Any,
@@ -2867,13 +2889,13 @@ def _authorize_codex_command(
         return directory_decision, True
     if command_decision is not None:
         return command_decision, True
-    if policy.workspace_enabled:
-        # This is a known native command capability, not an unknown custom
-        # tool or a parser failure. A directory check alone cannot establish
-        # represented command operands. Recover the missing shell selection
-        # at release; admission needs actual executor dialect evidence.
-        # Do not infer a shell from the host OS, and do not hard-interrupt
-        # merely because a required contract fact is absent.
+    command, _ = _command_text_from_arguments(arguments)
+    if policy.workspace_enabled and command and _codex_missing_shell_path_intent(command):
+        # Recover a missing shell contract for a positively recognized
+        # filesystem command form, not for every unclassified invocation.
+        # Represented-only mode preserves unknown developer commands and
+        # harmless output. Neither is a claim of OS containment.
+        # Do not infer an interpreter or manufacture a hard interruption.
         return PathAuthorizationDecision(
             PathAuthorizationOutcome.DENY_AND_CONTINUE,
             "Workspace Lock requires command semantics: native command shell is not established",
