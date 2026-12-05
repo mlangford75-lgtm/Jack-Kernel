@@ -322,3 +322,23 @@ fallback metadata, never a partial catalog or cloud fallback. Required
 provider identity, credentials and sandbox setup are not optional. There is
 no evidence yet that the disabled hosted features can work through Jack;
 do not silently enable them or permanently disable unrelated native tools.
+
+
+### Targeted operational recovery after the 6576709c live campaign
+
+The live report identified thirteen missing-shell notices and eight unresolved
+native patch proposals under Workspace Lock. These are missing authority
+facts, not established forbidden targets. The Responses bridge now appends
+bounded, host-policy-scoped guidance to the exact native tool descriptions,
+without changing the caller's schema, instructions, required parameters,
+available tools or payloads. The native recovery notice explains which
+fields/directives to correct and offers earlier assistance after two
+consecutive single-operation authority failures. Existing ceilings, positive
+NEVER precedence, pending-call admission and sibling handling remain intact.
+
+No shell default, initial-directory substitution or automatic patch rewrite
+is introduced. Absolute patch directives remain conditional on installed
+native support; verify this live. The advisory is not a claim that all omitted
+fields are now resolvable or that model compliance is guaranteed. Retest only
+the affected cases and record actual recovery counts, completed disk effects
+and matched performance; preserve all unrelated qualified behavior.

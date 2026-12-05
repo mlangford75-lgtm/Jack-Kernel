@@ -287,3 +287,94 @@ def test_history_limitations_are_available_on_response_headers(stream):
     assert response.headers["X-Jack-Responses-Limitations"] == "item_reference=1"
     assert diagnostics == [("Responses history projection limitations: %s", "item_reference=1")]
     assert "private-opaque-id" not in str(response.headers)
+
+
+
+def test_workspace_lock_advisory_preserves_native_schemas_and_unrelated_tools():
+    body = {
+        "input": "edit fixture",
+        "tools": [
+            {"type": "function", "name": "exec_command", "description": "native shell",
+             "parameters": {"type": "object", "properties": {
+                 "cmd": {"type": "string"}, "shell": {"type": "string"},
+                 "workdir": {"type": "string"}}, "required": ["cmd"]}},
+            {"type": "custom", "name": "apply_patch", "description": "native patch"},
+            {"type": "function", "name": "other", "description": "unchanged",
+             "parameters": {"type": "object"}},
+        ],
+    }
+    original = json.dumps(body)
+    normal, kinds = compat._chat_body(body)
+    locked, locked_kinds = compat._chat_body(body, workspace_locked=True)
+    assert kinds == locked_kinds
+    for i in (0, 1):
+        before = normal["tools"][i]["function"]
+        after = locked["tools"][i]["function"]
+        assert before["parameters"] == after["parameters"]
+        assert after["description"].startswith(before["description"])
+    assert "absolute workdir" in locked["tools"][0]["function"]["description"]
+    assert "Move to" in locked["tools"][1]["function"]["description"]
+    assert locked["tools"][2] == normal["tools"][2]
+    assert json.dumps(body) == original
+
+
+def test_unrelated_exec_contract_and_request_metadata_do_not_enable_advisory():
+    body = {"input": "hello", "workspace_locked": True, "tools": [
+        {"type": "function", "name": "exec_command", "description": "custom contract",
+         "parameters": {"type": "object", "properties": {"input": {"type": "string"}}}},
+        {"type": "custom", "name": "apply_patch", "description": "native patch"},
+    ]}
+    normal, _ = compat._chat_body(body)
+    locked, _ = compat._chat_body(body, workspace_locked=True)
+    assert normal["tools"][0] == locked["tools"][0]
+    assert normal["tools"][1]["function"]["description"] == "native patch"
+    assert "Workspace Lock compatibility" in locked["tools"][1]["function"]["description"]
+
+
+@pytest.mark.parametrize("host_locked", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_responses_advisory_uses_bound_policy_not_body(monkeypatch, host_locked, stream):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.responses import StreamingResponse
+
+    received = []
+
+    async def no_auth(_):
+        pass
+
+    async def run(chat):
+        received.append(chat)
+        return SimpleNamespace(content="ok")
+
+    async def generate(chat):
+        received.append(chat)
+        yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+
+    class Request:
+        async def json(self):
+            return {"input": "continue", "stream": stream,
+                    "workspace_locked": not host_locked,
+                    "tools": [{"type": "custom", "name": "apply_patch", "description": "patch"}]}
+
+    jk = SimpleNamespace(
+        APP=FastAPI(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+        KERNEL=SimpleNamespace(run=run, stream=generate),
+        enforce_kernel_auth=no_auth, sanitize_agent_request=lambda x: x,
+        _phase4_executor_context_from_request=lambda _: None,
+        build_stage_system_prompt=lambda *_args: "stage",
+        _RUNTIME_PATH_POLICY=SimpleNamespace(workspace_enabled=host_locked),
+    )
+    compat.register(jk)
+    endpoint = next(route.endpoint for route in jk.APP.routes if route.path == "/v1/responses")
+
+    async def collect():
+        response = await endpoint(Request())
+        if isinstance(response, StreamingResponse):
+            async for _ in response.body_iterator:
+                pass
+
+    asyncio.run(collect())
+    assert len(received) == 1
+    description = received[0]["tools"][0]["function"]["description"]
+    assert ("Workspace Lock compatibility" in description) is host_locked

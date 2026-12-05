@@ -67,7 +67,9 @@ def _message_content(value: Any) -> Any:
     return blocks or ""
 
 
-def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+def _tools(
+    value: Any, *, workspace_locked: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
     out: List[Dict[str, Any]] = []
@@ -76,10 +78,40 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
         if not isinstance(tool, dict):
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
+        description = str(tool.get("description") or "")
+        # Compatibility assistance, never authority. Only annotate the exact
+        # native contracts and only when the host actually has Workspace Lock.
+        # Do not advertise a guessed shell/cwd, change required fields, add a
+        # tool, or include policy roots/credentials in model-visible metadata.
+        if workspace_locked:
+            parameters = tool.get("parameters")
+            properties = parameters.get("properties") if isinstance(parameters, dict) else None
+            if (typ == "function" and name == "exec_command"
+                    and isinstance(properties, dict)
+                    and {"cmd", "shell", "workdir"}.issubset(properties)):
+                description += (
+                    "\nJack Workspace Lock compatibility: for filesystem commands, "
+                    "provide the actual intended supported shell explicitly when known "
+                    "(for example powershell or bash). For relative filesystem operands, "
+                    "provide a known authorized absolute workdir; never guess either value. "
+                    "A known authorized absolute file operand may avoid dependence on cwd. "
+                    "Preserve the intended command. Do not seek alternate access to denied targets."
+                )
+            elif typ == "custom" and name == "apply_patch":
+                description += (
+                    "\nJack Workspace Lock compatibility: relative file directives require "
+                    "a verified executor base. When the native tool supports absolute paths, "
+                    "use known authorized absolute paths in Add File, Update File, Delete File "
+                    "and Move to directives, not in source/context lines. Preserve patch text "
+                    "apart from the intended path correction. If the native patch contract cannot "
+                    "establish the destination, use another advertised authorized editing method "
+                    "for the same intended in-workspace file, or report the blocker. "
+                    "Never retry or bypass a positively denied target."
+                )
         if typ == "function" and name:
             out.append({"type": "function", "function": {
                 "name": name,
-                "description": str(tool.get("description") or ""),
+                "description": description,
                 "parameters": tool.get("parameters") if isinstance(tool.get("parameters"), dict) else {"type": "object", "properties": {}},
             }})
             kinds[name] = "function"
@@ -88,7 +120,7 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
             # convert the resulting call back to Responses custom_tool_call.
             out.append({"type": "function", "function": {
                 "name": name,
-                "description": str(tool.get("description") or ""),
+                "description": description,
                 "parameters": {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": False},
             }})
             kinds[name] = "custom"
@@ -184,8 +216,9 @@ def _choice(value: Any) -> Any:
 
 def _chat_body(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+    workspace_locked: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    tools, kinds = _tools(body.get("tools"))
+    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked)
     chat: Dict[str, Any] = {
         "messages": _messages(body, diagnostics=diagnostics),
         "stream": bool(body.get("stream", False)),
@@ -512,7 +545,13 @@ def register(jk: Any) -> None:
         except Exception as exc: raise HTTPException(status_code=400, detail="invalid JSON request body") from exc
         if not isinstance(body, dict): raise HTTPException(status_code=400, detail="Responses request body must be an object")
         diagnostics: Dict[str, int] = {}
-        chat, kinds = _chat_body(body, diagnostics=diagnostics)
+        # Only the already-bound host policy enables this advisory. Caller
+        # metadata and instructions cannot enable it or change the policy.
+        active_policy = getattr(jk, "_RUNTIME_PATH_POLICY", None)
+        chat, kinds = _chat_body(
+            body, diagnostics=diagnostics,
+            workspace_locked=bool(getattr(active_policy, "workspace_enabled", False)),
+        )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.
         compatibility_headers = {}

@@ -5794,6 +5794,8 @@ def _phase4_partition_structured_tool_calls(
                         correction += (
                             "Set exec_command's shell argument explicitly to the supported "
                             "interpreter for the intended command, including absolute-path commands. "
+                            "If its filesystem operands are relative, also set workdir to a known "
+                            "authorized absolute directory. Do not guess either value. "
                             "Preserve the command if it is already correct. "
                         )
                     else:
@@ -5803,8 +5805,12 @@ def _phase4_partition_structured_tool_calls(
                         )
                 elif function_name == "apply_patch":
                     correction += (
-                        "Use explicit authorized absolute file directive paths, including move destinations, "
-                        "if the installed native patch tool supports them. Preserve patch content. "
+                        "If the native patch tool supports absolute paths, use known authorized "
+                        "absolute paths in the Add File, Update File, Delete File and Move to "
+                        "directives only. Preserve all patch content and context lines. "
+                        "Reuse a path already established by authorized inspection; do not guess. "
+                        "If absolute directives are unsupported, use another advertised authorized "
+                        "editing method for the same intended in-workspace file or report the blocker. "
                     )
                 elif function_name == "view_image":
                     correction += "Use the known authorized absolute image path. "
@@ -6192,6 +6198,31 @@ def _tool_recovery_check(
     advisory = tracker.advice()
     if advisory and not immutable_denial:
         repaired[-1]["content"] += "\n[JACK TOOL RECOVERY GUIDANCE]\n" + advisory
+    # Early operational help for repeated native authority gaps. Do not
+    # treat these as immutable denials, shorten the universal retry ceiling,
+    # release the rejected call, or discard any completed evidence.
+    # Only host-generated pre-execution path errors can enter this branch.
+    if (path_denial and not immutable_denial
+            and tracker.same_operation_failures == 2
+            and isinstance(calls, list) and len(calls) == 1
+            and isinstance(calls[0], dict)):
+        function = calls[0].get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+        recoverable = all(
+            "could not establish path authority" in error
+            for error in errors
+        )
+        if errors and recoverable and name in {"exec_command", "apply_patch"}:
+            repaired[-1]["content"] += (
+                "\n[JACK NATIVE TOOL RECOVERY GUIDANCE]\n"
+                "Two consecutive attempts could not establish path authority. "
+                "Do not repeat the same missing-context invocation. Correct the "
+                "missing field or use a supported explicit authorized path. "
+                "If that native method cannot express the intended in-workspace "
+                "operation, use another advertised authorized method or report "
+                "the limitation. Preserve completed work and all useful content. "
+                "This is not permission to bypass a denied target."
+            )
     if tracker.exhausted:
         raise ToolRecoveryExhausted(
             state=tracker, history=repaired, stage_key=stage_key,

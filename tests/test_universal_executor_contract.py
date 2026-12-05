@@ -587,3 +587,40 @@ def test_codex_missing_and_unsupported_shell_have_distinct_recovery_notices(monk
             assert not kernel._immutable_path_denial(errors)
     finally:
         kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+
+@pytest.mark.parametrize("tool_name,arguments", [
+    ("exec_command", {"cmd": "Get-Content allowed.txt"}),
+    ("apply_patch", {"input": "*** Begin Patch\n*** Add File: allowed.txt\n+fixture\n*** End Patch"}),
+])
+def test_repeated_native_authority_recovery_advises_without_exhaustion(monkeypatch, tool_name, arguments):
+    import jack_kernel as kernel
+    active = replace(policy("represented"), runtime_id=kernel.RUNTIME_ID,
+                     lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    ctx = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(None)
+    state = kernel.ToolRecoveryState()
+    tracker = kernel._TOOL_RECOVERY_STATE.set(state)
+    try:
+        history = [{"role": "user", "content": "complete the fixture"},
+                   {"role": "assistant", "content": "completed work retained"}]
+        for i in range(2):
+            call = {"id": f"withheld-{i}", "type": "function",
+                    "function": {"name": tool_name, "arguments": json.dumps(arguments)}}
+            released, errors = kernel._phase4_partition_structured_tool_calls([call])
+            assert not released and len(errors) == 1
+            assert "could not establish path authority" in errors[0]
+            message = {"content": "useful draft", "tool_calls": [call]}
+            history = kernel._tool_recovery_check(
+                history, message, errors, "extended_initial", "", {}, path_denial=True)
+            assert ("JACK NATIVE TOOL RECOVERY GUIDANCE" in history[-1]["content"]) is (i == 1)
+            assert not state.exhausted and not state.last_policy_denial
+        assert history[1]["content"] == "completed work retained"
+        assert state.consecutive_failures == 2
+        if tool_name == "apply_patch":
+            assert "Move to" in history[-1]["content"]
+            assert "context lines" in history[-1]["content"]
+    finally:
+        kernel._TOOL_RECOVERY_STATE.reset(tracker)
+        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(ctx)
