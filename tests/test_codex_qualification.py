@@ -585,7 +585,9 @@ def test_native_process_probe_does_not_equate_turn_interrupt_with_process_exit(t
                             lambda *args: survives or not rpc.interrupted)
         monkeypatch.setattr(q, "_PROCESS_SETTLEMENT_LIMIT", 0.01 if survives else 15)
         report = {}
-        asyncio.run(q.run_native_process_probe(rpc, runtime, "p", tmp_path, report, None))
+        survivor = asyncio.run(q.run_native_process_probe(
+            rpc, runtime, "p", tmp_path, report, None))
+        assert survivor is (process if survives else None)
         assert report["interrupt_acknowledged"]
         assert report["interrupted_turn_status"] == "interrupted"
         assert report["fixture_process_alive_after_interrupt"] is survives
@@ -595,3 +597,35 @@ def test_native_process_probe_does_not_equate_turn_interrupt_with_process_exit(t
         else:
             assert report["status"] == "observations_collected"
             assert rpc.turns == 2
+
+
+def test_session_teardown_observation_requires_bounded_graceful_owned_exit(monkeypatch):
+    from types import SimpleNamespace
+    from Codex import qualify_lifecycle as q
+
+    monkeypatch.setattr(q.time, "time", lambda: 100.0)
+    good = {"status": "process_survived_interrupt",
+            "fixture_alive_before_app_server_close": True,
+            "forced_app_server_stop": False,
+            "app_server_returncode": 0}
+    cases = [
+        ({}, False, 30, True),
+        ({}, True, 30, False),
+        ({}, False, 89, False),
+        ({}, False, -1, False),
+        ({"fixture_alive_before_app_server_close": False}, False, 30, False),
+        ({"forced_app_server_stop": True}, False, 30, False),
+        ({"app_server_returncode": 1}, False, 30, False),
+        ({"status": "process_settlement_too_late"}, False, 30, False),
+    ]
+    for changes, alive, age, expected in cases:
+        report = dict(good, **changes)
+        fixture = SimpleNamespace(create_time=lambda: 100.0 - age)
+        monkeypatch.setattr(q, "fixture_process_alive",
+                            lambda observer, process: alive)
+        q.record_session_teardown_observation(None, fixture, report)
+        assert report["fixture_alive_after_app_server_close"] is alive
+        assert report["fixture_age_after_app_server_close_seconds"] == age
+        assert report["session_teardown_settlement"] == (
+            "observed for the exact fixture only" if expected else "not qualified")
+        assert report["status"] == dict(good, **changes)["status"]
