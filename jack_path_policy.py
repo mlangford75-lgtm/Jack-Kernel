@@ -2096,6 +2096,23 @@ def _literal_command_statement(
             and not any(c in args[2] for c in "&;^!()[]{}`")
         ):
             return result((args[2],))
+        # A literal value is data, not a second filesystem operand.
+        # Keep this exact native contract separate from generic PowerShell
+        # parsing. Both switches must be literal, and the value must be
+        # quoted without interpolation under the lexer above. Other
+        # parameter forms still use the existing extractor.
+        if (
+            native_codex
+            and name in {"set-content", "add-content"}
+            and len(args) == 4
+            and args[0].casefold() == "-literalpath"
+            and args[2].casefold() == "-value"
+            and operands[0][0] == operands[0][1]
+            and operands[2][0] == operands[2][1]
+            and literal_path(args[1])
+            and operands[3][0].startswith(("'", '"'))
+        ):
+            return result((args[1],))
         if (
             name in {"get-item", "gi", "get-content", "gc", "cat", "type",
                      "get-childitem", "gci", "dir", "ls", "test-path", "resolve-path",
@@ -2860,7 +2877,10 @@ def _authorize_codex_command(
     proposed = args.get("workdir")
     cwd = executor_cwd
     directory_decision = None
-    if at_executor_admission and executor_cwd is not None:
+    if executor_cwd is not None and (at_executor_admission or proposed is None):
+        # A supplied executor context remains subject to path policy when
+        # the command omits workdir. This does not manufacture context for
+        # stock Codex sessions that supply none.
         directory_decision = authorize_represented_path(policy, executor_cwd)
         cwd = directory_decision.canonical_target
     elif isinstance(proposed, str) and proposed.strip():

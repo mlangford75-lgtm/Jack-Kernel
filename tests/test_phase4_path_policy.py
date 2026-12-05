@@ -1036,3 +1036,48 @@ def test_codex_nested_cmd_contract_does_not_expand_pi_contract():
     assert policy._literal_command_statement(
         r'cmd /c type "Protected\secret.txt"', "powershell",
     ) is None
+
+@pytest.mark.parametrize("verb", ["Set-Content", "Add-Content"])
+@pytest.mark.parametrize("target,expected", [
+    (r"D:\Projects\Jack\allowed.txt", policy.PathAuthorizationOutcome.ALLOW),
+    (r"D:\Other\outside.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"D:\Projects\Jack\Protected\fixture.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+])
+def test_codex_literal_write_value_is_data_not_target(verb, target, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    command = f'{verb} -LiteralPath "{target}" -Value "D:\\Projects\\Jack\\Protected\\fixture.txt"'
+    call = structured_call("exec_command", {"cmd": command, "shell": "powershell"})
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is expected
+    assert covered
+    assert json.dumps(call) == before
+
+
+@pytest.mark.parametrize("value", ['"$env:TEMP"', '"a' + chr(96) + 'n"', "bareword"])
+def test_codex_literal_write_does_not_extend_to_unverified_values(value):
+    command = 'Set-Content -LiteralPath "allowed.txt" -Value ' + value
+    assert policy._literal_command_statement(
+        command, "powershell", native_codex=True,
+    ) is None
+
+
+def test_codex_literal_write_contract_does_not_change_generic_powershell():
+    assert policy._literal_command_statement(
+        'Set-Content -LiteralPath "allowed.txt" -Value "data"', "powershell",
+    ) is None
+
+
+@pytest.mark.parametrize("cwd,expected", [
+    (r"D:\Projects\Jack", policy.PathAuthorizationOutcome.ALLOW),
+    (r"D:\Other", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"D:\Projects\Jack\Protected", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+])
+def test_codex_omitted_workdir_checks_supplied_executor_context(cwd, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {"cmd": "Write-Output ready", "shell": "powershell"})
+    decision, covered = policy.authorize_executor_tool_call(
+        active, call, executor_cwd=cwd,
+    )
+    assert decision.outcome is expected
+    assert covered
