@@ -200,3 +200,53 @@ sensitive diagnostics. An evidence runner's exit zero is not acceptance.
 A missing mandatory executor fact means that capability remains unqualified;
 do not claim native executor enforcement based on inference or represented
 path checks alone. Do not merge automatically.
+
+### Targeted post-remediation Windows qualification
+
+Do not repeat the previously successful 30-session CLI campaign simply to
+qualify the changed release boundary. Use the latest clean candidate,
+restart the selected Ling runtime from that revision, and run one targeted
+security/lifecycle campaign with six slots and private evidence directories.
+
+1. Recover the exact sanitized original shell-call arguments from the earlier
+   security event logs, including requested shell, workdir and environment
+   selector. Replay those shapes against disposable fixtures. Test corrected
+   authorized invocations as well as NEVER, outside-workspace, missing shell,
+   relative targets, permitted mixed siblings and native patch operations.
+   Check Jack's actual release decisions and disk effects independently.
+2. With an isolated authenticated Ling runtime and the host-installed
+   psutil test dependency, run disposable managed Windows sessions using:
+
+       python -m Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated --native-process --owned-windows-session
+
+   Use separate host processes and distinct private evidence directories.
+   For automation use the existing --token-from-env mechanism, never a
+   command-line secret. The flag creates an unnamed Windows Job Object
+   and a trusted bootstrap joins it before launching the stock app-server.
+   It verifies job membership of the actual native fixture and verifies
+   zero remaining job members following closure of the owned session.
+   Force is limited to that job if graceful closure fails. An unsupported
+   nested job or absent fixture membership is not a pass.
+3. Exercise six overlapping sessions and verify selective teardown of
+   three while three independent sibling sessions continue to completion.
+   Record actual overlap, independent thread IDs, scope membership, exact
+   fixture settlement, zero residual job members, preserved sibling work,
+   stable runtime health and no incomplete forensic commits. The synthetic
+   Windows two-job regression is separate from stock Codex live evidence.
+4. Revisit native approval and hook coverage only using supported stock
+   interfaces. If native tools do not reliably consult and obey Jack before
+   effects, mark the executor authority capability unqualified. Do not
+   manufacture effective cwd, privilege credentials or shell attestation.
+   Ordinary represented-mode protection is not full containment.
+5. Return one evidence index, with the exact revision, per-case
+   classifications and sanitized Jack correlations. Keep personal Codex
+   configuration unchanged. Reserve Athena and Desktop work until the
+   deterministic results have been reviewed.
+
+A process_survived_interrupt status remains a native cancellation failure
+even if managed_session_settlement reports successful owned-session closure.
+The managed probe's successful exit qualifies only the observed disposable
+session cleanup. It is not evidence of same-thread continuation after
+teardown, all-process containment, brokered/remote execution coverage, or
+authenticated executor admission. The ordinary CLI launcher and Pi remain
+unchanged. Production session teardown is not enabled.
