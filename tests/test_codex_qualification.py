@@ -629,3 +629,104 @@ def test_session_teardown_observation_requires_bounded_graceful_owned_exit(monke
         assert report["session_teardown_settlement"] == (
             "observed for the exact fixture only" if expected else "not qualified")
         assert report["status"] == dict(good, **changes)["status"]
+
+
+def test_owned_scope_evidence_is_separate_from_native_cancellation():
+    from Codex import qualify_lifecycle as q
+
+    good = {
+        "status": "process_survived_interrupt",
+        "owned_scope_bootstrap_member": True,
+        "owned_scope_fixture_member": True,
+        "owned_scope_fixture_member_before_close": True,
+        "fixture_alive_before_app_server_close": True,
+        "fixture_alive_after_app_server_close": False,
+        "fixture_age_after_app_server_close_seconds": 30,
+        "owned_scope_members_after_close": 0,
+        "owned_scope_forced_teardown": True,
+        "app_server_returncode": 1,
+    }
+    q.record_owned_scope_observation(good)
+    assert good["managed_session_settlement"] == "owned scope terminated"
+    assert good["status"] == "process_survived_interrupt"
+    for change in (
+        {"owned_scope_bootstrap_member": False},
+        {"owned_scope_fixture_member": False},
+        {"owned_scope_fixture_member_before_close": False},
+        {"fixture_alive_before_app_server_close": False},
+        {"fixture_alive_after_app_server_close": True},
+        {"fixture_age_after_app_server_close_seconds": 90},
+        {"owned_scope_members_after_close": 1},
+        {"unjoined_bootstrap_forced_stop": True},
+        {"app_server_returncode": None},
+        {"owned_scope_forced_teardown": None, "app_server_returncode": 0},
+    ):
+        candidate = dict(good, **change)
+        q.record_owned_scope_observation(candidate)
+        assert candidate["managed_session_settlement"] == "not qualified"
+    graceful = dict(good, owned_scope_forced_teardown=False, app_server_returncode=0)
+    q.record_owned_scope_observation(graceful)
+    assert graceful["managed_session_settlement"] == "owned scope closed gracefully"
+    native = dict(graceful, status="observations_collected",
+                  fixture_process_alive_after_interrupt=False)
+    q.record_owned_scope_observation(native)
+    assert native["managed_session_settlement"] == "native settlement; owned scope closed"
+
+
+def test_windows_job_owned_sibling_isolation(tmp_path):
+    """Exercise actual OS ownership with two synthetic stdlib children.
+
+    No model, Codex installation, backend or privileged credential required.
+    Never kill a PID or use an existing user's process.
+    """
+    import asyncio
+    import os
+    import sys
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("Windows Job Object feasibility")
+    from Codex.windows_session_scope import WindowsSessionScope
+
+    executable = getattr(sys, "_base_executable", sys.executable)
+    stubborn = ("import os, sys, time; print(os.getpid(), flush=True); "
+                "sys.stdin.readline(); time.sleep(30)")
+    cooperative = ("import os, sys; print(os.getpid(), flush=True); "
+                   "print(sys.stdin.readline().strip(), flush=True); sys.stdin.read()")
+
+    async def check():
+        first = second = None
+        try:
+            with WindowsSessionScope() as a, WindowsSessionScope() as b:
+                first = await a.launch([executable, "-I", "-S", "-c", stubborn],
+                                       cwd=tmp_path, env=dict(os.environ))
+                first_pid = int(await asyncio.wait_for(first.stdout.readline(), 10))
+                second = await b.launch([executable, "-I", "-S", "-c", cooperative],
+                                        cwd=tmp_path, env=dict(os.environ))
+                second_pid = int(await asyncio.wait_for(second.stdout.readline(), 10))
+                assert a.contains(first.pid) and a.contains(first_pid)
+                assert b.contains(second.pid) and b.contains(second_pid)
+                assert not a.contains(second.pid) and not a.contains(second_pid)
+                assert not b.contains(first.pid) and not b.contains(first_pid)
+                first_report = {}
+                await a.settle(first, first_report)
+                assert first_report["owned_scope_forced_teardown"] is True
+                assert first_report["owned_scope_members_after_close"] == 0
+                assert not first_report.get("unjoined_bootstrap_forced_stop")
+                assert second.returncode is None and b.contains(second_pid)
+                second.stdin.write(b"sibling-alive\n")
+                await second.stdin.drain()
+                assert (await asyncio.wait_for(second.stdout.readline(), 5)).strip() == b"sibling-alive"
+                second_report = {}
+                await b.settle(second, second_report)
+                assert second_report["owned_scope_forced_teardown"] is False
+                assert second_report["owned_scope_members_after_close"] == 0
+                assert second_report["app_server_returncode"] == 0
+        finally:
+            # The context managers close only their own job handles.
+            # Reap their original bootstrap handles even if an assertion fails.
+            for process in (first, second):
+                if process is not None:
+                    await asyncio.wait_for(process.wait(), 10)
+
+    asyncio.run(check())
