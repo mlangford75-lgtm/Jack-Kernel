@@ -980,13 +980,44 @@ def test_codex_literal_nested_cmd_read_without_base_keeps_absolute_never():
     assert covered
 
 
-def test_codex_nested_cmd_literal_contract_does_not_guess_shell():
+@pytest.mark.parametrize("workspace", [r"D:\Projects\Jack", None])
+@pytest.mark.parametrize("shell", [None, "", "unsupported-shell"])
+@pytest.mark.parametrize("workdir", [None, r"D:\Projects\Jack"])
+def test_codex_nested_cmd_literal_contract_does_not_guess_shell(workspace, shell, workdir):
+    args = {"cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret.txt"'}
+    if shell is not None:
+        args["shell"] = shell
+    if workdir is not None:
+        args["workdir"] = workdir
+    call = structured_call("exec_command", args)
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(
+        build(workspace=workspace), call)
+    if workspace:
+        assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+        assert "Workspace Lock requires command semantics" in decision.reason
+        assert covered
+    else:
+        assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+        assert covered is bool(workdir)
+    assert json.dumps(call) == before
+
+
+def test_codex_admission_requires_effective_shell_not_model_selection():
     call = structured_call("exec_command", {
-        "cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret.txt"',
+        "cmd": "Get-Content allowed.txt",
+        "shell": "powershell", "workdir": r"D:\Projects\Jack",
     })
-    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack",
+        at_executor_admission=True)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack",
+        command_dialect="powershell", at_executor_admission=True)
     assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert not covered
+    assert covered
 
 
 @pytest.mark.parametrize("command", [
