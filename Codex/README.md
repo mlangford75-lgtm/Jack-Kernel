@@ -250,3 +250,16 @@ session cleanup. It is not evidence of same-thread continuation after
 teardown, all-process containment, brokered/remote execution coverage, or
 authenticated executor admission. The ordinary CLI launcher and Pi remain
 unchanged. Production session teardown is not enabled.
+
+### Responses history limitations
+
+The bridge preserves ordinary inline messages and linked native tool results.
+A result without a valid call ID is not associated with any pending call;
+its available text is retained as explicitly unverified historical assistant
+context. This is not successful tool evidence and cannot authorize execution.
+Existing pending-call admission, history validation and content screening remain
+in force. Opaque compaction, unresolved item references and previous-response
+state are not reconstructed. A response with such projection limitations exposes
+fixed category counts in `X-Jack-Responses-Limitations` and local diagnostics,
+without logging the payloads. This is deterministic adapter coverage, not a
+claim of live Codex compaction compatibility or same-thread state restoration.

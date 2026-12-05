@@ -208,3 +208,82 @@ def test_responses_stream_settles_agentic_turn_on_success_and_failure():
             assert (b"response.failed" if fail else b"response.completed") in b"".join(chunks)
 
         asyncio.run(run())
+
+
+
+@pytest.mark.parametrize("call_id", [None, "", "  ", 42])
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+def test_unlinked_historical_output_is_preserved_without_claiming_execution(call_id, kind):
+    diagnostics = {}
+    text = "useful historical fixture output\nsecond line"
+    messages = compat._messages({
+        "input": [
+            {"type": "message", "role": "user", "content": "original task"},
+            {"type": kind, "id": "item-not-call", "call_id": call_id, "output": text},
+            {"type": "message", "role": "user", "content": "continue"},
+        ],
+    }, diagnostics=diagnostics)
+    assert messages[0]["content"] == "original task"
+    assert messages[-1]["content"] == "continue"
+    assert messages[1]["role"] == "assistant"
+    assert "identity and execution unverified" in messages[1]["content"]
+    assert messages[1]["content"].endswith(text)
+    assert "tool_call_id" not in messages[1]
+    assert diagnostics == {"unlinked_tool_output": 1}
+
+
+def test_opaque_history_limitations_are_reported_without_injecting_payloads():
+    diagnostics = {}
+    chat, _ = compat._chat_body({
+        "previous_response_id": "opaque-private-id",
+        "input": [
+            {"type": "reasoning", "encrypted_content": "opaque-reasoning"},
+            {"type": "compaction", "encrypted_content": "opaque-compaction"},
+            {"type": "item_reference", "id": "opaque-reference"},
+            {"type": "arbitrary-private-type", "data": "opaque-unknown"},
+            {"type": "message", "role": "user", "content": "continue work"},
+        ],
+    }, diagnostics=diagnostics)
+    assert chat["messages"] == [{"role": "user", "content": "continue work"}]
+    assert diagnostics == {
+        "compaction": 1, "item_reference": 1,
+        "unsupported_history_item": 1, "previous_response_id_unresolved": 1,
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_history_limitations_are_available_on_response_headers(stream):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+
+    async def no_auth(_):
+        pass
+
+    async def run(_):
+        return SimpleNamespace(content="ok")
+
+    async def generate(_):
+        yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+
+    class Request:
+        async def json(self):
+            return {"input": [
+                {"type": "item_reference", "id": "private-opaque-id"},
+                {"type": "message", "role": "user", "content": "continue"},
+            ], "stream": stream}
+
+    diagnostics = []
+    jk = SimpleNamespace(
+        APP=FastAPI(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+        KERNEL=SimpleNamespace(run=run, stream=generate),
+        enforce_kernel_auth=no_auth, sanitize_agent_request=lambda x: x,
+        _phase4_executor_context_from_request=lambda _: None,
+        build_stage_system_prompt=lambda *_args: "stage",
+        LOG=SimpleNamespace(warning=lambda *args: diagnostics.append(args)),
+    )
+    compat.register(jk)
+    endpoint = next(route.endpoint for route in jk.APP.routes if route.path == "/v1/responses")
+    response = asyncio.run(endpoint(Request()))
+    assert response.headers["X-Jack-Responses-Limitations"] == "item_reference=1"
+    assert diagnostics == [("Responses history projection limitations: %s", "item_reference=1")]
+    assert "private-opaque-id" not in str(response.headers)

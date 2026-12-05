@@ -97,7 +97,9 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     return out, kinds
 
 
-def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _messages(
+    body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
         # Explicit top-level instructions are the caller-owned leading
@@ -112,6 +114,10 @@ def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(inp, list):
         raise HTTPException(status_code=400, detail="Responses input must be a string or array")
     pending: List[Dict[str, Any]] = []
+
+    def note(category: str) -> None:
+        if diagnostics is not None:
+            diagnostics[category] = diagnostics.get(category, 0) + 1
 
     def flush() -> None:
         if pending:
@@ -139,17 +145,30 @@ def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
             pending.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": args}})
         elif typ in {"function_call_output", "custom_tool_call_output"}:
             flush()
-            # Current Codex can occasionally replay malformed output without call_id.
-            # Drop it rather than fabricate linkage to the wrong tool call.
-            call_id = str(item.get("call_id") or "")
-            if call_id:
+            # A Responses item ID is not a tool call ID. Preserve unlinked
+            # text as explicitly unverified historical data, not as a tool
+            # result, a new user request, or proof of execution. The existing
+            # Kernel admission and content screening still apply.
+            call_id = item.get("call_id")
+            if isinstance(call_id, str) and call_id.strip():
                 out.append({"role": "tool", "tool_call_id": call_id, "content": _text(item.get("output"))})
+            else:
+                note("unlinked_tool_output")
+                output = _text(item.get("output"))
+                if output:
+                    out.append({
+                        "role": "assistant",
+                        "content": "[Unlinked historical tool output; identity and execution unverified]\n"
+                                   + output,
+                    })
         elif typ == "reasoning":
             # External/opaque reasoning is not re-injected; Jack owns reasoning state.
             continue
         else:
-            # Non-chat Responses history records (compaction, item_reference, hosted
-            # tool records) are not model-authoritative in this bridge and are ignored.
+            # Opaque compaction and unresolved references cannot be decoded
+            # without supported state retrieval. Report the limitation without
+            # exposing record IDs, ciphertext, payloads or caller-defined labels.
+            note(typ if typ in {"compaction", "item_reference"} else "unsupported_history_item")
             continue
     flush()
     return out
@@ -163,9 +182,16 @@ def _choice(value: Any) -> Any:
     raise HTTPException(status_code=400, detail="unsupported Responses tool_choice")
 
 
-def _chat_body(body: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
+def _chat_body(
+    body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+) -> Tuple[Dict[str, Any], Dict[str, str]]:
     tools, kinds = _tools(body.get("tools"))
-    chat: Dict[str, Any] = {"messages": _messages(body), "stream": bool(body.get("stream", False))}
+    chat: Dict[str, Any] = {
+        "messages": _messages(body, diagnostics=diagnostics),
+        "stream": bool(body.get("stream", False)),
+    }
+    if diagnostics is not None and body.get("previous_response_id"):
+        diagnostics["previous_response_id_unresolved"] = 1
     if body.get("model") is not None:
         chat["model"] = body["model"]  # virtual only; sanitize_agent_request removes authority.
     requested_choice = body.get("tool_choice", "auto")
@@ -485,7 +511,19 @@ def register(jk: Any) -> None:
         try: body = await request.json()
         except Exception as exc: raise HTTPException(status_code=400, detail="invalid JSON request body") from exc
         if not isinstance(body, dict): raise HTTPException(status_code=400, detail="Responses request body must be an object")
-        chat, kinds = _chat_body(body)
+        diagnostics: Dict[str, int] = {}
+        chat, kinds = _chat_body(body, diagnostics=diagnostics)
+        # Fixed category/count metadata only; no raw request data. Headers
+        # are advisory, not evidence of execution or a security denial.
+        compatibility_headers = {}
+        if diagnostics:
+            compatibility_headers["X-Jack-Responses-Limitations"] = ",".join(
+                f"{key}={count}" for key, count in sorted(diagnostics.items())
+            )
+            log = getattr(getattr(jk, "LOG", None), "warning", None)
+            if callable(log):
+                log("Responses history projection limitations: %s",
+                    compatibility_headers["X-Jack-Responses-Limitations"])
         # Reuse the existing public authority filter; Responses parameters cannot
         # override Jack's model, reasoning, sampling, limits, or stage topology.
         chat = jk.sanitize_agent_request(chat)
@@ -527,7 +565,8 @@ def register(jk: Any) -> None:
             return StreamingResponse(
                 response_stream,
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+                headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                         **compatibility_headers},
             )
         tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
         try:
@@ -558,7 +597,7 @@ def register(jk: Any) -> None:
                 reset_current_owner(tas_token)
             if getattr(jk, "AGENTIC_MODE", False):
                 jk._AGENTIC_ACTIVE_TURN.set(None)
-        return JSONResponse(_nonstream(jk, result, kinds))
+        return JSONResponse(_nonstream(jk, result, kinds), headers=compatibility_headers)
 
 
 def main() -> None:
