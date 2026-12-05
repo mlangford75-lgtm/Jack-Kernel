@@ -948,4 +948,3 @@ def test_native_command_missing_base_does_not_hide_absolute_never():
     decision, covered = policy.authorize_executor_tool_call(active, call)
     assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
     assert covered
-
