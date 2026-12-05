@@ -1,19 +1,21 @@
-"""Opt-in Windows managed-session feasibility adapter.
+"""Opt-in Windows managed-session adapter.
 
-Only a separately owned qualification process may use this module. It is not
-a native executor admission channel or proof of filesystem containment. The
+Only an explicitly disposable, separately owned session may use this module.
+It is not a native executor admission channel or proof of filesystem containment. The
 job is unnamed, non-breakaway, and bound to a trusted bootstrap BEFORE the
 stock harness is started. No PID is used to terminate a process.
 """
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 
 class _BasicLimits(ctypes.Structure):
@@ -115,7 +117,7 @@ sys.exit(subprocess.run(sys.argv[2:], check=False, close_fds=True).returncode)
 class WindowsSessionScope:
     """Host-owned session scope; termination requires an explicit caller.
 
-    Kill-on-close is restricted to disposable, opt-in qualification sessions.
+    Kill-on-close is restricted to disposable, opt-in owned sessions.
     The job does not allow breakaway and has no resource quotas. Job membership
     is not proof of the behavior of brokered/remote execution surfaces.
     """
@@ -153,10 +155,11 @@ class WindowsSessionScope:
                 raise ctypes.WinError(ctypes.get_last_error())
             self._handle = None
 
-    async def launch(self, command, *, cwd, env):
-        """Start one trusted bootstrap; never silently launch outside the job.
+    @contextmanager
+    def _bootstrap_arguments(self, command):
+        """One assignment-only handle for one trusted bootstrap.
 
-        This opt-in probe runs in its own host process. Do not mix it with
+        Use only in a host process that owns the launch; do not mix with
         unrelated concurrent inheritable-handle subprocess launchers.
         """
         if self._launched:
@@ -177,16 +180,60 @@ class WindowsSessionScope:
             startup.lpAttributeList = {"handle_list": [handle]}
             os.set_handle_inheritable(handle, True)
             try:
-                return await asyncio.create_subprocess_exec(
-                    executable, "-I", "-S", "-c", _BOOTSTRAP, str(handle), *command,
-                    cwd=cwd, env=env, startupinfo=startup, close_fds=True,
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
+                yield [executable, "-I", "-S", "-c", _BOOTSTRAP, str(handle), *command], startup
             finally:
                 os.set_handle_inheritable(handle, False)
         finally:
             if not self._api.CloseHandle(duplicate):
                 raise ctypes.WinError(ctypes.get_last_error())
+
+    async def launch(self, command, *, cwd, env):
+        """Start the qualification bootstrap with redirected app-server IO."""
+        with self._bootstrap_arguments(command) as (args, startup):
+            return await asyncio.create_subprocess_exec(
+                *args, cwd=cwd, env=env, startupinfo=startup, close_fds=True,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
+
+    def launch_foreground(self, command, *, cwd, env):
+        """Start an opt-in foreground stock CLI using its existing console.
+
+        No console capture, replacement shell, or automatic fallback outside
+        the owned job. Stock interactive-console compatibility requires live
+        qualification separately from the redirected app-server probe.
+        """
+        with self._bootstrap_arguments(command) as (args, startup):
+            return subprocess.Popen(
+                args, cwd=cwd, env=env, startupinfo=startup, close_fds=True)
+
+    def settle_foreground(self, process, report):
+        """Bound cleanup after exit or an explicit interruption of this session.
+
+        The foreground caller already authorized disposal of this owned job.
+        Native turn/interrupt is not implemented by this method. No PID is
+        used for termination; a failed bootstrap may be stopped by its handle.
+        """
+        def wait_empty(seconds):
+            deadline = time.monotonic() + seconds
+            while self.active_count() or process.poll() is None:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.1)
+            return True
+
+        report["owned_scope_members_before_close"] = self.active_count()
+        graceful = wait_empty(5)
+        report["owned_scope_forced_teardown"] = not graceful
+        if not graceful:
+            self.terminate_owned_scope()
+            if not wait_empty(5):
+                if self.active_count() == 0 and process.poll() is None:
+                    report["unjoined_bootstrap_forced_stop"] = True
+                    process.terminate()
+                if not wait_empty(5):
+                    raise RuntimeError("Owned foreground session failed to settle")
+        report["owned_scope_members_after_close"] = self.active_count()
+        report["foreground_returncode"] = process.wait(timeout=5)
 
     def active_count(self):
         accounting = _Accounting()

@@ -263,3 +263,23 @@ state are not reconstructed. A response with such projection limitations exposes
 fixed category counts in `X-Jack-Responses-Limitations` and local diagnostics,
 without logging the payloads. This is deterministic adapter coverage, not a
 claim of live Codex compaction compatibility or same-thread state restoration.
+
+
+### Experimental opt-in foreground owned session (Windows)
+
+For a disposable Codex CLI session only, set the host launcher environment
+variable `JACK_CODEX_OWNED_SESSION=1` before starting Jack. This explicitly
+opts into whole-session disposal: after foreground CLI exit or interruption
+of the launcher, Jack observes bounded graceful settlement and may terminate
+residual members of its own unnamed Job Object. The flag is removed from the
+native child environment by the existing credential/environment filter. Unset
+it to retain the ordinary launcher. A failed scoped launch never silently
+falls back to an unowned process. Other operating systems do not support this
+opt-in mode yet; Pi and the default launcher are unchanged.
+
+The experimental foreground console path needs live stock CLI qualification.
+It is not an operation cancellation fix, a same-thread continuation guarantee,
+filesystem containment, native admission, or coverage of brokered or remote
+processes. Whole-session disposal may end unfinished native operations; retain
+completed on-disk and forensic evidence and do not claim interrupted work
+completed. The prior app-server qualification remains separate.

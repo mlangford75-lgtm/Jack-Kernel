@@ -517,8 +517,37 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
             encoding="utf-8")
         overrides = _codex_session_overrides(command, runtime, provider, token, home)
         env = _codex_environment(token, home)
+        if os.environ.get("JACK_CODEX_OWNED_SESSION") == "1":
+            if os.name != "nt":
+                raise RuntimeError("Owned Codex foreground sessions require Windows")
+            return _run_owned_codex_foreground(command + overrides, workspace, env)
         return subprocess.run(command + overrides, cwd=workspace,
                               env=env, check=False).returncode
+
+
+def _run_owned_codex_foreground(command, workspace, env):
+    """Explicitly opt-in whole-session disposal, not native tool admission."""
+    from Codex.windows_session_scope import WindowsSessionScope
+
+    print("Experimental owned Windows Codex session: exiting or interrupting "
+          "the launcher may terminate residual processes in this session only. "
+          "This is not operation-level cancellation or filesystem containment.", flush=True)
+    with WindowsSessionScope() as scope:
+        process = scope.launch_foreground(command, cwd=workspace, env=env)
+        report = {}
+        try:
+            return process.wait()
+        finally:
+            try:
+                scope.settle_foreground(process, report)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                print("Owned Codex session settlement unverified.", file=sys.stderr)
+                raise
+            print("Owned Codex session cleanup: "
+                  + ("forced owned teardown" if report["owned_scope_forced_teardown"]
+                     else "graceful exit")
+                  + f"; remaining job members={report['owned_scope_members_after_close']}.",
+                  flush=True)
 
 
 

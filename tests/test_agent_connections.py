@@ -639,3 +639,71 @@ def test_codex_patch_hook_rejects_mismatched_release(call):
         tool_name="apply_patch", tool_input={"command": "patch"}))
     with pytest.raises(HookContractError):
         reconcile_released_patch_call(observation, call)
+
+
+
+def test_owned_foreground_mode_is_explicit_and_not_forwarded(monkeypatch, tmp_path):
+    import os
+    executable = tmp_path / "codex.exe"
+    executable.touch()
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    monkeypatch.setenv("JACK_CODEX_OWNED_SESSION", "1")
+    monkeypatch.setattr(connections.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("unowned fallback"))
+    calls = []
+
+    def owned(command, cwd, env):
+        assert "JACK_CODEX_OWNED_SESSION" not in env
+        assert cwd == tmp_path
+        calls.append(command)
+        return 7
+
+    monkeypatch.setattr(connections, "_run_owned_codex_foreground", owned)
+    installation = connections.AgentInstallation("Codex CLI", str(executable))
+    if os.name == "nt":
+        assert connections.launch_codex(installation, runtime, tmp_path, "") == 7
+        assert len(calls) == 1
+    else:
+        with pytest.raises(RuntimeError, match="require Windows"):
+            connections.launch_codex(installation, runtime, tmp_path, "")
+        assert not calls
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_owned_foreground_always_attempts_scope_settlement(monkeypatch, tmp_path, interrupt):
+    from Codex import windows_session_scope
+
+    events = []
+
+    class Process:
+        def wait(self):
+            events.append("wait")
+            if interrupt:
+                raise KeyboardInterrupt
+            return 7
+
+    class Scope:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *exc):
+            events.append("close")
+
+        def launch_foreground(self, command, *, cwd, env):
+            assert command == ["stock-codex"]
+            events.append("launch")
+            return Process()
+
+        def settle_foreground(self, process, report):
+            events.append("settle")
+            report.update(owned_scope_forced_teardown=False,
+                          owned_scope_members_after_close=0)
+
+    monkeypatch.setattr(windows_session_scope, "WindowsSessionScope", Scope)
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            connections._run_owned_codex_foreground(["stock-codex"], tmp_path, {})
+    else:
+        assert connections._run_owned_codex_foreground(["stock-codex"], tmp_path, {}) == 7
+    assert events == ["enter", "launch", "wait", "settle", "close"]

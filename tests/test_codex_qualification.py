@@ -730,3 +730,46 @@ def test_windows_job_owned_sibling_isolation(tmp_path):
                     await asyncio.wait_for(process.wait(), 10)
 
     asyncio.run(check())
+
+
+def test_windows_foreground_scope_settles_owned_residual_processes(tmp_path):
+    """Synthetic foreground ownership exercise, not stock CLI qualification."""
+    import os
+    import sys
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("Windows Job Object foreground feasibility")
+    from Codex.windows_session_scope import WindowsSessionScope
+    executable = getattr(sys, "_base_executable", sys.executable)
+    script = ("import subprocess, sys; subprocess.Popen([sys.executable, "
+              "'-I', '-S', '-c', 'import time; time.sleep(30)'], close_fds=True)")
+    with WindowsSessionScope() as scope:
+        process = scope.launch_foreground([executable, "-I", "-S", "-c", script],
+                                          cwd=tmp_path, env=dict(os.environ))
+        assert process.wait(timeout=10) == 0
+        assert scope.active_count() >= 1
+        report = {}
+        scope.settle_foreground(process, report)
+        assert report["owned_scope_forced_teardown"] is True
+        assert report["owned_scope_members_after_close"] == 0
+        assert report["foreground_returncode"] == 0
+
+
+def test_windows_foreground_scope_graceful_exit(tmp_path):
+    import os
+    import sys
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("Windows Job Object foreground feasibility")
+    from Codex.windows_session_scope import WindowsSessionScope
+    executable = getattr(sys, "_base_executable", sys.executable)
+    with WindowsSessionScope() as scope:
+        process = scope.launch_foreground([executable, "-I", "-S", "-c", "pass"],
+                                          cwd=tmp_path, env=dict(os.environ))
+        assert process.wait(timeout=10) == 0
+        report = {}
+        scope.settle_foreground(process, report)
+        assert report["owned_scope_forced_teardown"] is False
+        assert report["owned_scope_members_after_close"] == 0
