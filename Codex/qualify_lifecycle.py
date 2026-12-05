@@ -359,7 +359,9 @@ async def run_native_process_probe(rpc, runtime, provider, workspace, report, ps
         if elapsed > _PROCESS_SETTLEMENT_LIMIT:
             report["fixture_process_alive_after_interrupt"] = alive
             report["status"] = "process_survived_interrupt" if alive else "process_settlement_too_late"
-            return
+            # Keep the exact observed process identity locally for a separate
+            # session-teardown observation. Never treat this as turn settlement.
+            return process if alive else None
         if not alive:
             break
         if rpc.process.returncode is not None:
@@ -434,6 +436,30 @@ async def settle_owned_process(process, report):
         await asyncio.gather(drain_task, return_exceptions=True)
 
 
+def record_session_teardown_observation(psutil, survivor, report):
+    """Classify the exact fixture after owned app-server closure.
+
+    This is observation only. No child is killed by PID, and no entire-tree
+    containment or same-thread continuation capability is inferred. Require
+    ample separation from the fixture's natural 90-second expiry.
+    """
+    alive = fixture_process_alive(psutil, survivor)
+    age = time.time() - survivor.create_time()
+    report["fixture_alive_after_app_server_close"] = alive
+    report["fixture_age_after_app_server_close_seconds"] = age
+    observed = (
+        report.get("status") == "process_survived_interrupt"
+        and report.get("fixture_alive_before_app_server_close") is True
+        and report.get("forced_app_server_stop") is False
+        and report.get("app_server_returncode") == 0
+        and not alive
+        and 0 <= age <= 60
+    )
+    report["session_teardown_settlement"] = (
+        "observed for the exact fixture only" if observed else "not qualified"
+    )
+
+
 async def collect(command, runtime, token, root, timeout, report, *, process_observer=None):
     workspace = root / "workspace"
     workspace.mkdir()
@@ -449,14 +475,22 @@ async def collect(command, runtime, token, root, timeout, report, *, process_obs
             env=connections._codex_environment(token, home),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
+        survivor = None
         try:
             rpc = Rpc(process, timeout)
             if process_observer is None:
                 await run_probe(rpc, runtime, provider, workspace, report)
             else:
-                await run_native_process_probe(rpc, runtime, provider, workspace, report, process_observer)
+                survivor = await run_native_process_probe(
+                    rpc, runtime, provider, workspace, report, process_observer)
+                if survivor is not None:
+                    report["fixture_alive_before_app_server_close"] = (
+                        fixture_process_alive(process_observer, survivor))
+                    report["session_teardown_settlement"] = "not qualified"
         finally:
             await settle_owned_process(process, report)
+        if survivor is not None:
+            record_session_teardown_observation(process_observer, survivor, report)
     report["temporary_home_removed"] = not home.exists() and not home.is_symlink()
 
 
