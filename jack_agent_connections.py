@@ -437,8 +437,16 @@ def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
               flush=True)
         return overrides
     path = home / "jack-model-catalog.json"
-    with path.open("x", encoding="utf-8") as stream:
-        json.dump(catalog, stream, ensure_ascii=False)
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(catalog, stream, ensure_ascii=False)
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        # This file is only optional compatibility metadata. Do not stop an
+        # otherwise usable local provider or disclose its private pathname.
+        # Never pass a partial or pre-existing catalog to the native client.
+        print("Codex local catalog could not be prepared; using native fallback metadata.",
+              flush=True)
+        return overrides
     # Use the same installed CLI to verify schema acceptance, not a remote
     # model listing or a catalog from a different release.
     catalog_arg = "model_catalog_json=" + json.dumps(str(path), ensure_ascii=False)
@@ -517,6 +525,9 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
             encoding="utf-8")
         overrides = _codex_session_overrides(command, runtime, provider, token, home)
         env = _codex_environment(token, home)
+        print("Codex connection: inference and represented-path checks only. "
+              "Native executor admission is not qualified; Codex sandbox and approvals remain in charge.",
+              flush=True)
         if os.environ.get("JACK_CODEX_OWNED_SESSION") == "1":
             if os.name != "nt":
                 raise RuntimeError("Owned Codex foreground sessions require Windows")

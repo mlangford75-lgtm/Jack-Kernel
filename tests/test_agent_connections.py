@@ -707,3 +707,46 @@ def test_owned_foreground_always_attempts_scope_settlement(monkeypatch, tmp_path
     else:
         assert connections._run_owned_codex_foreground(["stock-codex"], tmp_path, {}) == 7
     assert events == ["enter", "launch", "wait", "settle", "close"]
+
+
+
+@pytest.mark.parametrize("failure", ["existing", "write", "serialization"])
+def test_optional_codex_catalog_failure_preserves_local_inference(monkeypatch, tmp_path, capsys, failure):
+    import json
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack", 8192)
+    template = {"shell_type": "unified_exec", "apply_patch_tool_type": "freeform",
+                "truncation_policy": {"mode": "tokens", "limit": 1000}}
+    calls = []
+
+    def run(args, **kwargs):
+        assert "JACK_CODEX_API_TOKEN" not in kwargs["env"]
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"models": [template]}))
+
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    path = tmp_path / "jack-model-catalog.json"
+    if failure == "existing":
+        path.write_text("untrusted existing catalog", encoding="utf-8")
+    elif failure == "write":
+        original = Path.open
+
+        def open_file(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("private-fixture-path")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_file)
+    else:
+        def fail(*args, **kwargs):
+            raise ValueError("private-fixture-value")
+
+        monkeypatch.setattr(connections.json, "dump", fail)
+
+    args = connections._codex_session_overrides(
+        ["codex"], runtime, "jack_test", "selected-token", tmp_path)
+    assert args == connections._codex_overrides(runtime, "jack_test", "selected-token")
+    assert len(calls) == 1
+    assert not any(arg.startswith("model_catalog_json=") for arg in args)
+    assert "using native fallback metadata" in capsys.readouterr().out
+    if failure == "existing":
+        assert path.read_text(encoding="utf-8") == "untrusted existing catalog"

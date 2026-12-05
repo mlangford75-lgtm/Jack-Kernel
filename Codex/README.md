@@ -249,7 +249,8 @@ The managed probe's successful exit qualifies only the observed disposable
 session cleanup. It is not evidence of same-thread continuation after
 teardown, all-process containment, brokered/remote execution coverage, or
 authenticated executor admission. The ordinary CLI launcher and Pi remain
-unchanged. Production session teardown is not enabled.
+unchanged by default. The separate opt-in foreground mode below is a new
+candidate, not a qualification of production cancellation.
 
 ### Responses history limitations
 
@@ -283,3 +284,41 @@ filesystem containment, native admission, or coverage of brokered or remote
 processes. Whole-session disposal may end unfinished native operations; retain
 completed on-disk and forensic evidence and do not claim interrupted work
 completed. The prior app-server qualification remains separate.
+
+
+### Native executor authority boundary and launcher compatibility
+
+The reviewed stock Codex 0.173.0-alpha.4.1 interface has not established
+mandatory, authenticated native pre-execution admission. Hook projections
+for shell and patch are not effective-executor facts; the reported cwd and
+requested shell/workdir do not establish the actual native execution context.
+No Jack hook trust bypass or privileged admission credential is installed.
+
+| Surface | Current authority |
+| --- | --- |
+| Inference through the selected local Responses provider | Jack inference pipeline; live final-candidate verification required |
+| Recognized shell, patch and image operands | Represented path checks before release, not OS containment |
+| Registered filesystem contracts | Only exact host-owned contracts; registration is not executor attestation |
+| Native command environment, effective shell and effective cwd | Unqualified when not independently established |
+| Terminal continuation | Opaque process ID and input; native execution remains Codex-owned |
+| Native hooks, approval events and MCP/other execution routes | Mandatory admission coverage unqualified |
+| Owned Windows foreground session | Opt-in whole-session cleanup candidate, not operation authorization |
+| Strict executor containment | Unavailable; do not advertise or enable it for this connector |
+| Desktop and other operating systems | Separate live qualification required |
+
+These are bounded capabilities, not claims that every ordinary unknown
+command is dangerous. Do not broaden parser restrictions to compensate for
+missing trusted executor facts. Do not weaken the stock native sandbox or
+managed policy. A strict-security deployment requiring mandatory native
+admission cannot use this connector as a qualified executor.
+
+The isolated local-provider launcher keeps unsupported provider-hosted web
+search and remote plugin synchronization disabled in that temporary session;
+it does not modify the user's global configuration. Local client tool
+compatibility is not equivalent to provider-hosted feature compatibility.
+The optional model catalog is best effort: if discovery, serialization,
+writing or acceptance fails, preserve the existing local provider and native
+fallback metadata, never a partial catalog or cloud fallback. Required
+provider identity, credentials and sandbox setup are not optional. There is
+no evidence yet that the disabled hosted features can work through Jack;
+do not silently enable them or permanently disable unrelated native tools.
