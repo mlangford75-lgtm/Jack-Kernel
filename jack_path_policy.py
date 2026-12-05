@@ -2027,6 +2027,7 @@ def _literal_command_statement(
     dialect: str,
     *,
     path_style: str = "windows",
+    native_codex: bool = False,
 ) -> Optional[CommandPathExtraction]:
     words = _literal_shell_words(command, dialect)
     if not words or words[0][0] != words[0][1]:
@@ -2078,6 +2079,23 @@ def _literal_command_statement(
             return result((target,))
 
     if dialect == "powershell":
+        # Stock Codex on Windows can delegate a literal read to CMD.
+        # The generic unknown-command extractor does not recognize ordinary
+        # relative operands, so bind only the exact supported nested form.
+        # No shell is inferred, and no CMD expansion or control syntax is
+        # interpreted. Keep the original command untouched.
+        if (
+            native_codex and path_style == "windows"
+            and name in {"cmd", "cmd.exe"}
+            and len(args) == 3 and args[0].casefold() == "/c"
+            and args[1].casefold() == "type"
+            and operands[0][0] == operands[0][1]
+            and operands[1][0] == operands[1][1]
+            and literal_path(args[2])
+            and not args[2].startswith(("-", "/"))
+            and not any(c in args[2] for c in "&;^!()[]{}`")
+        ):
+            return result((args[2],))
         if (
             name in {"get-item", "gi", "get-content", "gc", "cat", "type",
                      "get-childitem", "gci", "dir", "ls", "test-path", "resolve-path",
@@ -2134,6 +2152,7 @@ def _literal_command_extraction(
     dialect: str,
     *,
     path_style: str = "windows",
+    native_codex: bool = False,
 ) -> Optional[CommandPathExtraction]:
     """Classify independent literal statements without flattening newlines.
 
@@ -2148,7 +2167,9 @@ def _literal_command_extraction(
     for statement in normalized.split("\n"):
         if not statement.strip():
             continue
-        facts = _literal_command_statement(statement, dialect, path_style=path_style)
+        facts = _literal_command_statement(
+            statement, dialect, path_style=path_style, native_codex=native_codex,
+        )
         if facts is None:
             return None
         targets.extend(facts.targets)
@@ -2257,7 +2278,10 @@ def extract_command_paths(
             )
             return replace(tail, targets=tuple(dict.fromkeys((*passive_targets, *tail.targets))))
 
-    literal = _literal_command_extraction(command, dialect, path_style=path_style)
+    literal = _literal_command_extraction(
+        command, dialect, path_style=path_style,
+        native_codex=str(tool_name or "").strip().casefold() in _CODEX_COMMAND_TOOL_NAMES,
+    )
     if literal is not None:
         return literal
 
