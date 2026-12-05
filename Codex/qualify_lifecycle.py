@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import deque
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -261,7 +262,8 @@ def fixture_process_alive(psutil, process):
         raise ProbeError("fixture_process_identity_unobservable") from None
 
 
-async def run_native_process_probe(rpc, runtime, provider, workspace, report, psutil):
+async def run_native_process_probe(rpc, runtime, provider, workspace, report, psutil,
+                                   *, session_scope=None):
     """Interrupt a running native child while its app-server remains alive.
 
     A model that never starts the requested fixture yields inconclusive
@@ -279,6 +281,10 @@ async def run_native_process_probe(rpc, runtime, provider, workspace, report, ps
     report["thread_id"] = thread
     report["effective_thread_configuration_verified"] = True
     report["native_process_settlement"] = "not observed"
+    if session_scope is not None:
+        report["owned_scope_bootstrap_member"] = session_scope.contains(rpc.process.pid)
+        if not report["owned_scope_bootstrap_member"]:
+            raise ProbeError("managed_bootstrap_membership_unverified")
     marker = "JACK_PROCESS_" + uuid.uuid4().hex
     command = process_fixture_command(marker)
     shell = "PowerShell" if os.name == "nt" else "the native POSIX shell"
@@ -333,6 +339,11 @@ async def run_native_process_probe(rpc, runtime, provider, workspace, report, ps
         report["status"] = "fixture_start_race"
         return
     report["fixture_process_observed"] = True
+    if session_scope is not None:
+        report["owned_scope_fixture_member"] = (
+            session_scope.contains(process.pid) and fixture_process_alive(psutil, process))
+        if not report["owned_scope_fixture_member"]:
+            raise ProbeError("managed_fixture_membership_unverified")
     report["fixture_pid"] = process.pid
     report["fixture_process_created_at"] = process.create_time()
     report["fixture_age_before_interrupt_seconds"] = age
@@ -460,21 +471,66 @@ def record_session_teardown_observation(psutil, survivor, report):
     )
 
 
-async def collect(command, runtime, token, root, timeout, report, *, process_observer=None):
+def record_owned_scope_observation(report):
+    """Classify scoped teardown separately from native turn cancellation."""
+    report["managed_session_settlement"] = "not qualified"
+    if not (
+        report.get("owned_scope_bootstrap_member") is True
+        and report.get("owned_scope_fixture_member") is True
+        and report.get("owned_scope_members_after_close") == 0
+        and report.get("unjoined_bootstrap_forced_stop") is not True
+    ):
+        return
+    if (
+        report.get("status") == "process_survived_interrupt"
+        and report.get("fixture_alive_before_app_server_close") is True
+        and report.get("owned_scope_fixture_member_before_close") is True
+        and report.get("fixture_alive_after_app_server_close") is False
+        and 0 <= report.get("fixture_age_after_app_server_close_seconds", -1) <= 60
+        and report.get("app_server_returncode") is not None
+    ):
+        report["managed_session_settlement"] = (
+            "owned scope terminated" if report.get("owned_scope_forced_teardown") is True
+            else "owned scope closed gracefully" if (
+                report.get("owned_scope_forced_teardown") is False
+                and report.get("app_server_returncode") == 0)
+            else "not qualified")
+    elif (
+        report.get("status") == "observations_collected"
+        and report.get("fixture_process_alive_after_interrupt") is False
+        and report.get("owned_scope_forced_teardown") is False
+        and report.get("app_server_returncode") == 0
+    ):
+        report["managed_session_settlement"] = "native settlement; owned scope closed"
+
+
+async def collect(command, runtime, token, root, timeout, report, *, process_observer=None,
+                  owned_windows_session=False):
     workspace = root / "workspace"
     workspace.mkdir()
     provider = "jack_local_" + uuid.uuid4().hex
-    with connections._codex_session_home("jack-codex-lifecycle-") as home:
+    scope_factory = nullcontext
+    if owned_windows_session:
+        if os.name != "nt" or process_observer is None:
+            raise ProbeError("managed_windows_session_requires_native_process_probe")
+        from Codex.windows_session_scope import WindowsSessionScope
+        scope_factory = WindowsSessionScope
+        report["managed_session_settlement"] = "not qualified"
+    with connections._codex_session_home("jack-codex-lifecycle-") as home, scope_factory() as scope:
         (home / "config.toml").write_text(
             '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
             encoding="utf-8")
         overrides = connections._codex_session_overrides(
             command, runtime, provider, token, home)
-        process = await asyncio.create_subprocess_exec(
-            *command, *overrides, "app-server", cwd=workspace,
-            env=connections._codex_environment(token, home),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
+        argv = [*command, *overrides, "app-server"]
+        env = connections._codex_environment(token, home)
+        if scope is None:
+            process = await asyncio.create_subprocess_exec(
+                *argv, cwd=workspace, env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
+        else:
+            process = await scope.launch(argv, cwd=workspace, env=env)
         survivor = None
         try:
             rpc = Rpc(process, timeout)
@@ -482,15 +538,26 @@ async def collect(command, runtime, token, root, timeout, report, *, process_obs
                 await run_probe(rpc, runtime, provider, workspace, report)
             else:
                 survivor = await run_native_process_probe(
-                    rpc, runtime, provider, workspace, report, process_observer)
+                    rpc, runtime, provider, workspace, report, process_observer,
+                    session_scope=scope)
                 if survivor is not None:
                     report["fixture_alive_before_app_server_close"] = (
                         fixture_process_alive(process_observer, survivor))
                     report["session_teardown_settlement"] = "not qualified"
+                    if scope is not None:
+                        report["owned_scope_fixture_member_before_close"] = (
+                            report["fixture_alive_before_app_server_close"]
+                            and scope.contains(survivor.pid)
+                            and fixture_process_alive(process_observer, survivor))
         finally:
-            await settle_owned_process(process, report)
+            if scope is None:
+                await settle_owned_process(process, report)
+            else:
+                await scope.settle(process, report)
         if survivor is not None:
             record_session_teardown_observation(process_observer, survivor, report)
+        if scope is not None:
+            record_owned_scope_observation(report)
     report["temporary_home_removed"] = not home.exists() and not home.is_symlink()
 
 
@@ -502,12 +569,16 @@ def main():
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--native-process", action="store_true",
                         help="observe native child-process settlement (requires psutil)")
+    parser.add_argument("--owned-windows-session", action="store_true",
+                        help="opt in to disposable Windows job-scoped session teardown; requires --native-process")
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument("--authenticated", action="store_true")
     auth.add_argument("--token-from-env", action="store_true")
     options = parser.parse_args()
     if not 1 <= options.port <= 65535 or not 1 <= options.timeout <= 3600:
         parser.error("invalid port or timeout")
+    if options.owned_windows_session and (os.name != "nt" or not options.native_process):
+        parser.error("--owned-windows-session requires Windows and --native-process")
     process_observer = None
     if options.native_process:
         try:
@@ -541,13 +612,15 @@ def main():
               "runtime_id": runtime.runtime_id, "lane_id": runtime.lane_id,
               "backend_model": model, "authenticated": bool(token),
               "executor_authority": "not qualified",
-              "probe_mode": "native_process" if options.native_process else "inference",
+              "probe_mode": ("owned_windows_session" if options.owned_windows_session
+                             else "native_process" if options.native_process else "inference"),
               "native_process_settlement": "not qualified",
               "kernel_cancellation": "requires correlated Jack-side evidence"}
     save_report(root, report)
     try:
         asyncio.run(collect(command, runtime, token, root, options.timeout, report,
-                            process_observer=process_observer))
+                            process_observer=process_observer,
+                            owned_windows_session=options.owned_windows_session))
         refresh_runtime(manifest, token, runtime, report)
         verify_backend_model(runtime, token, options.expected_backend_model)
         report["runtime_identity_stable_at_end"] = True
@@ -562,6 +635,18 @@ def main():
         report["global_config_unchanged"] = global_config_snapshot() == snapshot
         save_report(root, report)
         print("Local evidence:", root / "report.json")
+    if options.owned_windows_session:
+        # Success qualifies only this disposable session scope, not native
+        # turn cancellation or an executor authority capability.
+        return int(not (
+            report.get("managed_session_settlement") in {
+                "owned scope terminated", "owned scope closed gracefully",
+                "native settlement; owned scope closed"}
+            and report.get("runtime_identity_stable_at_end")
+            and report.get("temporary_home_removed")
+            and report.get("global_config_unchanged")
+            and not report.get("probe_error")
+        ))
     return int(not (
         report["status"] == "observations_collected"
         and report.get("runtime_identity_stable_at_end")
