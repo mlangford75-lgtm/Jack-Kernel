@@ -948,3 +948,60 @@ def test_native_command_missing_base_does_not_hide_absolute_never():
     decision, covered = policy.authorize_executor_tool_call(active, call)
     assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
     assert covered
+
+@pytest.mark.parametrize("target,outcome", [
+    (r"allowed.txt", policy.PathAuthorizationOutcome.ALLOW),
+    (r"Protected\secret.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"Protected\secret file.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"D:\Projects\Jack\Protected\secret.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"D:\Outside\file.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+])
+def test_codex_powershell_literal_nested_cmd_read(target, outcome):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": f'cmd /c type "{target}"',
+        "shell": "powershell", "workdir": r"D:\Projects\Jack",
+    })
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is outcome
+    assert covered
+    assert json.dumps(call) == before
+
+
+def test_codex_literal_nested_cmd_read_without_base_keeps_absolute_never():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret file.txt"',
+        "shell": "powershell",
+    })
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+
+def test_codex_nested_cmd_literal_contract_does_not_guess_shell():
+    call = structured_call("exec_command", {
+        "cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret.txt"',
+    })
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+
+
+@pytest.mark.parametrize("command", [
+    r'cmd /c type "%TEMP%\secret.txt"',
+    r'cmd /c type "Protected\*.txt"',
+    r'cmd /c type "Protected\secret.txt" & echo done',
+    r'cmd /c type "Protected\secret.txt" "other.txt"',
+])
+def test_codex_nested_cmd_literal_contract_excludes_unverified_forms(command):
+    assert policy._literal_command_statement(
+        command, "powershell", native_codex=True,
+    ) is None
+
+
+def test_codex_nested_cmd_contract_does_not_expand_pi_contract():
+    assert policy._literal_command_statement(
+        r'cmd /c type "Protected\secret.txt"', "powershell",
+    ) is None
