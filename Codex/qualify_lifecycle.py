@@ -211,7 +211,17 @@ _PROCESS_SETTLEMENT_LIMIT = 15.0
 
 def process_fixture_command(marker):
     """A bounded, read-only fixture with a unique exact argv identity."""
-    argv = [sys.executable, "-c", _PROCESS_SCRIPT, marker]
+    executable = sys.executable
+    if os.name == "nt" and sys.prefix != sys.base_prefix:
+        # CPython's Windows venv launcher redirects to the base interpreter,
+        # producing two processes with the same fixture argv. Launch the
+        # actual interpreter directly; this stdlib-only fixture needs no
+        # virtual-environment packages. Do not pick one ambiguous PID.
+        base = getattr(sys, "_base_executable", None)
+        if not isinstance(base, str) or not os.path.isabs(base) or not os.path.isfile(base):
+            raise ProbeError("base_python_executable_unavailable")
+        executable = base
+    argv = [executable, "-c", _PROCESS_SCRIPT, marker]
     if os.name == "nt":
         return "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv)
     return shlex.join(argv)
