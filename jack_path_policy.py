@@ -2601,6 +2601,7 @@ def authorize_command_tool_call(
     executor_cwd: Optional[str] = None,
     command_dialect: Any = None,
     executor_platform: Optional[str] = None,
+    prioritize_hard_targets: bool = False,
 ) -> PathAuthorizationDecision:
     """Authorize a command capability without pretending to be a full shell parser."""
 
@@ -2638,18 +2639,27 @@ def authorize_command_tool_call(
             "no host-owned command contract applies",
         )
 
+    # Native multi-target commands may contain an independent positive NEVER
+    # target even when another target or the relative base is unresolved.
+    # Preserve the existing Pi/generic contract unless explicitly selected.
+    pending_denial = None
     canonical_cwd = None
     if extraction.uses_executor_cwd:
         if executor_cwd is None:
             if policy.workspace_enabled:
-                return PathAuthorizationDecision(
+                pending_denial = PathAuthorizationDecision(
                     PathAuthorizationOutcome.DENY_AND_CONTINUE,
                     "Workspace Lock requires the executor's actual cwd for this filesystem consequence",
                 )
+                if not prioritize_hard_targets:
+                    return pending_denial
         else:
             cwd_decision = authorize_represented_path(policy, executor_cwd)
             if cwd_decision.outcome is not PathAuthorizationOutcome.ALLOW:
-                return cwd_decision
+                if (not prioritize_hard_targets or
+                        cwd_decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT):
+                    return cwd_decision
+                pending_denial = cwd_decision
             canonical_cwd = cwd_decision.canonical_target
     elif executor_cwd is not None:
         try:
@@ -2682,10 +2692,14 @@ def authorize_command_tool_call(
                 unresolved_shell_operand = True
                 continue
             if policy.workspace_enabled:
-                return PathAuthorizationDecision(
+                denial = PathAuthorizationDecision(
                     PathAuthorizationOutcome.DENY_AND_CONTINUE,
                     "Workspace Lock requires filesystem command targets to be deterministic",
                 )
+                if not prioritize_hard_targets:
+                    return denial
+                if pending_denial is None:
+                    pending_denial = denial
             continue
 
         # Only a single verified read-only command may inspect the default
@@ -2707,15 +2721,21 @@ def authorize_command_tool_call(
                 extraction.dialect or "",
             )
         ):
-            return PathAuthorizationDecision(
+            decision = PathAuthorizationDecision(
                 PathAuthorizationOutcome.DENY_AND_CONTINUE,
                 "default Windows path referenced without a verified mutating operation; "
                 "use a recognized read-only or executable-launch contract",
                 decision.canonical_target,
             )
         if decision.outcome is not PathAuthorizationOutcome.ALLOW:
-            return decision
+            if (not prioritize_hard_targets or
+                    decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT):
+                return decision
+            if pending_denial is None:
+                pending_denial = decision
 
+    if pending_denial is not None:
+        return pending_denial
     if extraction.ambiguous or extraction.error or unresolved_shell_operand:
         if policy.filesystem_protection is FilesystemProtection.REPRESENTED:
             # Parser uncertainty is not a positive policy violation. The
@@ -2778,6 +2798,19 @@ def _authorize_codex_command(
         return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
             "no determinate native command arguments"), False
 
+    # An explicit environment selector is not evidence of local execution.
+    # Do not resolve its paths against this host's workspace or report local
+    # coverage. Ordinary bounded mode preserves native execution; an active
+    # workspace policy requires a known base, as with native image/patch.
+    if args.get("environment_id") is not None:
+        if policy.workspace_enabled:
+            return PathAuthorizationDecision(
+                PathAuthorizationOutcome.DENY_AND_CONTINUE,
+                "workspace membership cannot be established: command executor environment unknown",
+            ), True
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native command executor environment unknown; no coverage claimed"), False
+
     proposed = args.get("workdir")
     cwd = executor_cwd
     directory_decision = None
@@ -2802,6 +2835,7 @@ def _authorize_codex_command(
         command_decision = authorize_command_tool_call(
             policy, call, executor_cwd=cwd, command_dialect=dialect,
             executor_platform=executor_platform,
+            prioritize_hard_targets=True,
         )
         if command_decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
             return command_decision, True
