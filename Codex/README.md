@@ -122,3 +122,81 @@ or Desktop support. No hook trust bypass or automatic approvals are installed.
 The protocol shape was checked against stock 0.173.0-alpha.4.1; other releases
 require live verification. Unexpected server requests or incompatible
 effective configuration stop the probe without granting authority.
+
+## Consolidated Antigravity qualification
+
+Run the following as one controlled Windows qualification campaign, rather
+than treating each live observation as a separate development milestone.
+Use a fresh checkout of the selected PR revision. Record its exact HEAD,
+installed CLI and Desktop versions, actual Jack runtime/lane/listener and
+effective backend model. Do not change the installed harness or global
+Codex configuration. Keep credentials private and use disposable fixtures.
+
+Use Ling for the rapid and weak-model qualification campaign; reserve Athena
+for demanding implementation and debugging tasks after deterministic
+compatibility is established.
+
+    python -m Codex.qualify_ling --port 8001 --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+
+For Antigravity automation, use the existing private environment injection
+option --token-from-env instead of --authenticated. Install psutil only in
+the test environment, before running. The consolidated runner verifies the
+actual resolved ling-3.0-tiny backend and at least six Jack request slots.
+It collects 30 independent CLI session observations in five waves, then six
+inference-cancellation and six native-process-cancellation observations.
+Each cancellation runner targets its own thread and turn; this is not a
+selective sibling interruption test. The prior selective-interruption evidence
+must be reproduced on the final candidate separately within the same campaign.
+
+Additional campaign cases, using only disposable files and the stock client:
+
+- Verify no-token and authenticated connection, wrong token/identity rejection,
+  actual port fallback, context limits, streaming and nonstreaming, multi-turn
+  continuation and compaction, no unintended direct-backend/provider fallback.
+- Correlate native function/custom calls and results against Jack's released
+  transactions. Exercise explicit allowed, outside-workspace and protected
+  fixture targets, absolute and unresolved relative paths, shell workdir,
+  patch add/update/delete/move (both endpoints), and safe mixed siblings.
+  Preserve exact original patch bytes. A missing model tool attempt is
+  inconclusive, not successful denial. Do not target real system files.
+- Verify cancellation of actual fixture processes, not merely interrupted
+  turn status; confirm no residual test descendants, committed incomplete
+  answers or cross-session attribution. Interrupt a selected subset of six
+  simultaneous sessions while the others complete; verify continuation and
+  backend capacity recovery. Record actual overlap, not just worker count.
+- Check supported app-server configuration and trusted native hook coverage
+  for the installed version, using harmless fixture operations. Determine
+  whether effective cwd, execution environment, tool identity and exact
+  original arguments can be independently bound before execution. Verify
+  denial, absent/failed hook behavior, result and cancellation evidence,
+  including terminal continuation and uncovered tools. Never bypass native
+  trust or sandbox controls, expose pending call data, or supply privileged
+  admission credentials to model-accessible processes.
+- Exercise malformed calls and repeated recoverable failures without
+  discarding useful completed work. Report deterministic contract defects
+  separately from model behavior. Measure throughput, latency and CPU with
+  observed six-session overlap and matched backend settings.
+- Check temporary state removal and unchanged personal configuration.
+  Compare the final candidate's CI failure identities against accepted Main;
+  do not change existing agent behavior to satisfy obsolete prompt tests.
+
+Desktop candidate preparation, during the same campaign:
+
+    python -m Codex.prepare_desktop --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+
+This produces an isolated provider configuration, not a Desktop connection.
+Only use a documented, installed-app-supported configuration selection and
+credential mechanism. Establish whether Desktop actually consumes it without
+changing a personal session, relaxing security or falling back to a remote
+provider. Verify real Responses traffic and runtime identity before claiming
+Desktop inference compatibility. Unsupported selection or inability to
+establish the effective provider is an explicit limitation, not permission
+to overwrite global configuration.
+
+Return one evidence index with the exact revision, per-case classification
+(pass, deterministic defect, inconclusive, unsupported), paths to sanitized
+reports, and Jack-side correlations. Do not expose tokens, raw auth files or
+sensitive diagnostics. An evidence runner's exit zero is not acceptance.
+A missing mandatory executor fact means that capability remains unqualified;
+do not claim native executor enforcement based on inference or represented
+path checks alone. Do not merge automatically.
