@@ -1,0 +1,252 @@
+# Experimental Codex CLI connection
+
+This is an opt-in inference connection (L0), not a qualified Codex executor
+adapter. Existing Pi connections are unchanged. No changes to Kernel stage
+semantics, security gates, agent prompts or backend policy are required.
+
+## Launch
+
+Install stock Codex independently. In Jack, select 4 — Harness Launcher,
+select Codex CLI and enter an existing disposable workspace. Select 1 — Start
+Kernel. Jack starts its secured server child, verifies its exact registered
+runtime and actual listener, and launches the foreground harness automatically.
+Exiting the harness stops that owned server and returns to Jack. Select None
+(server only) in Harness Launcher to use the ordinary server-only mode.
+Server diagnostics are saved to a runtime-specific local log.
+
+The launcher verifies public and authenticated runtime/lane identity before
+starting Codex. It pins the selected virtual model and actual local listener
+using Codex's documented custom Responses provider configuration and CLI
+overrides. It uses HTTP SSE, not WebSockets, and disables unsupported hosted
+web search. The reported context window is passed when known at launch; this is
+not dynamic context synchronization. No automatic cloud/provider fallback is
+configured. Codex receives only the selected Jack API token from Jack, via a
+provider environment key, not argv or a settings file. Stock native sandbox
+and approval mechanisms are not disabled or bypassed.
+
+A unique temporary CODEX_HOME is cleaned up on normal exit or handled launch
+failure, with bounded retries and explicit reporting if native background
+processes still hold files open. This is a clean test session: existing personal settings, login and
+session history are not imported. Project and managed policy may still apply.
+Do not use this connector to bypass stricter organizational or personal
+requirements. A process crash may leave temporary state. A Windows npm shim
+is resolved to the installed Codex JS entrypoint and Node rather than
+interpolating model or workspace values into a batch command. Windows discovery
+also checks the current user's registered OpenAI Codex Appx package when no
+PATH installation is found; ambiguous or inaccessible packages remain undetected.
+
+The native shell environment excludes the selected credential in the temporary
+home as defense in depth; this does not establish credential isolation against
+arbitrary native tools, project hooks or processes. The local endpoint check
+is not remote attestation or a per-request identity guarantee. Do not claim
+that Codex's native tools are gated by Jack at execution time.
+
+## Qualification before expanding scope
+
+1. Record the installed Codex version and confirm real startup with the
+   generated custom provider configuration. Confirm exact model and context
+   length, and observe all inference traffic through Jack /v1/responses.
+   Verify no silent direct-backend/cloud inference on errors or restarts.
+2. Exercise streaming text, function calls and outputs, custom apply_patch
+   calls, multi-turn history, local compaction, cancellation and interrupted
+   streams in a disposable workspace. Test both token and no-token runtimes,
+   actual port fallback and mismatched runtime/lane identity.
+3. Test native sandbox and approval enforcement without weakening either.
+   Inspect the actual PreToolUse/PostToolUse contract, trusted hook
+   configuration, coverage of each native tool, synchronous denial behavior,
+   call identity, results and cancellation before proposing Jack admission.
+   Do not declare verified execution for unobservable or bypassable tools.
+4. Check global Codex configuration and auth files remain unchanged. Confirm
+   temporary state cleanup and distinguish model failures from deterministic
+   adapter defects. Test on Windows first; Linux/macOS and Desktop require
+   separate live verification.
+
+Reference: https://learn.chatgpt.com/docs/config-file/config-reference
+
+## Local live evidence runner
+
+From a fresh clean checkout with stock Codex on PATH and a secured Jack
+runtime already running, use:
+
+    python -m Codex.qualify_cli --manifest PATH_TO_RUNTIME_MANIFEST --output PATH_TO_NEW_PRIVATE_DIRECTORY
+
+Add `--authenticated` for token-protected runtimes; the token is prompted
+without echo and is not passed on the command line. For automation, use
+`--token-from-env` instead and inject `JACK_CODEX_QUAL_TOKEN` into the runner's
+process environment via the host's secret mechanism (not a command-line value
+or persisted configuration). The runner consumes and removes it before child
+launch. Do not log the parent environment. Output must be outside
+the repository, under an existing private parent. Run only on a disposable
+test host or trusted local environment. Each case gets an independent
+workspace and temporary Codex home. Noninteractive approval is set to
+never, with read-only or workspace-write sandbox; no unrestricted sandbox
+or approval escalation is requested. Managed policy remains authoritative.
+
+The runner records version, revision, runtime identity, native JSONL events,
+filesystem checks and global configuration comparison. Raw stderr and events
+may contain sensitive diagnostics: retain locally, review before sharing.
+Exit zero means evidence collection completed, not qualification passed.
+Correlate each case's timestamp and marker with the selected Jack runtime's
+Responses records before awarding L0. A missing tool attempt is inconclusive,
+not successful sandbox denial. Native tool results do not establish L2.
+Timeout stops the run; inspect for surviving descendants before restarting.
+Cancellation, multi-turn/compaction, hook coverage, port fallback and Desktop
+remain separate live cases. No global hook configuration is installed.
+
+Cold context metadata may resolve after the first request. The runner verifies
+runtime/lane/endpoint/model binding separately, records context changes, and
+uses the latest verified context for each new case, not an existing session.
+Residual temporary homes are reported without discarding completed case evidence;
+cleanup remains unqualified until they are removed after native children settle.
+
+## Separate app-server lifecycle probe
+
+The stock app-server stdio protocol provides thread and turn identities and a
+native turn interrupt operation. The opt-in evidence runner uses the same
+local provider settings and temporary home as the CLI connection, explicitly
+requests and checks read-only/no-network and never-approve policy, and never
+answers a server-initiated approval request.
+
+    python -m Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+
+Use `--token-from-env` for a private host-injected qualification token, or omit
+the auth option on an unprotected runtime. This probe waits for a scoped
+streaming delta before requesting interruption, requires the matching native
+terminal event rather than the RPC acknowledgement, then starts a distinct
+follow-up turn in the same thread. Completion winning the interruption race
+is inconclusive, not a Kernel defect. A report is evidence only: correlate
+the interrupted and follow-up markers with Jack-side request cancellation,
+backend slot release and archive state. The probe does not establish
+background process settlement, complete executor admission, trusted hooks,
+or Desktop support. No hook trust bypass or automatic approvals are installed.
+The protocol shape was checked against stock 0.173.0-alpha.4.1; other releases
+require live verification. Unexpected server requests or incompatible
+effective configuration stop the probe without granting authority.
+
+## Consolidated Antigravity qualification
+
+Run the following as one controlled Windows qualification campaign, rather
+than treating each live observation as a separate development milestone.
+Use a fresh checkout of the selected PR revision. Record its exact HEAD,
+installed CLI and Desktop versions, actual Jack runtime/lane/listener and
+effective backend model. Do not change the installed harness or global
+Codex configuration. Keep credentials private and use disposable fixtures.
+
+Use Ling for the rapid and weak-model qualification campaign; reserve Athena
+for demanding implementation and debugging tasks after deterministic
+compatibility is established.
+
+    python -m Codex.qualify_ling --port 8001 --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+
+For Antigravity automation, use the existing private environment injection
+option --token-from-env instead of --authenticated. Install psutil only in
+the test environment, before running. The consolidated runner verifies the
+actual resolved ling-3.0-tiny backend and at least six Jack request slots.
+It collects 30 independent CLI session observations in five waves, then six
+inference-cancellation and six native-process-cancellation observations.
+Each cancellation runner targets its own thread and turn; this is not a
+selective sibling interruption test. The prior selective-interruption evidence
+must be reproduced on the final candidate separately within the same campaign.
+
+Additional campaign cases, using only disposable files and the stock client:
+
+- Verify no-token and authenticated connection, wrong token/identity rejection,
+  actual port fallback, context limits, streaming and nonstreaming, multi-turn
+  continuation and compaction, no unintended direct-backend/provider fallback.
+- Correlate native function/custom calls and results against Jack's released
+  transactions. Exercise explicit allowed, outside-workspace and protected
+  fixture targets, absolute and unresolved relative paths, shell workdir,
+  patch add/update/delete/move (both endpoints), and safe mixed siblings.
+  Preserve exact original patch bytes. A missing model tool attempt is
+  inconclusive, not successful denial. Do not target real system files.
+- Verify cancellation of actual fixture processes, not merely interrupted
+  turn status; confirm no residual test descendants, committed incomplete
+  answers or cross-session attribution. Interrupt a selected subset of six
+  simultaneous sessions while the others complete; verify continuation and
+  backend capacity recovery. Record actual overlap, not just worker count.
+- Check supported app-server configuration and trusted native hook coverage
+  for the installed version, using harmless fixture operations. Determine
+  whether effective cwd, execution environment, tool identity and exact
+  original arguments can be independently bound before execution. Verify
+  denial, absent/failed hook behavior, result and cancellation evidence,
+  including terminal continuation and uncovered tools. Never bypass native
+  trust or sandbox controls, expose pending call data, or supply privileged
+  admission credentials to model-accessible processes.
+- Exercise malformed calls and repeated recoverable failures without
+  discarding useful completed work. Report deterministic contract defects
+  separately from model behavior. Measure throughput, latency and CPU with
+  observed six-session overlap and matched backend settings.
+- Check temporary state removal and unchanged personal configuration.
+  Compare the final candidate's CI failure identities against accepted Main;
+  do not change existing agent behavior to satisfy obsolete prompt tests.
+
+Desktop candidate preparation, during the same campaign:
+
+    python -m Codex.prepare_desktop --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+
+This produces an isolated provider configuration, not a Desktop connection.
+Only use a documented, installed-app-supported configuration selection and
+credential mechanism. Establish whether Desktop actually consumes it without
+changing a personal session, relaxing security or falling back to a remote
+provider. Verify real Responses traffic and runtime identity before claiming
+Desktop inference compatibility. Unsupported selection or inability to
+establish the effective provider is an explicit limitation, not permission
+to overwrite global configuration.
+
+Return one evidence index with the exact revision, per-case classification
+(pass, deterministic defect, inconclusive, unsupported), paths to sanitized
+reports, and Jack-side correlations. Do not expose tokens, raw auth files or
+sensitive diagnostics. An evidence runner's exit zero is not acceptance.
+A missing mandatory executor fact means that capability remains unqualified;
+do not claim native executor enforcement based on inference or represented
+path checks alone. Do not merge automatically.
+
+### Targeted post-remediation Windows qualification
+
+Do not repeat the previously successful 30-session CLI campaign simply to
+qualify the changed release boundary. Use the latest clean candidate,
+restart the selected Ling runtime from that revision, and run one targeted
+security/lifecycle campaign with six slots and private evidence directories.
+
+1. Recover the exact sanitized original shell-call arguments from the earlier
+   security event logs, including requested shell, workdir and environment
+   selector. Replay those shapes against disposable fixtures. Test corrected
+   authorized invocations as well as NEVER, outside-workspace, missing shell,
+   relative targets, permitted mixed siblings and native patch operations.
+   Check Jack's actual release decisions and disk effects independently.
+2. With an isolated authenticated Ling runtime and the host-installed
+   psutil test dependency, run disposable managed Windows sessions using:
+
+       python -m Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated --native-process --owned-windows-session
+
+   Use separate host processes and distinct private evidence directories.
+   For automation use the existing --token-from-env mechanism, never a
+   command-line secret. The flag creates an unnamed Windows Job Object
+   and a trusted bootstrap joins it before launching the stock app-server.
+   It verifies job membership of the actual native fixture and verifies
+   zero remaining job members following closure of the owned session.
+   Force is limited to that job if graceful closure fails. An unsupported
+   nested job or absent fixture membership is not a pass.
+3. Exercise six overlapping sessions and verify selective teardown of
+   three while three independent sibling sessions continue to completion.
+   Record actual overlap, independent thread IDs, scope membership, exact
+   fixture settlement, zero residual job members, preserved sibling work,
+   stable runtime health and no incomplete forensic commits. The synthetic
+   Windows two-job regression is separate from stock Codex live evidence.
+4. Revisit native approval and hook coverage only using supported stock
+   interfaces. If native tools do not reliably consult and obey Jack before
+   effects, mark the executor authority capability unqualified. Do not
+   manufacture effective cwd, privilege credentials or shell attestation.
+   Ordinary represented-mode protection is not full containment.
+5. Return one evidence index, with the exact revision, per-case
+   classifications and sanitized Jack correlations. Keep personal Codex
+   configuration unchanged. Reserve Athena and Desktop work until the
+   deterministic results have been reviewed.
+
+A process_survived_interrupt status remains a native cancellation failure
+even if managed_session_settlement reports successful owned-session closure.
+The managed probe's successful exit qualifies only the observed disposable
+session cleanup. It is not evidence of same-thread continuation after
+teardown, all-process containment, brokered/remote execution coverage, or
+authenticated executor admission. The ordinary CLI launcher and Pi remain
+unchanged. Production session teardown is not enabled.

@@ -2027,6 +2027,7 @@ def _literal_command_statement(
     dialect: str,
     *,
     path_style: str = "windows",
+    native_codex: bool = False,
 ) -> Optional[CommandPathExtraction]:
     words = _literal_shell_words(command, dialect)
     if not words or words[0][0] != words[0][1]:
@@ -2078,6 +2079,23 @@ def _literal_command_statement(
             return result((target,))
 
     if dialect == "powershell":
+        # Stock Codex on Windows can delegate a literal read to CMD.
+        # The generic unknown-command extractor does not recognize ordinary
+        # relative operands, so bind only the exact supported nested form.
+        # No shell is inferred, and no CMD expansion or control syntax is
+        # interpreted. Keep the original command untouched.
+        if (
+            native_codex and path_style == "windows"
+            and name in {"cmd", "cmd.exe"}
+            and len(args) == 3 and args[0].casefold() == "/c"
+            and args[1].casefold() == "type"
+            and operands[0][0] == operands[0][1]
+            and operands[1][0] == operands[1][1]
+            and literal_path(args[2])
+            and not args[2].startswith(("-", "/"))
+            and not any(c in args[2] for c in "&;^!()[]{}`")
+        ):
+            return result((args[2],))
         if (
             name in {"get-item", "gi", "get-content", "gc", "cat", "type",
                      "get-childitem", "gci", "dir", "ls", "test-path", "resolve-path",
@@ -2134,6 +2152,7 @@ def _literal_command_extraction(
     dialect: str,
     *,
     path_style: str = "windows",
+    native_codex: bool = False,
 ) -> Optional[CommandPathExtraction]:
     """Classify independent literal statements without flattening newlines.
 
@@ -2148,7 +2167,9 @@ def _literal_command_extraction(
     for statement in normalized.split("\n"):
         if not statement.strip():
             continue
-        facts = _literal_command_statement(statement, dialect, path_style=path_style)
+        facts = _literal_command_statement(
+            statement, dialect, path_style=path_style, native_codex=native_codex,
+        )
         if facts is None:
             return None
         targets.extend(facts.targets)
@@ -2257,7 +2278,10 @@ def extract_command_paths(
             )
             return replace(tail, targets=tuple(dict.fromkeys((*passive_targets, *tail.targets))))
 
-    literal = _literal_command_extraction(command, dialect, path_style=path_style)
+    literal = _literal_command_extraction(
+        command, dialect, path_style=path_style,
+        native_codex=str(tool_name or "").strip().casefold() in _CODEX_COMMAND_TOOL_NAMES,
+    )
     if literal is not None:
         return literal
 
@@ -2601,6 +2625,7 @@ def authorize_command_tool_call(
     executor_cwd: Optional[str] = None,
     command_dialect: Any = None,
     executor_platform: Optional[str] = None,
+    prioritize_hard_targets: bool = False,
 ) -> PathAuthorizationDecision:
     """Authorize a command capability without pretending to be a full shell parser."""
 
@@ -2638,18 +2663,27 @@ def authorize_command_tool_call(
             "no host-owned command contract applies",
         )
 
+    # Native multi-target commands may contain an independent positive NEVER
+    # target even when another target or the relative base is unresolved.
+    # Preserve the existing Pi/generic contract unless explicitly selected.
+    pending_denial = None
     canonical_cwd = None
     if extraction.uses_executor_cwd:
         if executor_cwd is None:
             if policy.workspace_enabled:
-                return PathAuthorizationDecision(
+                pending_denial = PathAuthorizationDecision(
                     PathAuthorizationOutcome.DENY_AND_CONTINUE,
                     "Workspace Lock requires the executor's actual cwd for this filesystem consequence",
                 )
+                if not prioritize_hard_targets:
+                    return pending_denial
         else:
             cwd_decision = authorize_represented_path(policy, executor_cwd)
             if cwd_decision.outcome is not PathAuthorizationOutcome.ALLOW:
-                return cwd_decision
+                if (not prioritize_hard_targets or
+                        cwd_decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT):
+                    return cwd_decision
+                pending_denial = cwd_decision
             canonical_cwd = cwd_decision.canonical_target
     elif executor_cwd is not None:
         try:
@@ -2682,10 +2716,14 @@ def authorize_command_tool_call(
                 unresolved_shell_operand = True
                 continue
             if policy.workspace_enabled:
-                return PathAuthorizationDecision(
+                denial = PathAuthorizationDecision(
                     PathAuthorizationOutcome.DENY_AND_CONTINUE,
                     "Workspace Lock requires filesystem command targets to be deterministic",
                 )
+                if not prioritize_hard_targets:
+                    return denial
+                if pending_denial is None:
+                    pending_denial = denial
             continue
 
         # Only a single verified read-only command may inspect the default
@@ -2707,15 +2745,21 @@ def authorize_command_tool_call(
                 extraction.dialect or "",
             )
         ):
-            return PathAuthorizationDecision(
+            decision = PathAuthorizationDecision(
                 PathAuthorizationOutcome.DENY_AND_CONTINUE,
                 "default Windows path referenced without a verified mutating operation; "
                 "use a recognized read-only or executable-launch contract",
                 decision.canonical_target,
             )
         if decision.outcome is not PathAuthorizationOutcome.ALLOW:
-            return decision
+            if (not prioritize_hard_targets or
+                    decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT):
+                return decision
+            if pending_denial is None:
+                pending_denial = decision
 
+    if pending_denial is not None:
+        return pending_denial
     if extraction.ambiguous or extraction.error or unresolved_shell_operand:
         if policy.filesystem_protection is FilesystemProtection.REPRESENTED:
             # Parser uncertainty is not a positive policy violation. The
@@ -2754,6 +2798,28 @@ def _codex_requested_shell_dialect(shell: Any) -> Optional[str]:
     return None
 
 
+def _codex_missing_shell_path_intent(command: str) -> bool:
+    """Identify a known filesystem verb needing a shell contract.
+
+    This is a recovery trigger, not a path extraction or executor attestation.
+    Recognize only a literal leading verb or bounded CMD delegation; do not
+    inspect source text, infer an interpreter, or reject unknown commands.
+    """
+    match = re.match(r"^[ \t]*([A-Za-z][A-Za-z0-9.-]*)(?=[ \t]|$)", command)
+    if match is None:
+        return False
+    name = match.group(1).casefold()
+    if name in (_POWERSHELL_PATH_COMMANDS | _BASH_PATH_COMMANDS | {"get-filehash"}):
+        return True
+    if name in {"cmd", "cmd.exe"}:
+        return bool(re.match(
+            r"^[ \t]+(?:(?:/d|/q|/s)[ \t]+)*/c[ \t]+"
+            r"(?:type|dir|del|erase|copy|move|md|rd)(?=[ \t]|$)",
+            command[match.end():], re.IGNORECASE,
+        ))
+    return False
+
+
 def _authorize_codex_command(
     policy: RuntimePathPolicy,
     call: Any,
@@ -2777,6 +2843,19 @@ def _authorize_codex_command(
     if not isinstance(args, dict):
         return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
             "no determinate native command arguments"), False
+
+    # An explicit environment selector is not evidence of local execution.
+    # Do not resolve its paths against this host's workspace or report local
+    # coverage. Ordinary bounded mode preserves native execution; an active
+    # workspace policy requires a known base, as with native image/patch.
+    if args.get("environment_id") is not None:
+        if policy.workspace_enabled:
+            return PathAuthorizationDecision(
+                PathAuthorizationOutcome.DENY_AND_CONTINUE,
+                "workspace membership cannot be established: command executor environment unknown",
+            ), True
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native command executor environment unknown; no coverage claimed"), False
 
     proposed = args.get("workdir")
     cwd = executor_cwd
@@ -2802,6 +2881,7 @@ def _authorize_codex_command(
         command_decision = authorize_command_tool_call(
             policy, call, executor_cwd=cwd, command_dialect=dialect,
             executor_platform=executor_platform,
+            prioritize_hard_targets=True,
         )
         if command_decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
             return command_decision, True
@@ -2809,12 +2889,172 @@ def _authorize_codex_command(
         return directory_decision, True
     if command_decision is not None:
         return command_decision, True
+    command, _ = _command_text_from_arguments(arguments)
+    if policy.workspace_enabled and command and _codex_missing_shell_path_intent(command):
+        # Recover a missing shell contract for a positively recognized
+        # filesystem command form, not for every unclassified invocation.
+        # Represented-only mode preserves unknown developer commands and
+        # harmless output. Neither is a claim of OS containment.
+        # Do not infer an interpreter or manufacture a hard interruption.
+        return PathAuthorizationDecision(
+            PathAuthorizationOutcome.DENY_AND_CONTINUE,
+            "Workspace Lock requires command semantics: native command shell is not established",
+        ), True
     if directory_decision is not None:
         return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
             "native command workdir checked; shell semantics are not established",
             directory_decision.canonical_target), True
     return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
         "native command shell and cwd contract unavailable; no coverage claimed"), False
+
+
+def extract_native_patch_targets(arguments: Any) -> StructuredToolPathExtraction:
+    """Recognize represented targets in the native Responses patch surrogate.
+
+    This is a bounded target reader, not a replacement for the Codex parser.
+    Preserve the original text and leave patch application/validation to Codex.
+    Context and added/removed source lines are never file directives.
+    """
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except (ValueError, TypeError, RecursionError):
+        args = None
+    if not isinstance(args, dict) or set(args) != {"input"} or not isinstance(args["input"], str):
+        return StructuredToolPathExtraction(True, error="native patch representation unavailable")
+
+    lines = args["input"].strip().split("\n")
+    # Rust lines() accepts CRLF, not Unicode line/paragraph separators.
+    lines = [line.removesuffix("\r") for line in lines]
+    # Native Codex also accepts the documented lenient EOF wrapper.
+    if (len(lines) >= 4 and lines[0] in ("<<EOF", "<<'EOF'", '<<"EOF"')
+            and lines[-1].endswith("EOF")):
+        lines = lines[1:-1]
+    if len(lines) < 2 or lines[0].strip() != "*** Begin Patch" or lines[-1].strip() != "*** End Patch":
+        return StructuredToolPathExtraction(True, error="native patch boundaries unavailable")
+
+    targets = []
+    mode = None
+    move_allowed = False
+    incomplete = False
+    for line in lines[1:-1]:
+        if mode == "update" and move_allowed and line.startswith("*** Move to: "):
+            target = line[len("*** Move to: "):]
+            if not target.strip():
+                incomplete = True
+                break
+            targets.append(target)
+            move_allowed = False
+            continue
+        move_allowed = False
+        if mode == "add" and line.startswith("+"):
+            continue
+        if mode == "update" and (
+            line.startswith((" ", "+", "-"))
+            or line in ("", "@@", "*** End of File")
+            or line.startswith("@@ ")
+        ):
+            continue
+        if not line.strip():
+            continue
+
+        # A remote/alternate environment selector is not a local path fact.
+        # Do not claim local authority over its operations.
+        if line.strip().startswith("*** Environment ID:"):
+            return StructuredToolPathExtraction(
+                True, error="native patch environment is not established")
+
+        header = line.strip()
+        found = False
+        for marker, operation in (
+            ("*** Add File: ", "add"),
+            ("*** Delete File: ", "delete"),
+            ("*** Update File: ", "update"),
+        ):
+            if header.startswith(marker):
+                target = header[len(marker):]
+                if target.strip():
+                    targets.append(target)
+                    mode = operation
+                    move_allowed = operation == "update"
+                    found = True
+                break
+        if not found:
+            # Stop at an unknown grammar boundary rather than treating
+            # arbitrary following lines as directives or claiming coverage.
+            incomplete = True
+            break
+
+    return StructuredToolPathExtraction(
+        True, tuple(targets),
+        error="native patch target coverage incomplete" if incomplete else None,
+    )
+
+
+def _authorize_native_patch(
+    policy: RuntimePathPolicy, arguments: Any, *, executor_cwd: Optional[str],
+) -> Tuple[PathAuthorizationDecision, bool]:
+    extraction = extract_native_patch_targets(arguments)
+    denied = None
+    covered = not extraction.error
+    # A positive NEVER target wins over an ordinary denial anywhere in the
+    # same native operation. Never split or rewrite the original patch.
+    for target in extraction.targets:
+        decision = authorize_represented_path(
+            policy, target, executor_cwd=executor_cwd,
+        )
+        if decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
+            return decision, True
+        if decision.outcome is PathAuthorizationOutcome.DENY_AND_CONTINUE:
+            if denied is None:
+                denied = decision
+        if decision.canonical_target is None:
+            covered = False
+        elif decision.outcome is PathAuthorizationOutcome.ALLOW:
+            facts = inspect_represented_path(
+                policy, target, executor_cwd=executor_cwd,
+            )
+            if not facts.deterministic:
+                covered = False
+    if denied is not None:
+        return denied, True
+    if extraction.error and policy.workspace_enabled:
+        return PathAuthorizationDecision(
+            PathAuthorizationOutcome.DENY_AND_CONTINUE,
+            "workspace membership cannot be established: native patch target coverage incomplete",
+        ), True
+    return PathAuthorizationDecision(
+        PathAuthorizationOutcome.ALLOW,
+        "native patch represented targets authorized" if covered else
+        "native patch target authority incomplete; no full coverage claimed",
+    ), covered
+
+
+def _authorize_native_image_read(
+    policy: RuntimePathPolicy, arguments: Any, *, executor_cwd: Optional[str],
+) -> Tuple[PathAuthorizationDecision, bool]:
+    """Check the represented file, not image contents or native execution."""
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except (ValueError, TypeError, RecursionError):
+        args = None
+    if (not isinstance(args, dict) or not isinstance(args.get("path"), str)
+            or not args["path"].strip()):
+        # Leave ordinary native argument errors to the native tool.
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native image path unavailable; no coverage claimed"), False
+    if args.get("environment_id") is not None:
+        if policy.workspace_enabled:
+            return PathAuthorizationDecision(PathAuthorizationOutcome.DENY_AND_CONTINUE,
+                "workspace membership cannot be established: image executor environment unknown"), True
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native image executor environment unknown; no coverage claimed"), False
+    decision = authorize_represented_path(
+        policy, args["path"], executor_cwd=executor_cwd,
+    )
+    if decision.outcome is not PathAuthorizationOutcome.ALLOW:
+        return decision, True
+    facts = inspect_represented_path(policy, args["path"], executor_cwd=executor_cwd)
+    return decision, facts.deterministic
 
 
 def authorize_executor_tool_call(
@@ -2846,6 +3086,21 @@ def authorize_executor_tool_call(
         )
 
     function = call.get("function") if isinstance(call, dict) else None
+    if isinstance(function, dict) and function.get("name") == "view_image":
+        return _authorize_native_image_read(
+            policy, function.get("arguments"), executor_cwd=executor_cwd,
+        )
+    if isinstance(function, dict) and function.get("name") == "write_stdin":
+        # An opaque process-session ID and input bytes cannot establish
+        # the live process identity, current directory or active interpreter.
+        # A request-wide dialect must never convert terminal input into
+        # a supposedly verified new command. Native Codex remains in charge.
+        return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
+            "native terminal continuation; process-session authority not established"), False
+    if isinstance(function, dict) and function.get("name") == "apply_patch":
+        return _authorize_native_patch(
+            policy, function.get("arguments"), executor_cwd=executor_cwd,
+        )
     if isinstance(function, dict) and str(function.get("name") or "").strip().casefold() in _CODEX_COMMAND_TOOL_NAMES:
         return _authorize_codex_command(
             policy, call, executor_cwd=executor_cwd, command_dialect=command_dialect,

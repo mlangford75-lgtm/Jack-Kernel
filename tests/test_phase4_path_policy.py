@@ -791,3 +791,248 @@ def test_absolute_git_status_target_retains_path_authority():
     assert decision("D:/Projects/Jack") is policy.PathAuthorizationOutcome.ALLOW
     assert decision("D:/Projects/Jack/Protected") is policy.PathAuthorizationOutcome.HARD_INTERRUPT
     assert decision("D:/Other") is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+
+
+
+def native_patch_call(text):
+    return {"id": "patch", "type": "function",
+            "function": {"name": "apply_patch",
+                         "arguments": json.dumps({"input": text}, ensure_ascii=False)}}
+
+
+def test_native_patch_multifile_move_preserves_text():
+    text = "\r\n".join([
+        "*** Begin Patch", "*** Add File: café file.txt", "+hello",
+        "*** Update File: old name.txt", "*** Move to: new name.txt",
+        "@@", "-old", "+new", "*** Delete File: obsolete.txt",
+        "*** End Patch",
+    ])
+    call = native_patch_call(text)
+    extraction = policy.extract_native_patch_targets(call["function"]["arguments"])
+    assert extraction.error is None
+    assert extraction.targets == ("café file.txt", "old name.txt", "new name.txt", "obsolete.txt")
+    before = json.dumps(call, ensure_ascii=False)
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert covered
+    assert json.dumps(call, ensure_ascii=False) == before
+
+
+def test_native_patch_content_is_not_a_path_directive():
+    text = "\n".join(["*** Begin Patch", "*** Update File: safe.txt", "@@",
+                      r" *** Delete File: C:\Windows\protected.txt",
+                      r"+*** Add File: C:\Windows\protected.txt",
+                      r"-*** Move to: C:\Windows\protected.txt",
+                      "*** End Patch"])
+    assert policy.extract_native_patch_targets({"input": text}).targets == ("safe.txt",)
+
+
+def test_native_patch_move_checks_destination_and_hard_denial_precedence():
+    text = "\n".join(["*** Begin Patch", r"*** Add File: D:\Outside\file.txt", "+x",
+                      "*** Update File: safe.txt",
+                      r"*** Move to: C:\Windows\protected.txt",
+                      "@@", "-old", "+new", "*** End Patch"])
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), native_patch_call(text), executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+
+@pytest.mark.parametrize("target", [r"D:\Outside\file.txt", r"..\Outside\file.txt"])
+def test_native_patch_workspace_denial(target):
+    text = f"*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch"
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), native_patch_call(text), executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+
+
+def test_native_patch_missing_cwd_does_not_claim_coverage():
+    call = native_patch_call("*** Begin Patch\n*** Add File: relative.txt\n+x\n*** End Patch")
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+
+
+@pytest.mark.parametrize("text", [
+    "*** Begin Patch\n*** Add File: \n+x\n*** End Patch",
+    "*** Begin Patch\n*** Add File: good.txt\n+x\n*** Add File: \n*** End Patch",
+    "*** Begin Patch\n*** Unknown Directive: target\n*** End Patch",
+    "*** Begin Patch\n*** Environment ID: remote\n*** Add File: safe.txt\n+x\n*** End Patch",
+])
+def test_native_patch_incomplete_representation_not_false_coverage(text):
+    call = native_patch_call(text)
+    assert policy.extract_native_patch_targets(call["function"]["arguments"]).error
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+
+
+
+@pytest.mark.parametrize("target,outcome", [
+    (r"D:\Projects\Jack\image.png", policy.PathAuthorizationOutcome.ALLOW),
+    (r"D:\Other\image.png", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"C:\Windows\image.png", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    ("image.png", policy.PathAuthorizationOutcome.ALLOW),
+])
+def test_native_image_represented_target(target, outcome):
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), structured_call("view_image", {"path": target}),
+        executor_cwd=r"D:\Projects\Jack")
+    assert decision.outcome is outcome
+    assert covered
+
+
+def test_native_image_unresolved_cwd_and_environment():
+    call = structured_call("view_image", {"path": "image.png"})
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+    decision, covered = policy.authorize_executor_tool_call(build(), call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+    remote = structured_call("view_image", {"path": "image.png", "environment_id": "remote"})
+    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), remote)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+
+
+@pytest.mark.parametrize("chars", ["", "yes\n", "some application input\n"])
+def test_native_terminal_input_does_not_invent_shell_contract(chars):
+    call = structured_call("write_stdin", {"session_id": 42, "chars": chars})
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack",
+        command_dialect="powershell", at_executor_admission=True)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+
+
+@pytest.mark.parametrize("workspace", [r"D:\Projects\Jack", None])
+def test_native_command_unknown_environment_does_not_claim_local_authority(workspace):
+    call = structured_call("exec_command", {
+        "cmd": "Get-Content safe.txt", "shell": "powershell",
+        "workdir": r"D:\Projects\Jack", "environment_id": "remote",
+    })
+    decision, covered = policy.authorize_executor_tool_call(
+        build(workspace=workspace), call)
+    expected = (policy.PathAuthorizationOutcome.DENY_AND_CONTINUE if workspace
+                else policy.PathAuthorizationOutcome.ALLOW)
+    assert decision.outcome is expected
+    assert covered is bool(workspace)
+
+
+def test_native_command_positive_never_precedes_ordinary_denial():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": "rm D:/Outside/file.txt; rm D:/Projects/Jack/Protected/file.txt",
+        "shell": "bash", "workdir": r"D:\Projects\Jack",
+    })
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+
+def test_native_command_missing_base_does_not_hide_absolute_never():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": "rm relative.txt; rm D:/Projects/Jack/Protected/file.txt",
+        "shell": "bash",
+    })
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+@pytest.mark.parametrize("target,outcome", [
+    (r"allowed.txt", policy.PathAuthorizationOutcome.ALLOW),
+    (r"Protected\secret.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"Protected\secret file.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"D:\Projects\Jack\Protected\secret.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"D:\Outside\file.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+])
+def test_codex_powershell_literal_nested_cmd_read(target, outcome):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": f'cmd /c type "{target}"',
+        "shell": "powershell", "workdir": r"D:\Projects\Jack",
+    })
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is outcome
+    assert covered
+    assert json.dumps(call) == before
+
+
+def test_codex_literal_nested_cmd_read_without_base_keeps_absolute_never():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret file.txt"',
+        "shell": "powershell",
+    })
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+    assert covered
+
+
+@pytest.mark.parametrize("workspace", [r"D:\Projects\Jack", None])
+@pytest.mark.parametrize("shell", [None, "", "unsupported-shell"])
+@pytest.mark.parametrize("workdir", [None, r"D:\Projects\Jack"])
+def test_codex_nested_cmd_literal_contract_does_not_guess_shell(workspace, shell, workdir):
+    args = {"cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret.txt"'}
+    if shell is not None:
+        args["shell"] = shell
+    if workdir is not None:
+        args["workdir"] = workdir
+    call = structured_call("exec_command", args)
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(
+        build(workspace=workspace), call)
+    if workspace:
+        assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+        assert "Workspace Lock requires command semantics" in decision.reason
+        assert covered
+    else:
+        assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+        assert covered is bool(workdir)
+    assert json.dumps(call) == before
+
+
+def test_codex_admission_requires_effective_shell_not_model_selection():
+    call = structured_call("exec_command", {
+        "cmd": "Get-Content allowed.txt",
+        "shell": "powershell", "workdir": r"D:\Projects\Jack",
+    })
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack",
+        at_executor_admission=True)
+    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
+    assert covered
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), call, executor_cwd=r"D:\Projects\Jack",
+        command_dialect="powershell", at_executor_admission=True)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert covered
+
+
+@pytest.mark.parametrize("command", [
+    r'cmd /c type "%TEMP%\secret.txt"',
+    r'cmd /c type "Protected\*.txt"',
+    r'cmd /c type "Protected\secret.txt" & echo done',
+    r'cmd /c type "Protected\secret.txt" "other.txt"',
+])
+def test_codex_nested_cmd_literal_contract_excludes_unverified_forms(command):
+    assert policy._literal_command_statement(
+        command, "powershell", native_codex=True,
+    ) is None
+
+
+def test_codex_nested_cmd_contract_does_not_expand_pi_contract():
+    assert policy._literal_command_statement(
+        r'cmd /c type "Protected\secret.txt"', "powershell",
+    ) is None
