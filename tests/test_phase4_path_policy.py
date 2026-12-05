@@ -1081,3 +1081,61 @@ def test_codex_omitted_workdir_checks_supplied_executor_context(cwd, expected):
     )
     assert decision.outcome is expected
     assert covered
+
+
+
+@pytest.mark.parametrize("tool", ["apply_patch", "view_image"])
+@pytest.mark.parametrize("target,expected", [
+    (r"D:\Projects\Jack\allowed.txt", policy.PathAuthorizationOutcome.ALLOW),
+    (r"D:\Other\outside.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"D:\Projects\Jack\Protected\fixture.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    ("relative.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+])
+def test_native_absolute_target_independent_of_invalid_base(tool, target, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    if tool == "apply_patch":
+        call = native_patch_call("\n".join([
+            "*** Begin Patch", "*** Add File: " + target, "+fixture", "*** End Patch",
+        ]))
+    else:
+        call = structured_call(tool, {"path": target})
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(
+        active, call, executor_cwd="unresolved-relative-base",
+    )
+    assert decision.outcome is expected
+    assert covered
+    assert json.dumps(call) == before
+
+
+def test_native_patch_unresolved_relative_source_does_not_hide_absolute_never():
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = native_patch_call("\n".join([
+        "*** Begin Patch", "*** Update File: relative.txt",
+        r"*** Move to: D:\Projects\Jack\Protected\fixture.txt",
+        "@@", "-before", "+after", "*** End Patch",
+    ]))
+    decision, covered = policy.authorize_executor_tool_call(
+        active, call, executor_cwd="unresolved-relative-base",
+    )
+    assert covered
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+
+
+@pytest.mark.parametrize("workdir,expected", [
+    (r"D:\Projects\Jack", policy.PathAuthorizationOutcome.ALLOW),
+    (r"D:\Other", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"D:\Projects\Jack\Protected", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    ("relative-dir", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+])
+def test_codex_explicit_workdir_independent_of_invalid_base(workdir, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": "Get-Content -LiteralPath 'fixture.txt'",
+        "shell": "powershell", "workdir": workdir,
+    })
+    decision, covered = policy.authorize_executor_tool_call(
+        active, call, executor_cwd="unresolved-relative-base",
+    )
+    assert covered
+    assert decision.outcome is expected

@@ -5787,10 +5787,17 @@ def _phase4_partition_structured_tool_calls(
                 # modifying the freeform patch or the original command.
                 correction = "Correct the invocation with an explicit authorized target if needed. "
                 if function_name == "exec_command":
-                    correction += (
-                        "For a relative native command, use a known authorized absolute workdir "
-                        "and the supported shell for the intended command. Do not guess the workdir. "
-                    )
+                    if reason_code == "COMMAND_CONTRACT_AMBIGUOUS":
+                        correction += (
+                            "Set exec_command's shell argument explicitly to the supported "
+                            "interpreter for the intended command, including absolute-path commands. "
+                            "Preserve the command if it is already correct. "
+                        )
+                    else:
+                        correction += (
+                            "For a relative native command, use a known authorized absolute workdir "
+                            "and the supported shell for the intended command. Do not guess the workdir. "
+                        )
                 elif function_name == "apply_patch":
                     correction += (
                         "Use explicit authorized absolute file directive paths, including move destinations, "

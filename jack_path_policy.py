@@ -2837,6 +2837,27 @@ def _codex_missing_shell_path_intent(command: str) -> bool:
     return False
 
 
+def _native_target_base(
+    policy: RuntimePathPolicy, target: Any, executor_cwd: Optional[str],
+) -> Optional[str]:
+    """Do not let an invalid optional base conceal an independent absolute target.
+
+    Preserve the normal path gate and retain the invalid base for dependent
+    targets. This is a lexical fact, not evidence of the effective executor.
+    """
+    if executor_cwd is None:
+        return None
+    try:
+        policy.normalize(executor_cwd)
+    except RepresentedPathError:
+        try:
+            policy.normalize(target)
+        except RepresentedPathError:
+            return executor_cwd
+        return None
+    return executor_cwd
+
+
 def _authorize_codex_command(
     policy: RuntimePathPolicy,
     call: Any,
@@ -2885,7 +2906,8 @@ def _authorize_codex_command(
         cwd = directory_decision.canonical_target
     elif isinstance(proposed, str) and proposed.strip():
         directory_decision = authorize_represented_path(
-            policy, proposed, executor_cwd=executor_cwd,
+            policy, proposed,
+            executor_cwd=_native_target_base(policy, proposed, executor_cwd),
             defer_relative_without_executor=not policy.workspace_enabled and executor_cwd is None,
         )
         cwd = directory_decision.canonical_target
@@ -3019,8 +3041,9 @@ def _authorize_native_patch(
     # A positive NEVER target wins over an ordinary denial anywhere in the
     # same native operation. Never split or rewrite the original patch.
     for target in extraction.targets:
+        target_base = _native_target_base(policy, target, executor_cwd)
         decision = authorize_represented_path(
-            policy, target, executor_cwd=executor_cwd,
+            policy, target, executor_cwd=target_base,
         )
         if decision.outcome is PathAuthorizationOutcome.HARD_INTERRUPT:
             return decision, True
@@ -3031,7 +3054,7 @@ def _authorize_native_patch(
             covered = False
         elif decision.outcome is PathAuthorizationOutcome.ALLOW:
             facts = inspect_represented_path(
-                policy, target, executor_cwd=executor_cwd,
+                policy, target, executor_cwd=target_base,
             )
             if not facts.deterministic:
                 covered = False
@@ -3068,12 +3091,13 @@ def _authorize_native_image_read(
                 "workspace membership cannot be established: image executor environment unknown"), True
         return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,
             "native image executor environment unknown; no coverage claimed"), False
+    target_base = _native_target_base(policy, args["path"], executor_cwd)
     decision = authorize_represented_path(
-        policy, args["path"], executor_cwd=executor_cwd,
+        policy, args["path"], executor_cwd=target_base,
     )
     if decision.outcome is not PathAuthorizationOutcome.ALLOW:
         return decision, True
-    facts = inspect_represented_path(policy, args["path"], executor_cwd=executor_cwd)
+    facts = inspect_represented_path(policy, args["path"], executor_cwd=target_base)
     return decision, facts.deterministic
 
 
