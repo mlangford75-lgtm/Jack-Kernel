@@ -10,7 +10,12 @@ Install stock Codex independently. In Jack, select 4 — Harness Launcher,
 select Codex CLI and enter an existing disposable workspace. Select 1 — Start
 Kernel. Jack starts its secured server child, verifies its exact registered
 runtime and actual listener, and launches the foreground harness automatically.
-Exiting the harness stops that owned server and returns to Jack. Select None
+On Windows, Pi and Codex CLI open in a separate PowerShell console from Jack;
+the launcher waits for the harness and retains its existing server lifecycle.
+Codex receives its native argument vector through a fixed PowerShell host
+without evaluating argument values as script source. Non-Windows launch
+behavior is unchanged. Exiting the harness stops that owned server and returns
+to Jack. Select None
 (server only) in Harness Launcher to use the ordinary server-only mode.
 Server diagnostics are saved to a runtime-specific local log.
 

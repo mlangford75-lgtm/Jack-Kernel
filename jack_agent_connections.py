@@ -253,7 +253,8 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
                 "-Model", runtime.model, "-Workspace", str(workspace),
                 "-JackRuntimeRegistryDir", str(registry),
                 "-PiExecutable", installation.executable]
-        return subprocess.run(args, cwd=workspace, env=env, check=False).returncode
+        return subprocess.run(args, cwd=workspace, env=env, check=False,
+                              creationflags=subprocess.CREATE_NEW_CONSOLE).returncode
 
     with tempfile.TemporaryDirectory(prefix="jack-pi-") as temporary:
         root = Path(temporary)
@@ -502,6 +503,34 @@ def _codex_session_home(prefix: str = "jack-codex-"):
                       f"errno={failure[1]}", file=sys.stderr)
 
 
+# Fixed PowerShell source, not assembled from executable paths or arguments.
+# ProcessStartInfo passes the already-quoted native argument string directly
+# to Windows, avoiding PowerShell 5.1's native argument re-quoting.
+_CODEX_CONSOLE_SCRIPT = (
+    "$ErrorActionPreference = 'Stop'; "
+    "$start = New-Object System.Diagnostics.ProcessStartInfo; "
+    "$start.FileName = $env:JACK_HARNESS_EXECUTABLE; "
+    "$start.Arguments = $env:JACK_HARNESS_ARGUMENTS; "
+    "Remove-Item Env:JACK_HARNESS_EXECUTABLE,Env:JACK_HARNESS_ARGUMENTS; "
+    "$start.UseShellExecute = $false; "
+    "$start.WorkingDirectory = [Environment]::CurrentDirectory; "
+    "$child = [Diagnostics.Process]::Start($start); "
+    "try { $child.WaitForExit(); $code = $child.ExitCode } "
+    "finally { $child.Dispose() }; exit $code"
+)
+
+
+def _windows_codex_console(command: list[str], env: dict[str, str]):
+    """Prepare a separate PowerShell host without evaluating native argv."""
+    shell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if not shell:
+        raise ValueError("A Windows PowerShell launcher is unavailable.")
+    child_env = dict(env)
+    child_env["JACK_HARNESS_EXECUTABLE"] = command[0]
+    child_env["JACK_HARNESS_ARGUMENTS"] = subprocess.list2cmdline(command[1:])
+    return [shell, "-NoProfile", "-Command", _CODEX_CONSOLE_SCRIPT], child_env
+
+
 def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
                  workspace: Path, token: str) -> int:
     """Experimental inference connection, not a verified executor adapter.
@@ -528,12 +557,17 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
         print("Codex connection: inference and represented-path checks only. "
               "Native executor admission is not qualified; Codex sandbox and approvals remain in charge.",
               flush=True)
+        native_command = command + overrides
+        if os.name == "nt":
+            native_command, env = _windows_codex_console(native_command, env)
         if os.environ.get("JACK_CODEX_OWNED_SESSION") == "1":
             if os.name != "nt":
                 raise RuntimeError("Owned Codex foreground sessions require Windows")
-            return _run_owned_codex_foreground(command + overrides, workspace, env)
-        return subprocess.run(command + overrides, cwd=workspace,
-                              env=env, check=False).returncode
+            return _run_owned_codex_foreground(native_command, workspace, env)
+        console = ({"creationflags": subprocess.CREATE_NEW_CONSOLE}
+                   if os.name == "nt" else {})
+        return subprocess.run(native_command, cwd=workspace,
+                              env=env, check=False, **console).returncode
 
 
 def _run_owned_codex_foreground(command, workspace, env):
@@ -700,8 +734,8 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
     env = dict(server_env)
     env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
                 "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
-    # Keep the foreground harness in the current terminal. The serving child
-    # gets a separate signal group so Ctrl+C in a harness does not stop Jack.
+    # Windows harnesses open a separate PowerShell console. Keep the serving
+    # child's independent signal group and existing ownership lifecycle.
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
              if os.name == "nt" else {"start_new_session": True})
     log_path = registry / (runtime_id + ".log")

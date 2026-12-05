@@ -196,15 +196,16 @@ class WindowsSessionScope:
                 stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
 
     def launch_foreground(self, command, *, cwd, env):
-        """Start an opt-in foreground stock CLI using its existing console.
+        """Start an opt-in foreground stock CLI in a separate console.
 
-        No console capture, replacement shell, or automatic fallback outside
-        the owned job. Stock interactive-console compatibility requires live
-        qualification separately from the redirected app-server probe.
+        The trusted bootstrap joins the job before starting the PowerShell
+        host and native CLI. No fallback outside the owned job. Interactive
+        console compatibility still requires separate live qualification.
         """
         with self._bootstrap_arguments(command) as (args, startup):
             return subprocess.Popen(
-                args, cwd=cwd, env=env, startupinfo=startup, close_fds=True)
+                args, cwd=cwd, env=env, startupinfo=startup, close_fds=True,
+                creationflags=subprocess.CREATE_NEW_CONSOLE)
 
     def settle_foreground(self, process, report):
         """Bound cleanup after exit or an explicit interruption of this session.

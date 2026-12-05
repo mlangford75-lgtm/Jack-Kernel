@@ -142,7 +142,9 @@ def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
         "jack-test", "lane-test", "127.0.0.1", 8123, "jack-test-model")
     seen = []
 
-    def run(args, *, cwd, env, check):
+    def run(args, *, cwd, env, check, **kwargs):
+        assert kwargs == ({"creationflags": connections.subprocess.CREATE_NEW_CONSOLE}
+                          if connections.os.name == "nt" else {})
         assert cwd == workspace
         assert not check
         assert env["JACK_PI_JACK_TOKEN"] == "selected-token"
@@ -218,6 +220,28 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
         if "debug" in args:
             assert "JACK_CODEX_API_TOKEN" not in env
             return SimpleNamespace(returncode=0, stdout='{"models":[]}')
+        if connections.os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            assert kwargs == {"creationflags": connections.subprocess.CREATE_NEW_CONSOLE}
+            assert args[1:] == ["-NoProfile", "-Command", connections._CODEX_CONSOLE_SCRIPT]
+            assert env["JACK_HARNESS_EXECUTABLE"] == str(executable.resolve())
+            # Parse Windows argv using the OS parser, not a POSIX shell.
+            parse = ctypes.windll.shell32.CommandLineToArgvW
+            parse.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+            parse.restype = ctypes.POINTER(wintypes.LPWSTR)
+            count = ctypes.c_int()
+            argv = parse("codex " + env["JACK_HARNESS_ARGUMENTS"], ctypes.byref(count))
+            assert argv
+            try:
+                args = [str(executable.resolve()), *[argv[i] for i in range(1, count.value)]]
+            finally:
+                free = ctypes.windll.kernel32.LocalFree
+                free.argtypes = [ctypes.c_void_p]
+                free.restype = ctypes.c_void_p
+                free(argv)
+        else:
+            assert not kwargs
         assert args[0] == str(executable.resolve())
         assert cwd == workspace and not check
         assert all(a == "-c" for a in args[1::2])
@@ -292,7 +316,7 @@ def test_codex_cleanup_after_failed_launch(monkeypatch, tmp_path):
     executable.touch()
     runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
     homes = []
-    def fail(args, *, cwd, env, check):
+    def fail(args, *, cwd, env, check, **kwargs):
         homes.append(Path(env["CODEX_HOME"]))
         raise OSError("test launch failure")
     monkeypatch.setattr(connections.subprocess, "run", fail)
@@ -655,6 +679,8 @@ def test_owned_foreground_mode_is_explicit_and_not_forwarded(monkeypatch, tmp_pa
     def owned(command, cwd, env):
         assert "JACK_CODEX_OWNED_SESSION" not in env
         assert cwd == tmp_path
+        assert command[1:] == ["-NoProfile", "-Command", connections._CODEX_CONSOLE_SCRIPT]
+        assert env["JACK_HARNESS_EXECUTABLE"] == str(executable.resolve())
         calls.append(command)
         return 7
 
@@ -750,3 +776,27 @@ def test_optional_codex_catalog_failure_preserves_local_inference(monkeypatch, t
     assert "using native fallback metadata" in capsys.readouterr().out
     if failure == "existing":
         assert path.read_text(encoding="utf-8") == "untrusted existing catalog"
+
+
+
+def test_windows_codex_console_uses_fixed_source_and_private_environment(monkeypatch):
+    monkeypatch.setattr(connections.shutil, "which", lambda name: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+    command = [r"C:\Program Files\codex.exe", "-c", 'model="quoted $name; $(other)"', ""]
+    env = {"JACK_CODEX_API_TOKEN": "private-fixture-token", "CODEX_HOME": "session"}
+    args, wrapped = connections._windows_codex_console(command, env)
+    assert args[1:] == ["-NoProfile", "-Command", connections._CODEX_CONSOLE_SCRIPT]
+    assert wrapped["JACK_HARNESS_EXECUTABLE"] == command[0]
+    assert wrapped["JACK_HARNESS_ARGUMENTS"] == connections.subprocess.list2cmdline(command[1:])
+    assert wrapped["JACK_CODEX_API_TOKEN"] == env["JACK_CODEX_API_TOKEN"]
+    assert env == {"JACK_CODEX_API_TOKEN": "private-fixture-token", "CODEX_HOME": "session"}
+    assert "private-fixture-token" not in " ".join(args)
+    assert "private-fixture-token" not in wrapped["JACK_HARNESS_ARGUMENTS"]
+    assert command[2] not in args[-1]
+    assert "Remove-Item Env:JACK_HARNESS_EXECUTABLE,Env:JACK_HARNESS_ARGUMENTS" in args[-1]
+    assert "$start.UseShellExecute = $false" in args[-1]
+
+
+def test_windows_codex_console_missing_shell_is_explicit(monkeypatch):
+    monkeypatch.setattr(connections.shutil, "which", lambda name: None)
+    with pytest.raises(ValueError, match="PowerShell launcher is unavailable"):
+        connections._windows_codex_console(["codex"], {})
