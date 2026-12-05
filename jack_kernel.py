@@ -5782,12 +5782,28 @@ def _phase4_partition_structured_tool_calls(
                 "WORKSPACE_MEMBERSHIP_UNRESOLVED",
                 "INVALID_REPRESENTED_PATH",
             }:
+                # Native Codex has no qualified effective-cwd channel. Help
+                # correct represented targets without guessing a base or
+                # modifying the freeform patch or the original command.
+                correction = "Correct the invocation with an explicit authorized target if needed. "
+                if function_name == "exec_command":
+                    correction += (
+                        "For a relative native command, use a known authorized absolute workdir "
+                        "and the supported shell for the intended command. Do not guess the workdir. "
+                    )
+                elif function_name == "apply_patch":
+                    correction += (
+                        "Use explicit authorized absolute file directive paths, including move destinations, "
+                        "if the installed native patch tool supports them. Preserve patch content. "
+                    )
+                elif function_name == "view_image":
+                    correction += "Use the known authorized absolute image path. "
                 errors.append(
                     f"tool call {index}: Restricted Paths / Workspace Lock "
                     f"could not establish path authority ({reason_code}); "
                     "no forbidden target was established by this check. "
-                    "Correct the invocation with an explicit authorized target if needed. "
-                    "Never seek alternate access to a restricted target."
+                    + correction
+                    + "Never seek alternate access to a restricted target."
                 )
                 continue
             errors.append(
