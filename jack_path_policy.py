@@ -2079,23 +2079,32 @@ def _literal_command_statement(
             return result((target,))
 
     if dialect == "powershell":
-        # Stock Codex on Windows can delegate a literal read to CMD.
-        # The generic unknown-command extractor does not recognize ordinary
-        # relative operands, so bind only the exact supported nested form.
-        # No shell is inferred, and no CMD expansion or control syntax is
-        # interpreted. Keep the original command untouched.
+        # Stock Codex on Windows can delegate literal filesystem verbs
+        # to CMD. Extend the established one-operand type contract only
+        # to exact built-in forms, including both copy/move endpoints.
+        # Do not interpret switches, concatenated copy sources, expansion,
+        # wildcard matching, shell control syntax or arbitrary scripts.
         if (
             native_codex and path_style == "windows"
             and name in {"cmd", "cmd.exe"}
-            and len(args) == 3 and args[0].casefold() == "/c"
-            and args[1].casefold() == "type"
+            and len(args) >= 3 and args[0].casefold() == "/c"
             and operands[0][0] == operands[0][1]
             and operands[1][0] == operands[1][1]
-            and literal_path(args[2])
-            and not args[2].startswith(("-", "/"))
-            and not any(c in args[2] for c in "&;^!()[]{}`")
         ):
-            return result((args[2],))
+            verb = args[1].casefold()
+            arity = {
+                "type": 1, "dir": 1, "del": 1, "erase": 1,
+                "md": 1, "mkdir": 1, "rd": 1, "rmdir": 1,
+                "copy": 2, "move": 2,
+            }.get(verb)
+            targets = args[2:]
+            if len(targets) == arity and all(
+                literal_path(target)
+                and not target.startswith(("-", "/"))
+                and not any(c in target for c in "&;^!()[]{}`+")
+                for target in targets
+            ):
+                return result(targets)
         # A literal value is data, not a second filesystem operand.
         # Keep this exact native contract separate from generic PowerShell
         # parsing. Both switches must be literal, and the value must be

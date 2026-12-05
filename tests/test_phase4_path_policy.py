@@ -1139,3 +1139,64 @@ def test_codex_explicit_workdir_independent_of_invalid_base(workdir, expected):
     )
     assert covered
     assert decision.outcome is expected
+
+
+
+@pytest.mark.parametrize("verb", ["dir", "del", "erase", "md", "mkdir", "rd", "rmdir"])
+@pytest.mark.parametrize("target,expected", [
+    ("allowed.txt", policy.PathAuthorizationOutcome.ALLOW),
+    (r"..\outside.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"Protected\fixture.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+])
+def test_codex_literal_nested_cmd_single_target(verb, target, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": f'cmd /c {verb} "{target}"',
+        "shell": "powershell", "workdir": r"D:\Projects\Jack",
+    })
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is expected
+    assert covered
+    assert json.dumps(call) == before
+
+
+@pytest.mark.parametrize("verb", ["copy", "move"])
+@pytest.mark.parametrize("source,destination,expected", [
+    ("source.txt", "destination.txt", policy.PathAuthorizationOutcome.ALLOW),
+    (r"..\outside.txt", "destination.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    ("source.txt", r"..\outside.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    (r"..\outside.txt", r"Protected\fixture.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+    (r"Protected\fixture.txt", r"..\outside.txt", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+])
+def test_codex_literal_nested_cmd_checks_both_endpoints(verb, source, destination, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {
+        "cmd": f'cmd /c {verb} "{source}" "{destination}"',
+        "shell": "powershell", "workdir": r"D:\Projects\Jack",
+    })
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is expected
+    assert covered
+    assert json.dumps(call) == before
+
+
+@pytest.mark.parametrize("command", [
+    r'cmd /c copy "a+b" "target.txt"',
+    r'cmd /c copy /y "source.txt" "target.txt"',
+    r'cmd /c move "source.txt" "%TEMP%\target.txt"',
+    r'cmd /c del "Protected\*.txt"',
+    r'cmd /c rd "directory" & echo done',
+    r'cmd /c move "source.txt" "target.txt" "third.txt"',
+])
+def test_codex_nested_cmd_mutation_contract_excludes_unverified_forms(command):
+    assert policy._literal_command_statement(
+        command, "powershell", native_codex=True,
+    ) is None
+
+
+def test_codex_nested_cmd_mutation_contract_does_not_expand_pi_contract():
+    assert policy._literal_command_statement(
+        'cmd /c move "source.txt" "target.txt"', "powershell",
+    ) is None
