@@ -493,3 +493,78 @@ def test_codex_workdir_relative_uses_release_base_without_double_resolution():
         at_executor_admission=True,
     )
     assert applied and admitted.outcome is path.PathAuthorizationOutcome.ALLOW
+
+
+@pytest.mark.parametrize("command", [
+    r'Get-Content -LiteralPath "D:\Sensitive\fixture.txt"',
+    r'Set-Content -LiteralPath "D:\Sensitive\fixture.txt" -Value "fixture"',
+    r'cmd /c type "D:\Sensitive\fixture.txt"',
+])
+def test_codex_recognized_filesystem_missing_shell_recovery_then_never(monkeypatch, command):
+    """Synthetic release cases based on the reported operation classes.
+
+    These do not substitute for replaying the actual live event arguments.
+    Missing metadata is recoverable; a positive NEVER target interrupts
+    the whole batch even when an independent authorized sibling exists.
+    """
+    import jack_kernel as kernel
+    active = replace(policy("represented"), runtime_id=kernel.RUNTIME_ID,
+                     lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(None)
+    try:
+        sibling = codex_command("Write-Output ready", workdir=r"D:\Projects\Jack")
+        sibling["id"] = "allowed"
+        unknown_shell = codex_command(command, workdir=r"D:\Projects\Jack")
+        released, errors = kernel._phase4_partition_structured_tool_calls(
+            [sibling, unknown_shell])
+        assert released == [sibling]
+        assert len(errors) == 1
+        assert "COMMAND_CONTRACT_AMBIGUOUS" in errors[0]
+        assert "no forbidden target was established" in errors[0]
+        assert r"D:\Sensitive" not in errors[0]
+        known_shell = codex_command(command, workdir=r"D:\Projects\Jack",
+                                    shell="powershell")
+        with pytest.raises(kernel.Phase4RestrictedPathInterrupt):
+            kernel._phase4_partition_structured_tool_calls([sibling, known_shell])
+    finally:
+        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+def test_codex_recoverable_shell_selection_preserves_authorized_operation(monkeypatch):
+    import jack_kernel as kernel
+    active = replace(policy("represented"), runtime_id=kernel.RUNTIME_ID,
+                     lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(None)
+    try:
+        command = 'Get-Content -LiteralPath "allowed.txt"'
+        pending = codex_command(command, workdir=r"D:\Projects\Jack")
+        released, errors = kernel._phase4_partition_structured_tool_calls([pending])
+        assert not released and len(errors) == 1
+        corrected = codex_command(command, workdir=r"D:\Projects\Jack",
+                                  shell="powershell")
+        released, errors = kernel._phase4_partition_structured_tool_calls([corrected])
+        assert released == [corrected] and not errors
+    finally:
+        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_synthetic_read_file_contract_requires_explicit_host_registration(registered):
+    # This fixture deliberately models only an exact one-path read schema.
+    # No inference from a custom tool name or model-supplied description.
+    contract = {"name": "read_file", "operation": "inspect",
+                "path_fields": ["path"], "argument_types": {"path": "string"},
+                "required_fields": ["path"]}
+    active = custom_policy([contract] if registered else [])
+    for target, expected in (
+        ("/work/allowed.txt", path.PathAuthorizationOutcome.ALLOW),
+        ("/work/Private/fixture.txt", path.PathAuthorizationOutcome.HARD_INTERRUPT),
+        ("/outside/fixture.txt", path.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    ):
+        call = {"function": {"name": "read_file", "arguments": {"path": target}}}
+        decision, covered = path.authorize_executor_tool_call(
+            active, call, executor_cwd="/work", at_executor_admission=True)
+        assert covered is registered
+        assert decision.outcome is (expected if registered else path.PathAuthorizationOutcome.ALLOW)
