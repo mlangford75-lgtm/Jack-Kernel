@@ -5752,6 +5752,8 @@ def _phase4_partition_structured_tool_calls(
                 ("executor cwd is required", "EXECUTOR_CWD_MISSING"),
                 ("executor cwd is not a deterministic", "EXECUTOR_CWD_INVALID"),
                 ("Workspace Lock requires filesystem command targets", "COMMAND_TARGET_UNRESOLVED"),
+                ("Workspace Lock requires command semantics: native command shell default unavailable",
+                 "COMMAND_SHELL_DEFAULT_MISSING"),
                 ("Workspace Lock requires command semantics", "COMMAND_CONTRACT_AMBIGUOUS"),
                 ("represented target is outside the configured workspace", "OUTSIDE_WORKSPACE"),
                 ("workspace membership cannot be established", "WORKSPACE_MEMBERSHIP_UNRESOLVED"),
@@ -5779,6 +5781,7 @@ def _phase4_partition_structured_tool_calls(
                 "EXECUTOR_CWD_INVALID",
                 "COMMAND_TARGET_UNRESOLVED",
                 "COMMAND_CONTRACT_AMBIGUOUS",
+                "COMMAND_SHELL_DEFAULT_MISSING",
                 "WORKSPACE_MEMBERSHIP_UNRESOLVED",
                 "INVALID_REPRESENTED_PATH",
             }:
@@ -5787,7 +5790,7 @@ def _phase4_partition_structured_tool_calls(
                 # modifying the freeform patch or the original command.
                 correction = "Correct the invocation with an explicit authorized target if needed. "
                 if function_name == "exec_command":
-                    if reason_code == "COMMAND_CONTRACT_AMBIGUOUS":
+                    if reason_code in {"COMMAND_CONTRACT_AMBIGUOUS", "COMMAND_SHELL_DEFAULT_MISSING"}:
                         correction += (
                             "Set exec_command's shell argument explicitly to the supported "
                             "interpreter for the intended command, including absolute-path commands. "
@@ -12215,8 +12218,12 @@ class JackQwenKernel:
                     yield {
                         "kind": "reasoning",
                         "text": (
-                            "\n[JACK SECURITY — RESTRICTED PATHS: ACTION DENIED BEFORE "
-                            "EXECUTION; CONTINUING AUTHORIZED WORK]\n"
+                            "\n[JACK TOOL AUTHORITY — ACTION WITHHELD BEFORE EXECUTION; "
+                            "CONTINUING AUTHORIZED WORK]\n"
+                            if not any(_immutable_path_denial([error])
+                                       for error in path_authorization_errors)
+                            else "\n[JACK SECURITY — RESTRICTED PATHS: ACTION DENIED BEFORE "
+                                 "EXECUTION; CONTINUING AUTHORIZED WORK]\n"
                         ),
                     }
                     history[:] = repair_history

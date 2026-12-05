@@ -520,7 +520,7 @@ def test_codex_recognized_filesystem_missing_shell_recovery_then_never(monkeypat
             [sibling, unknown_shell])
         assert released == [sibling]
         assert len(errors) == 1
-        assert "COMMAND_CONTRACT_AMBIGUOUS" in errors[0]
+        assert "COMMAND_SHELL_DEFAULT_MISSING" in errors[0]
         assert "no forbidden target was established" in errors[0]
         assert r"D:\Sensitive" not in errors[0]
         known_shell = codex_command(command, workdir=r"D:\Projects\Jack",
@@ -568,3 +568,22 @@ def test_synthetic_read_file_contract_requires_explicit_host_registration(regist
             active, call, executor_cwd="/work", at_executor_admission=True)
         assert covered is registered
         assert decision.outcome is (expected if registered else path.PathAuthorizationOutcome.ALLOW)
+
+
+def test_codex_missing_and_unsupported_shell_have_distinct_recovery_notices(monkeypatch):
+    import jack_kernel as kernel
+    active = replace(policy("represented"), runtime_id=kernel.RUNTIME_ID,
+                     lane_id=kernel.LANE_ID)
+    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
+    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(None)
+    try:
+        for shell, code in [(None, "COMMAND_SHELL_DEFAULT_MISSING"),
+                            ("unsupported-shell", "COMMAND_CONTRACT_AMBIGUOUS")]:
+            call = codex_command("Get-Content allowed.txt", workdir=r"D:\Projects\Jack", shell=shell)
+            released, errors = kernel._phase4_partition_structured_tool_calls([call])
+            assert not released and len(errors) == 1
+            assert code in errors[0]
+            assert "no forbidden target was established" in errors[0]
+            assert not kernel._immutable_path_denial(errors)
+    finally:
+        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)

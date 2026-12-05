@@ -2941,6 +2941,25 @@ def _authorize_codex_command(
     if command_decision is not None:
         return command_decision, True
     command, _ = _command_text_from_arguments(arguments)
+    # One existing literal contract (absolute git -C status) is identical
+    # under both supported lexical dialects. Its represented repository is
+    # independently assessable without asserting which interpreter runs it.
+    # This is release-only; never substitute it for effective admission facts.
+    if (not at_executor_admission and args.get("shell") is None and command
+            and re.match(r"^[ \t]*git[ \t]+-C[ \t]+", command)):
+        bash_facts = _literal_command_statement(
+            command, "bash", path_style=policy.path_style, native_codex=True)
+        powershell_facts = _literal_command_statement(
+            command, "powershell", path_style=policy.path_style, native_codex=True)
+        if (bash_facts is not None and powershell_facts is not None
+                and bash_facts.targets and bash_facts.targets == powershell_facts.targets
+                and not bash_facts.uses_executor_cwd and not powershell_facts.uses_executor_cwd):
+            # Use the already verified common literal grammar and the existing
+            # operation-aware path gate; preserve the exact native payload.
+            return authorize_command_tool_call(
+                policy, call, command_dialect="bash",
+                executor_platform=executor_platform, prioritize_hard_targets=True,
+            ), True
     if policy.workspace_enabled and command and _codex_missing_shell_path_intent(command):
         # Recover a missing shell contract for a positively recognized
         # filesystem command form, not for every unclassified invocation.
@@ -2949,7 +2968,9 @@ def _authorize_codex_command(
         # Do not infer an interpreter or manufacture a hard interruption.
         return PathAuthorizationDecision(
             PathAuthorizationOutcome.DENY_AND_CONTINUE,
-            "Workspace Lock requires command semantics: native command shell is not established",
+            ("Workspace Lock requires command semantics: native command shell default unavailable"
+             if args.get("shell") is None and not at_executor_admission else
+             "Workspace Lock requires command semantics: native command shell is not established"),
         ), True
     if directory_decision is not None:
         return PathAuthorizationDecision(PathAuthorizationOutcome.ALLOW,

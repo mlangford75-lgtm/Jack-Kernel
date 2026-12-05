@@ -1200,3 +1200,41 @@ def test_codex_nested_cmd_mutation_contract_does_not_expand_pi_contract():
     assert policy._literal_command_statement(
         'cmd /c move "source.txt" "target.txt"', "powershell",
     ) is None
+
+
+
+@pytest.mark.parametrize("target,expected", [
+    ("D:/Projects/Jack", policy.PathAuthorizationOutcome.ALLOW),
+    ("D:/Other", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),
+    ("D:/Projects/Jack/Protected", policy.PathAuthorizationOutcome.HARD_INTERRUPT),
+])
+def test_codex_shared_literal_git_target_without_inferred_shell(target, expected):
+    active = build(never=(r"D:\Projects\Jack\Protected",))
+    call = structured_call("exec_command", {"cmd": f'git -C "{target}" status --short'})
+    before = json.dumps(call)
+    decision, covered = policy.authorize_executor_tool_call(active, call)
+    assert decision.outcome is expected
+    assert covered
+    assert json.dumps(call) == before
+
+
+@pytest.mark.parametrize("command", [
+    "git -C relative status",
+    "git -C D:/Other status && echo done",
+    "git -C D:/Other status\nWrite-Output ready",
+    "git -C D:/Other commit",
+])
+def test_codex_shared_literal_contract_does_not_claim_unverified_grammar(command):
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), structured_call("exec_command", {"cmd": command}))
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
+
+
+def test_codex_shared_literal_contract_does_not_override_explicit_unknown_shell():
+    decision, covered = policy.authorize_executor_tool_call(
+        build(), structured_call("exec_command", {
+            "cmd": "git -C D:/Other status", "shell": "unsupported-shell",
+        }))
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+    assert not covered
