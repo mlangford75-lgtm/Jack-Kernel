@@ -487,3 +487,112 @@ def test_app_server_preserves_notifications_before_rpc_response():
         assert method == "turn/completed" and event["status"] == "interrupted"
 
     asyncio.run(check())
+
+
+def test_native_process_fixture_uses_exact_marker():
+    from Codex import qualify_lifecycle as q
+    marker = "JACK_PROCESS_test"
+    command = q.process_fixture_command(marker)
+    assert marker in command and q._PROCESS_SCRIPT in command
+
+
+def test_native_process_observation_requires_ancestry_and_exact_argv():
+    from types import SimpleNamespace
+    import pytest
+    from Codex import qualify_lifecycle as q
+
+    class Error(Exception):
+        pass
+
+    def child(pid, argv, created=100, running=True):
+        return SimpleNamespace(pid=pid, cmdline=lambda: argv,
+                               create_time=lambda: created,
+                               is_running=lambda: running)
+    marker = "JACK_PROCESS_test"
+    exact = ["python", "-c", q._PROCESS_SCRIPT, marker]
+    good = child(10, exact)
+    children = [child(11, ["python", "-c", "other", marker]),
+                child(12, exact, 50), child(13, exact, running=False), good]
+    observer = SimpleNamespace(Error=Error, Process=lambda pid:
+                               SimpleNamespace(children=lambda recursive: children))
+    assert q.find_fixture_process(observer, 1, marker, 100) is good
+    children.append(child(14, exact))
+    with pytest.raises(q.ProbeError, match="ambiguous_fixture_process"):
+        q.find_fixture_process(observer, 1, marker, 100)
+
+
+def test_native_process_probe_does_not_equate_turn_interrupt_with_process_exit(tmp_path, monkeypatch):
+    import asyncio
+    from collections import deque
+    from types import SimpleNamespace
+    from Codex import qualify_lifecycle as q
+
+    runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+
+    class FakeRpc:
+        process = SimpleNamespace(pid=1, returncode=None)
+
+        def __init__(self, survives):
+            self.events = deque()
+            self.turns = 0
+            self.survives = survives
+            self.interrupted = False
+
+        async def send(self, message):
+            assert message == {"method": "initialized"}
+
+        async def request(self, method, params):
+            if method == "initialize":
+                return {}
+            if method == "thread/start":
+                return {"thread": {"id": "t", "ephemeral": True},
+                        "model": "jack", "modelProvider": "p", "cwd": str(tmp_path),
+                        "approvalPolicy": "never",
+                        "sandbox": {"type": "readOnly", "networkAccess": False}}
+            if method == "turn/start":
+                self.turns += 1
+                turn = str(self.turns)
+                marker = params["input"][0]["text"].split()[-1].strip("'")
+                if turn == "1":
+                    self.events.append({"method": "item/started", "params": {
+                        "threadId": "t", "turnId": turn, "item": {
+                            "id": "command", "type": "commandExecution",
+                            "command": params["input"][0]["text"]}}})
+                else:
+                    self.events.extend([
+                        {"method": "item/completed", "params": {
+                            "threadId": "t", "turnId": turn,
+                            "item": {"type": "agentMessage", "text": marker}}},
+                        {"method": "turn/completed", "params": {
+                            "threadId": "t", "turn": {"id": turn, "status": "completed"}}},
+                    ])
+                return {"turn": {"id": turn}}
+            assert method == "turn/interrupt"
+            assert params == {"threadId": "t", "turnId": "1"}
+            self.interrupted = True
+            self.events.append({"method": "turn/completed", "params": {
+                "threadId": "t", "turn": {"id": "1", "status": "interrupted"}}})
+            return {}
+
+        async def event(self):
+            return self.events.popleft()
+
+    for survives in (False, True):
+        rpc = FakeRpc(survives)
+        process = SimpleNamespace(pid=123, create_time=lambda: q.time.time() - 1)
+        monkeypatch.setattr(q, "find_fixture_process", lambda *args: process)
+        monkeypatch.setattr(q, "fixture_process_alive",
+                            lambda *args: survives or not rpc.interrupted)
+        monkeypatch.setattr(q, "_PROCESS_SETTLEMENT_LIMIT", 0.01 if survives else 15)
+        report = {}
+        asyncio.run(q.run_native_process_probe(rpc, runtime, "p", tmp_path, report, None))
+        assert report["interrupt_acknowledged"]
+        assert report["interrupted_turn_status"] == "interrupted"
+        assert report["fixture_process_alive_after_interrupt"] is survives
+        if survives:
+            assert report["status"] == "process_survived_interrupt"
+            assert rpc.turns == 1
+        else:
+            assert report["status"] == "observations_collected"
+            assert rpc.turns == 2
+
