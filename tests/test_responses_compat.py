@@ -399,6 +399,9 @@ def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked
     first, second, third = [item["function"] for item in chat["tools"]]
     assert first["parameters"] == shell["parameters"]
     assert first["description"].startswith(shell["description"])
+    assert "prefer Bash" in first["description"]
+    assert "when available through this native tool" in first["description"]
+    assert "when Bash is unavailable" in first["description"]
     assert "actual selected shell" in first["description"]
     assert "opens with @' and closes with '@" in first["description"]
     assert second["description"].startswith(patch["description"])

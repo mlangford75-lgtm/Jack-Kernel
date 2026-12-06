@@ -355,6 +355,9 @@ The Responses adapter appends short, fixed model-facing guidance for the
 recognized native exec_command and freeform apply_patch contracts, including
 when Workspace Lock is off. Shell guidance is conditional on the actual
 selected interpreter; it does not infer an executor shell from Jack's host.
+For general coding, the guidance prefers Bash if supported and available
+through the native tool, retaining PowerShell for Windows-specific work or
+when Bash is unavailable. This is a preference, not a shell override.
 Patch guidance encourages precise recovery after native context mismatches
 and reconsideration after two similar failures. This is not a native failure
 classifier or a claim of authenticated executor evidence. The original tool
