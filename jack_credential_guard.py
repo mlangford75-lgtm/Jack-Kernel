@@ -14,7 +14,6 @@ from typing import Any, FrozenSet, Optional, Tuple
 # therefore does not inherit a minimum/maximum length from future streaming DLP.
 # Output scanning has a separate bounded look-behind contract when that later
 # boundary is explicitly activated.
-CREDENTIAL_CANARY_MAX_WINDOW = 4096
 
 BOUNDARY_MODEL_INPUT_DISPATCH = "model_input_dispatch"
 BOUNDARY_ORCHESTRATION_HTTP_RELEASE = "orchestration_http_release"
@@ -475,10 +474,9 @@ def build_runtime_credential_policy(jk: Any) -> RuntimeCredentialPolicy:
 def merge_runtime_canary_policy(canary_policy: Any, credential_policy: RuntimeCredentialPolicy):
     """Prepare credential-derived Tier-A values for the later output-DLP boundary.
 
-    This helper does not install output DLP. Its bounded-window requirement lives
-    here, rather than in the model-input authority model, so an otherwise valid
-    runtime credential cannot make input isolation brittle merely because it is
-    unsuitable for the streaming look-behind ceiling.
+    This helper does not install output DLP. Derive output look-behind
+    capacity from the effective match widths without imposing a second,
+    fixed credential-specific ceiling. Input isolation remains independent.
     """
 
     from jack_evidence_guard import (
@@ -516,10 +514,6 @@ def merge_runtime_canary_policy(canary_policy: Any, credential_policy: RuntimeCr
 
     # Derive quarantine from the same authoritative threshold used by detection.
     credential_window = max((item.match_chars - 1 for item in additions), default=0)
-    if credential_window > max(CREDENTIAL_CANARY_MAX_WINDOW, canary_policy.canaries.max_window):
-        raise RuntimeError(
-            "Credential Isolation and DLP credential Canary merge exceeds the bounded output-DLP ceiling"
-        )
     combined = existing + tuple(additions)
     max_window = max(
         int(getattr(canary_policy.canaries, "max_window", 0) or 0),

@@ -34,7 +34,9 @@ def test_planner_receives_original_task_with_separate_planning_system_contract(m
     assert task in wire[1]["content"]
     assert wire[1]["content"].count(task) == 1
     assert wire[1]["content"].endswith(k._CODER_ARCHITECT_TASK_SOURCE_FOOTER)
-    assert "Never provide the final answer" in wire[0]["content"]
+    assert "Coder is the one that answers the user request." in wire[0]["content"]
+    assert "Never address the user or format a user-facing final response." in wire[0]["content"]
+    assert "pass the verified factual findings directly to Coder" in wire[0]["content"]
     assert wire[0]["content"] == k.STAGES["coder_planner"].prompt
     assert json.dumps(history, sort_keys=True) == saved
     assert k.STAGES["coder_planner"].thinking is (planner == "thorough")

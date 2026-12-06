@@ -67,7 +67,9 @@ def _message_content(value: Any) -> Any:
     return blocks or ""
 
 
-def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+def _tools(
+    value: Any, *, workspace_locked: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
     out: List[Dict[str, Any]] = []
@@ -76,10 +78,67 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
         if not isinstance(tool, dict):
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
+        description = str(tool.get("description") or "")
+        # Operational assistance is descriptive only, never execution authority.
+        # Do not infer a shell from Jack's host or invent native tools.
+        parameters = tool.get("parameters")
+        properties = parameters.get("properties") if isinstance(parameters, dict) else None
+        native_shell = (
+            typ == "function" and name == "exec_command"
+            and isinstance(properties, dict)
+            and all(isinstance(properties.get(field), dict)
+                    and properties[field].get("type") == "string"
+                    for field in ("cmd", "shell", "workdir"))
+        )
+        native_patch = typ == "custom" and name == "apply_patch"
+        if native_shell:
+            description += (
+                "\nJack operational assistance: prefer Bash for general coding, file operations, "
+                "searching and command execution when available through this native tool. "
+                "Use PowerShell for Windows-specific work or when Bash is unavailable. "
+                "Use the quoting rules of the actual selected shell, not another shell. "
+                "In PowerShell, a single-quoted here-string opens "
+                "with @' and closes with '@ at the start of a line; native executable quoting "
+                "can differ from shell string quoting. For complex literal file content, "
+                "consider an advertised authorized native editing tool. Verify significant "
+                "arguments or file effects when quoting is uncertain. Preserve useful source."
+            )
+        elif native_patch:
+            description += (
+                "\nJack operational assistance: if the native patch reports a context mismatch, "
+                "inspect the current target region and correct the context without regenerating "
+                "unrelated content. After two consecutive similar failures, reconsider the "
+                "method; use a corrected patch or another advertised authorized editing method "
+                "for the same intended change. Check existing effects before retrying, "
+                "preserve completed edits, and never bypass a denied target."
+            )
+        # Workspace Lock guidance remains conditional on the bound host policy.
+        # No changes to schemas, tool availability, payloads or admission.
+        if workspace_locked:
+            if native_shell:
+                description += (
+                    "\nJack Workspace Lock compatibility: for filesystem commands, "
+                    "provide the actual intended supported shell explicitly when known "
+                    "(for example powershell or bash). For relative filesystem operands, "
+                    "provide a known authorized absolute workdir; never guess either value. "
+                    "A known authorized absolute file operand may avoid dependence on cwd. "
+                    "Preserve the intended command. Do not seek alternate access to denied targets."
+                )
+            elif native_patch:
+                description += (
+                    "\nJack Workspace Lock compatibility: relative file directives require "
+                    "a verified executor base. When the native tool supports absolute paths, "
+                    "use known authorized absolute paths in Add File, Update File, Delete File "
+                    "and Move to directives, not in source/context lines. Preserve patch text "
+                    "apart from the intended path correction. If the native patch contract cannot "
+                    "establish the destination, use another advertised authorized editing method "
+                    "for the same intended in-workspace file, or report the blocker. "
+                    "Never retry or bypass a positively denied target."
+                )
         if typ == "function" and name:
             out.append({"type": "function", "function": {
                 "name": name,
-                "description": str(tool.get("description") or ""),
+                "description": description,
                 "parameters": tool.get("parameters") if isinstance(tool.get("parameters"), dict) else {"type": "object", "properties": {}},
             }})
             kinds[name] = "function"
@@ -88,7 +147,7 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
             # convert the resulting call back to Responses custom_tool_call.
             out.append({"type": "function", "function": {
                 "name": name,
-                "description": str(tool.get("description") or ""),
+                "description": description,
                 "parameters": {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": False},
             }})
             kinds[name] = "custom"
@@ -97,7 +156,9 @@ def _tools(value: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     return out, kinds
 
 
-def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _messages(
+    body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
         # Explicit top-level instructions are the caller-owned leading
@@ -112,6 +173,10 @@ def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(inp, list):
         raise HTTPException(status_code=400, detail="Responses input must be a string or array")
     pending: List[Dict[str, Any]] = []
+
+    def note(category: str) -> None:
+        if diagnostics is not None:
+            diagnostics[category] = diagnostics.get(category, 0) + 1
 
     def flush() -> None:
         if pending:
@@ -139,17 +204,30 @@ def _messages(body: Dict[str, Any]) -> List[Dict[str, Any]]:
             pending.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": args}})
         elif typ in {"function_call_output", "custom_tool_call_output"}:
             flush()
-            # Current Codex can occasionally replay malformed output without call_id.
-            # Drop it rather than fabricate linkage to the wrong tool call.
-            call_id = str(item.get("call_id") or "")
-            if call_id:
+            # A Responses item ID is not a tool call ID. Preserve unlinked
+            # text as explicitly unverified historical data, not as a tool
+            # result, a new user request, or proof of execution. The existing
+            # Kernel admission and content screening still apply.
+            call_id = item.get("call_id")
+            if isinstance(call_id, str) and call_id.strip():
                 out.append({"role": "tool", "tool_call_id": call_id, "content": _text(item.get("output"))})
+            else:
+                note("unlinked_tool_output")
+                output = _text(item.get("output"))
+                if output:
+                    out.append({
+                        "role": "assistant",
+                        "content": "[Unlinked historical tool output; identity and execution unverified]\n"
+                                   + output,
+                    })
         elif typ == "reasoning":
             # External/opaque reasoning is not re-injected; Jack owns reasoning state.
             continue
         else:
-            # Non-chat Responses history records (compaction, item_reference, hosted
-            # tool records) are not model-authoritative in this bridge and are ignored.
+            # Opaque compaction and unresolved references cannot be decoded
+            # without supported state retrieval. Report the limitation without
+            # exposing record IDs, ciphertext, payloads or caller-defined labels.
+            note(typ if typ in {"compaction", "item_reference"} else "unsupported_history_item")
             continue
     flush()
     return out
@@ -163,9 +241,17 @@ def _choice(value: Any) -> Any:
     raise HTTPException(status_code=400, detail="unsupported Responses tool_choice")
 
 
-def _chat_body(body: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    tools, kinds = _tools(body.get("tools"))
-    chat: Dict[str, Any] = {"messages": _messages(body), "stream": bool(body.get("stream", False))}
+def _chat_body(
+    body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+    workspace_locked: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked)
+    chat: Dict[str, Any] = {
+        "messages": _messages(body, diagnostics=diagnostics),
+        "stream": bool(body.get("stream", False)),
+    }
+    if diagnostics is not None and body.get("previous_response_id"):
+        diagnostics["previous_response_id_unresolved"] = 1
     if body.get("model") is not None:
         chat["model"] = body["model"]  # virtual only; sanitize_agent_request removes authority.
     requested_choice = body.get("tool_choice", "auto")
@@ -245,6 +331,22 @@ def _chat_events(chunk: Any) -> List[Any]:
     return out
 
 
+def _terminal_loop_notice(jk: Any, exc: Exception) -> Optional[str]:
+    # Match only host-owned exception types, never message strings or tool
+    # output. Security outcomes are classified before this helper is used.
+    for name, message in (
+        ("RepeatedToolCycleInterrupt",
+         "Jack Kernel interrupt - Repeated Tool Cycle Failure. No new executable call was released."),
+        ("RepeatedLoopInterrupt", "Jack Kernel interrupt - Repeated Loop Failure."),
+        ("PartialOutputLoopInterrupt",
+         "Jack Kernel interrupt - Loop Detected After Partial Output."),
+    ):
+        cls = getattr(jk, name, None)
+        if isinstance(cls, type) and isinstance(exc, cls):
+            return message + " Task incomplete; preceding partial output is not a completed result."
+    return None
+
+
 async def _stream(
     jk: Any,
     chat: Dict[str, Any],
@@ -309,24 +411,43 @@ async def _stream(
             # Preserve Phase-7's canonical, already-sanitized credential interrupt
             # markers. Never forward arbitrary exception text or dictionary values.
             security = public_security_failure(exc)
-            code = security[1] if security is not None else "jack_responses_stream_error"
-            message = security[2] if security is not None else "Jack Responses stream failed"
-            if isinstance(exc, HTTPException):
-                detail = exc.detail
-                if (
-                    isinstance(detail, dict)
-                    and detail.get("error") == "protected_credential_diagnostic_withheld"
-                    and detail.get("security_outcome") == "HARD_INTERRUPT"
-                    and detail.get("release_boundary") == "diagnostic_stream_exception_release"
-                    and set(detail) == {"error", "security_outcome", "release_boundary"}
-                ):
-                    message = (
-                        "protected_credential_diagnostic_withheld "
-                        "(diagnostic_stream_exception_release)"
-                    )
-            failed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "failed",
-                      "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
-            yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
+            # Class-only diagnostics are useful locally without exposing
+            # provider bodies, command arguments, paths or credentials.
+            log = getattr(getattr(jk, "LOG", None), "warning", None)
+            if callable(log):
+                log("Jack Responses stream outcome: %s",
+                    security[1] if security is not None else type(exc).__name__)
+            notice = _terminal_loop_notice(jk, exc) if security is None else None
+            if notice is not None:
+                # Same terminal operational disposition as Chat Completions.
+                # The transport completes an explicit incomplete-task notice;
+                # the interrupted cognition and pending tool calls do not.
+                tool_acc.clear()
+                if msg_index is None:
+                    msg_index = int(rs_index is not None)
+                    yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                notice = "\n\n" + notice
+                visible.append(notice)
+                yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+            else:
+                code = security[1] if security is not None else "jack_responses_stream_error"
+                message = security[2] if security is not None else "Jack Responses stream failed"
+                if isinstance(exc, HTTPException):
+                    detail = exc.detail
+                    if (
+                        isinstance(detail, dict)
+                        and detail.get("error") == "protected_credential_diagnostic_withheld"
+                        and detail.get("security_outcome") == "HARD_INTERRUPT"
+                        and detail.get("release_boundary") == "diagnostic_stream_exception_release"
+                        and set(detail) == {"error", "security_outcome", "release_boundary"}
+                    ):
+                        message = (
+                            "protected_credential_diagnostic_withheld "
+                            "(diagnostic_stream_exception_release)"
+                        )
+                failed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "failed",
+                          "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
+                yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
 
         output: List[Dict[str, Any]] = []; oi = 0
         completed_items = {}
@@ -450,7 +571,25 @@ def register(jk: Any) -> None:
         try: body = await request.json()
         except Exception as exc: raise HTTPException(status_code=400, detail="invalid JSON request body") from exc
         if not isinstance(body, dict): raise HTTPException(status_code=400, detail="Responses request body must be an object")
-        chat, kinds = _chat_body(body)
+        diagnostics: Dict[str, int] = {}
+        # Only the already-bound host policy enables this advisory. Caller
+        # metadata and instructions cannot enable it or change the policy.
+        active_policy = getattr(jk, "_RUNTIME_PATH_POLICY", None)
+        chat, kinds = _chat_body(
+            body, diagnostics=diagnostics,
+            workspace_locked=bool(getattr(active_policy, "workspace_enabled", False)),
+        )
+        # Fixed category/count metadata only; no raw request data. Headers
+        # are advisory, not evidence of execution or a security denial.
+        compatibility_headers = {}
+        if diagnostics:
+            compatibility_headers["X-Jack-Responses-Limitations"] = ",".join(
+                f"{key}={count}" for key, count in sorted(diagnostics.items())
+            )
+            log = getattr(getattr(jk, "LOG", None), "warning", None)
+            if callable(log):
+                log("Responses history projection limitations: %s",
+                    compatibility_headers["X-Jack-Responses-Limitations"])
         # Reuse the existing public authority filter; Responses parameters cannot
         # override Jack's model, reasoning, sampling, limits, or stage topology.
         chat = jk.sanitize_agent_request(chat)
@@ -492,7 +631,8 @@ def register(jk: Any) -> None:
             return StreamingResponse(
                 response_stream,
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+                headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                         **compatibility_headers},
             )
         tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
         try:
@@ -523,7 +663,7 @@ def register(jk: Any) -> None:
                 reset_current_owner(tas_token)
             if getattr(jk, "AGENTIC_MODE", False):
                 jk._AGENTIC_ACTIVE_TURN.set(None)
-        return JSONResponse(_nonstream(jk, result, kinds))
+        return JSONResponse(_nonstream(jk, result, kinds), headers=compatibility_headers)
 
 
 def main() -> None:

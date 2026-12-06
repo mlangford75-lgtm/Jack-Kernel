@@ -383,12 +383,16 @@ class DeterministicCanarySet:
         self,
         patterns: Iterable[CanaryPattern],
         *,
-        max_window: int,
+        max_window: Optional[int] = None,
     ) -> None:
-        if isinstance(max_window, bool) or not isinstance(max_window, int):
-            raise TypeError("max_window must be an integer")
-        if max_window < 0:
-            raise ValueError("max_window must be >= 0")
+        # Runtime capacity is derived from the effective match thresholds.
+        # An explicit bound remains available for legacy administrator policy
+        # and low-level callers that deliberately request a resource limit.
+        if max_window is not None:
+            if isinstance(max_window, bool) or not isinstance(max_window, int):
+                raise TypeError("max_window must be an integer")
+            if max_window < 0:
+                raise ValueError("max_window must be >= 0")
 
         materialized = tuple(patterns)
 
@@ -414,7 +418,9 @@ class DeterministicCanarySet:
             default=0,
         )
 
-        if required_window > max_window:
+        if max_window is None:
+            max_window = required_window
+        elif required_window > max_window:
             raise ValueError(
                 "configured canary exceeds quarantine hard ceiling"
             )
@@ -623,7 +629,6 @@ def _find_canary_in_nonstream_result(
 STATIC_CANARY_POLICY_ENV = "JACK_CANARY_POLICY_JSON"
 STATIC_CANARY_POLICY_VERSION = 1
 STATIC_CANARY_MAX_PATTERNS = 128
-STATIC_CANARY_MAX_WINDOW = 256
 STATIC_CANARY_MIN_VALUE_LENGTH = 8
 STATIC_CANARY_CONFIGURABLE_MAX_WINDOW = 16384
 STATIC_CANARY_MAX_VALUE_LENGTH = 16385
@@ -683,11 +688,11 @@ def build_static_runtime_canary_policy(
         )
 
     sensitivity = payload.get("sensitivity_percent")
-    max_window = payload.get("max_window", STATIC_CANARY_MAX_WINDOW)
+    max_window = payload.get("max_window")
     # Omission selects Adaptive. Explicit overrides must be integer percentages.
     if "sensitivity_percent" in payload and (type(sensitivity) is not int or not 1 <= sensitivity <= 100):
         raise RuntimeError("Canary sensitivity must be an integer percentage from 1 to 100")
-    if type(max_window) is not int or not 0 <= max_window <= STATIC_CANARY_CONFIGURABLE_MAX_WINDOW:
+    if "max_window" in payload and (type(max_window) is not int or not 0 <= max_window <= STATIC_CANARY_CONFIGURABLE_MAX_WINDOW):
         raise RuntimeError("Canary quarantine ceiling is outside supported resource limits")
 
     raw_patterns = payload.get("patterns")
@@ -767,11 +772,7 @@ def build_static_runtime_canary_policy(
     try:
         canaries = DeterministicCanarySet(
             patterns,
-            max_window=(
-                max_window
-                if patterns or "max_window" in payload
-                else 0
-            ),
+            max_window=max_window,
         )
     except (TypeError, ValueError):
         # Includes duplicate IDs/values and values whose effective-match

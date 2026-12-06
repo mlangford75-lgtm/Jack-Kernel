@@ -147,15 +147,19 @@ def test_current_config_resource_is_distinct():
 
 def test_splash_menu_names_feature_not_build_phase(capsys):
     jk._print_main_menu_options()
+    canonical = capsys.readouterr().out
     jk._print_compact_main_commands()
-    out = capsys.readouterr().out
-    assert "Security Center" in out and "K Security" in out
-    assert "Phase" not in out
+    returned = capsys.readouterr().out
+    assert returned.strip() == canonical.strip()
+    assert "Security Center" in canonical
+    assert "Harness Launcher" in canonical
+    assert "Phase" not in canonical
+    assert "Agent Connections" not in canonical
 
 def test_irq_settings_persist_but_values_and_overrides_do_not(cfg, monkeypatch, capsys):
     long_value = "a" * 1024
     short_value = "b" * 128
-    inputs = iter(["9", "custom", "9", "4096", "y",
+    inputs = iter(["9", "custom", "9", "y",
                    "5", long_value, "5", short_value, "10", "1", "25",
                    "7", "s"])
     monkeypatch.setattr(jk, "_cli_input", lambda *a, **k: next(inputs))
@@ -173,7 +177,7 @@ def test_irq_settings_persist_but_values_and_overrides_do_not(cfg, monkeypatch, 
     assert long_value not in out and long_value not in saved
     assert short_value not in out and short_value not in saved
     restored = jk._load_cli_config()
-    assert restored["security_irq_settings"] == {"sensitivity_percent": 9, "max_window": 4096}
+    assert restored["security_irq_settings"] == {"sensitivity_percent": 9}
     assert jk._security_center_policies(restored)[1].canaries.count == 0
 
 
@@ -194,10 +198,10 @@ def test_adaptive_default_and_saved_exact_override(cfg, monkeypatch, capsys):
     cfg["security_irq_settings"] = {"sensitivity_percent": 100, "max_window": 4096}
     assert jk._security_center_policies(cfg)[1].sensitivity_percent == 100
     token = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-"
-    inputs = iter(["9", "adaptive", "", "5", token, "7", "s"])
+    inputs = iter(["9", "adaptive", "5", token, "7", "s"])
     monkeypatch.setattr(jk, "_cli_input", lambda *a, **k: next(inputs))
     jk._run_transactional_editor(jk._edit_security_center, cfg)
-    assert cfg["security_irq_settings"] == {"max_window": 4096}
+    assert cfg["security_irq_settings"] == {}
     policy = jk._security_center_policies(cfg)[1]
     assert policy.sensitivity_percent is None
     assert policy.canaries._patterns[0].match_chars == 16
@@ -207,7 +211,7 @@ def test_adaptive_default_and_saved_exact_override(cfg, monkeypatch, capsys):
     assert "Canary 1: 64 characters / Adaptive / 16 consecutive characters" in out
     assert token not in out
     restored = jk._load_cli_config()
-    assert restored["security_irq_settings"] == {"max_window": 4096}
+    assert restored["security_irq_settings"] == {}
     assert jk._security_center_policies(restored)[1].sensitivity_percent is None
 
 
@@ -344,7 +348,7 @@ def test_discard_after_workspace_coverage_selection(factory_windows, monkeypatch
 def test_global_irq_short_effective_match_requires_confirmation(cfg, monkeypatch, capsys):
     monkeypatch.setattr(jk, "_load_pi_control_bridge", lambda: {})
     cfg["api_key"] = "synthetic-credential"
-    inputs = iter(["9", "maximum", "", "y", "n", "s"])
+    inputs = iter(["9", "maximum", "y", "n", "s"])
     monkeypatch.setattr(jk, "_cli_input", lambda *a, **k: next(inputs))
     before = cfg.get("security_irq_settings")
     jk._run_transactional_editor(jk._edit_security_center, cfg)
@@ -353,3 +357,59 @@ def test_global_irq_short_effective_match_requires_confirmation(cfg, monkeypatch
     assert "Shortest effective Canary match:" in out
     assert "false positives likely" in out
     assert cfg["api_key"] not in out
+
+
+
+def test_harness_launcher_configures_without_starting_server(monkeypatch, tmp_path):
+    import jack_agent_connections as connections
+    prompts = []
+    answers = iter(["1", str(tmp_path)])
+
+    def ask(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(jk, "_cli_input", ask)
+    monkeypatch.setattr(jk, "_list_runtime_manifests",
+                        lambda: pytest.fail("must not discover runtimes"))
+    monkeypatch.setattr(connections, "discover_agents", lambda: (
+        connections.AgentInstallation("Codex CLI", "codex"),))
+    monkeypatch.setattr(connections, "run_managed_harness",
+                        lambda *args: pytest.fail("must not start server"))
+    settings = {}
+    jk._connect_agent_from_cli(settings)
+    assert prompts == ["Harness: ", "Workspace directory (0 Back): "]
+    assert settings == {"harness_name": "Codex CLI",
+                        "harness_workspace": str(tmp_path.resolve())}
+    monkeypatch.setattr(jk, "_cli_input", lambda prompt: "n")
+    jk._connect_agent_from_cli(settings)
+    assert settings == {"harness_name": "", "harness_workspace": ""}
+
+
+def test_harness_launcher_back_preserves_selection(monkeypatch):
+    import jack_agent_connections as connections
+    monkeypatch.setattr(connections, "discover_agents", lambda: (
+        connections.AgentInstallation("Pi", "pi"),))
+    answers = iter(["1", "0"])
+    monkeypatch.setattr(jk, "_cli_input", lambda prompt: next(answers))
+    settings = {"harness_name": "Codex CLI", "harness_workspace": "old"}
+    jk._connect_agent_from_cli(settings)
+    assert settings == {"harness_name": "Codex CLI", "harness_workspace": "old"}
+
+
+def test_legacy_local_quarantine_ceiling_is_retired_without_changing_sensitivity(cfg, monkeypatch, capsys):
+    cfg["security_irq_settings"] = {"max_window": 1, "sensitivity_percent": 100}
+    value = "z" * 5000
+    inputs = iter(["5", value, "s"])
+    monkeypatch.setattr(jk, "_cli_input", lambda *a, **kw: next(inputs))
+    jk._run_transactional_editor(jk._edit_security_center, cfg)
+    policy = jk._security_center_policies(cfg)[1]
+    assert policy.canaries.required_window == policy.canaries.max_window == 4999
+    assert policy.sensitivity_percent == 100
+    assert "max_window" not in json.loads(jk._config_to_env(cfg)["JACK_CANARY_POLICY_JSON"])
+    assert jk._load_cli_config()["security_irq_settings"] == {"sensitivity_percent": 100}
+    jk._security_center_summary(cfg)
+    out = capsys.readouterr().out
+    assert "4999 chars (automatic)" in out
+    assert "ceiling" not in out
+    assert value not in out

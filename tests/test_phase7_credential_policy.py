@@ -189,8 +189,8 @@ def test_install_is_exact_once_and_environment_or_cfg_mutation_does_not_replace_
     assert all(item.value != jack.CFG.api_key for item in first.credentials)
 
 
-def test_future_canary_window_limit_does_not_make_input_policy_installation_brittle():
-    oversized = "x" * (guard.CREDENTIAL_CANARY_MAX_WINDOW + 2)
+def test_long_credential_uses_derived_window_without_weakening_input_isolation():
+    oversized = "x" * 5000
     jack = _jack(api_key=oversized)
     credentials = guard.build_runtime_credential_policy(jack)
     credentials.guard_model_payload({"messages": [{"role": "user", "content": "safe"}]})
@@ -201,8 +201,16 @@ def test_future_canary_window_limit_does_not_make_input_policy_installation_brit
         canaries=evidence.DeterministicCanarySet((), max_window=0),
         sensitivity_percent=100,
     )
-    with pytest.raises(RuntimeError, match="output-DLP ceiling"):
-        guard.merge_runtime_canary_policy(existing, credentials)
+    merged = guard.merge_runtime_canary_policy(existing, credentials)
+    assert merged.canaries.required_window == merged.canaries.max_window == 4999
+    detector = evidence.StreamingCanaryDetector(merged.canaries)
+    prefix, match = detector.feed_guarded("safe:" + oversized[:-1])
+    assert match is None
+    suffix, match = detector.feed_guarded(oversized[-1:])
+    assert match is not None
+    assert prefix + suffix == "safe:"
+    with pytest.raises(guard.ProtectedCredentialInterrupt):
+        credentials.guard_model_payload({"messages": [{"role": "user", "content": oversized}]})
 
 
 def test_credential_policy_merges_into_existing_canaries_without_replacing_them():
@@ -269,19 +277,13 @@ def test_automatic_credentials_inherit_adaptive_threshold(length, width):
         credentials.guard_model_payload({"messages": [{"role": "user", "content": secret}]})
 
 
-def test_adaptive_credential_window_uses_effective_match_and_still_fails_closed():
-    max_window = guard.CREDENTIAL_CANARY_MAX_WINDOW
-    # Width 4097 requires a 4096-character quarantine; one more character fails.
-    for length, rejected in ((4 * (max_window + 1), False), (4 * (max_window + 1) + 1, True)):
-        jack = _jack(api_key="x" * length)
-        credentials = guard.build_runtime_credential_policy(jack)
-        initial = evidence.build_static_runtime_canary_policy(runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
-        if rejected:
-            with pytest.raises(RuntimeError, match="output-DLP ceiling"):
-                guard.merge_runtime_canary_policy(initial, credentials)
-        else:
-            merged = guard.merge_runtime_canary_policy(initial, credentials)
-            assert merged.canaries.required_window == max_window
+@pytest.mark.parametrize("length", [16388, 16389, 20000])
+def test_adaptive_credential_window_uses_effective_match_without_fixed_ceiling(length):
+    jack = _jack(api_key="x" * length)
+    credentials = guard.build_runtime_credential_policy(jack)
+    initial = evidence.build_static_runtime_canary_policy(runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
+    merged = guard.merge_runtime_canary_policy(initial, credentials)
+    assert merged.canaries.required_window == merged.canaries.max_window == (length + 3) // 4 - 1
 
 
 def test_backend_extra_header_credentials_use_explicit_or_closed_auth_names():
