@@ -327,7 +327,9 @@ def test_unrelated_exec_contract_and_request_metadata_do_not_enable_advisory():
     normal, _ = compat._chat_body(body)
     locked, _ = compat._chat_body(body, workspace_locked=True)
     assert normal["tools"][0] == locked["tools"][0]
-    assert normal["tools"][1]["function"]["description"] == "native patch"
+    assert normal["tools"][1]["function"]["description"].startswith("native patch")
+    assert "Jack operational assistance" in normal["tools"][1]["function"]["description"]
+    assert "Workspace Lock compatibility" not in normal["tools"][1]["function"]["description"]
     assert "Workspace Lock compatibility" in locked["tools"][1]["function"]["description"]
 
 
@@ -378,3 +380,49 @@ def test_responses_advisory_uses_bound_policy_not_body(monkeypatch, host_locked,
     assert len(received) == 1
     description = received[0]["tools"][0]["function"]["description"]
     assert ("Workspace Lock compatibility" in description) is host_locked
+
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked):
+    shell = {"type": "function", "name": "exec_command", "description": "stock shell",
+             "parameters": {"type": "object", "properties": {
+                 "cmd": {"type": "string"}, "shell": {"type": "string"},
+                 "workdir": {"type": "string"}}, "required": ["cmd"]}}
+    patch = {"type": "custom", "name": "apply_patch", "description": "stock patch"}
+    unrelated = {"type": "function", "name": "write_stdin", "description": "native process",
+                 "parameters": {"type": "object"}}
+    body = {"input": "edit fixture", "tools": [shell, patch, unrelated]}
+    original = json.dumps(body)
+    chat, kinds = compat._chat_body(body, workspace_locked=locked)
+    assert kinds == {"exec_command": "function", "apply_patch": "custom", "write_stdin": "function"}
+    first, second, third = [item["function"] for item in chat["tools"]]
+    assert first["parameters"] == shell["parameters"]
+    assert first["description"].startswith(shell["description"])
+    assert "actual selected shell" in first["description"]
+    assert "opens with @' and closes with '@" in first["description"]
+    assert second["description"].startswith(patch["description"])
+    assert "context mismatch" in second["description"]
+    assert "two consecutive similar failures" in second["description"]
+    assert "never bypass a denied target" in second["description"]
+    assert second["parameters"] == {"type": "object", "properties": {"input": {"type": "string"}},
+                                    "required": ["input"], "additionalProperties": False}
+    assert third == {"name": "write_stdin", "description": "native process",
+                     "parameters": {"type": "object"}}
+    assert json.dumps(body) == original
+    assert ("Workspace Lock compatibility" in first["description"]) is locked
+    assert ("Workspace Lock compatibility" in second["description"]) is locked
+    again, _ = compat._chat_body(body, workspace_locked=locked)
+    assert again == chat
+
+
+def test_operational_assistance_does_not_annotate_unrelated_same_name_contracts():
+    chat, _ = compat._chat_body({"tools": [
+        {"type": "function", "name": "exec_command", "description": "different contract",
+         "parameters": {"type": "object", "properties": {"cmd": {"type": "array"},
+             "shell": {"type": "string"}, "workdir": {"type": "string"}}}},
+        {"type": "function", "name": "apply_patch", "description": "structured patch",
+         "parameters": {"type": "object"}}
+    ]}, workspace_locked=True)
+    assert [item["function"]["description"] for item in chat["tools"]] == [
+        "different contract", "structured patch"]

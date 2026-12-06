@@ -347,3 +347,17 @@ native support; verify this live. The advisory is not a claim that all omitted
 fields are now resolvable or that model compliance is guaranteed. Retest only
 the affected cases and record actual recovery counts, completed disk effects
 and matched performance; preserve all unrelated qualified behavior.
+
+
+### Native tool operational assistance
+
+The Responses adapter appends short, fixed model-facing guidance for the
+recognized native exec_command and freeform apply_patch contracts, including
+when Workspace Lock is off. Shell guidance is conditional on the actual
+selected interpreter; it does not infer an executor shell from Jack's host.
+Patch guidance encourages precise recovery after native context mismatches
+and reconsideration after two similar failures. This is not a native failure
+classifier or a claim of authenticated executor evidence. The original tool
+schema, availability, arguments, results, security authority and retry ceilings
+remain unchanged. Other tools and harness implementations are untouched.
+Live productivity benefit requires matched assisted/unassisted testing.

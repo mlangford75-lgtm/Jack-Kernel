@@ -79,16 +79,40 @@ def _tools(
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
         description = str(tool.get("description") or "")
-        # Compatibility assistance, never authority. Only annotate the exact
-        # native contracts and only when the host actually has Workspace Lock.
-        # Do not advertise a guessed shell/cwd, change required fields, add a
-        # tool, or include policy roots/credentials in model-visible metadata.
+        # Operational assistance is descriptive only, never execution authority.
+        # Do not infer a shell from Jack's host or invent native tools.
+        parameters = tool.get("parameters")
+        properties = parameters.get("properties") if isinstance(parameters, dict) else None
+        native_shell = (
+            typ == "function" and name == "exec_command"
+            and isinstance(properties, dict)
+            and all(isinstance(properties.get(field), dict)
+                    and properties[field].get("type") == "string"
+                    for field in ("cmd", "shell", "workdir"))
+        )
+        native_patch = typ == "custom" and name == "apply_patch"
+        if native_shell:
+            description += (
+                "\nJack operational assistance: use the quoting rules of the actual selected "
+                "shell, not another shell. In PowerShell, a single-quoted here-string opens "
+                "with @' and closes with '@ at the start of a line; native executable quoting "
+                "can differ from shell string quoting. For complex literal file content, "
+                "consider an advertised authorized native editing tool. Verify significant "
+                "arguments or file effects when quoting is uncertain. Preserve useful source."
+            )
+        elif native_patch:
+            description += (
+                "\nJack operational assistance: if the native patch reports a context mismatch, "
+                "inspect the current target region and correct the context without regenerating "
+                "unrelated content. After two consecutive similar failures, reconsider the "
+                "method; use a corrected patch or another advertised authorized editing method "
+                "for the same intended change. Check existing effects before retrying, "
+                "preserve completed edits, and never bypass a denied target."
+            )
+        # Workspace Lock guidance remains conditional on the bound host policy.
+        # No changes to schemas, tool availability, payloads or admission.
         if workspace_locked:
-            parameters = tool.get("parameters")
-            properties = parameters.get("properties") if isinstance(parameters, dict) else None
-            if (typ == "function" and name == "exec_command"
-                    and isinstance(properties, dict)
-                    and {"cmd", "shell", "workdir"}.issubset(properties)):
+            if native_shell:
                 description += (
                     "\nJack Workspace Lock compatibility: for filesystem commands, "
                     "provide the actual intended supported shell explicitly when known "
@@ -97,7 +121,7 @@ def _tools(
                     "A known authorized absolute file operand may avoid dependence on cwd. "
                     "Preserve the intended command. Do not seek alternate access to denied targets."
                 )
-            elif typ == "custom" and name == "apply_patch":
+            elif native_patch:
                 description += (
                     "\nJack Workspace Lock compatibility: relative file directives require "
                     "a verified executor base. When the native tool supports absolute paths, "
