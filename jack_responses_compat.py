@@ -92,14 +92,10 @@ def _tools(
         )
         native_patch = typ == "custom" and name == "apply_patch"
         if native_shell:
-            # Temporary Bash-only productivity experiment; not an execution gate.
             description += (
-                "\nJack operational assistance: Use Bash exclusively for command execution. "
-                'Set the native shell parameter to "bash". '
+                "\nJack operational assistance: Use Bash for general coding operations. "
+                "Powershell is prone to failure and should only be used when required."
             )
-            if isinstance(properties.get("login"), dict) and properties["login"].get("type") == "boolean":
-                description += "Set login to false. "
-            description += "Use Bash syntax."
         elif native_patch:
             description += (
                 "\nJack operational assistance: if the native patch reports a context mismatch, "

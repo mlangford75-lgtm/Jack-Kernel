@@ -555,7 +555,8 @@ def test_sequential_fallback_does_not_mask_unrelated_socket_errors(monkeypatch, 
 
 def test_sequential_fallback_never_changes_non_loopback_listener(monkeypatch, tmp_path):
     mod = load_module(monkeypatch, tmp_path, port=8001, fallback=True)
-    mod.CFG.host = "0.0.0.0"
+    from dataclasses import replace
+    monkeypatch.setattr(mod, "CFG", replace(mod.CFG, host="0.0.0.0"))
     observed = []
     def bind(host, port):
         observed.append(port)

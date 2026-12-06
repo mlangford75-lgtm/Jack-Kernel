@@ -399,8 +399,9 @@ def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked
     first, second, third = [item["function"] for item in chat["tools"]]
     assert first["parameters"] == shell["parameters"]
     assert first["description"].startswith(shell["description"])
-    assert 'Use Bash exclusively for command execution. Set the native shell parameter to "bash". Set login to false. Use Bash syntax.' in first["description"]
-    assert "Use PowerShell for Windows-specific operations" not in first["description"]
+    assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in first["description"]
+    assert "Use Bash exclusively" not in first["description"]
+    assert "Set login to false." not in first["description"]
     assert second["description"].startswith(patch["description"])
     assert "context mismatch" in second["description"]
     assert "two consecutive similar failures" in second["description"]
@@ -428,7 +429,7 @@ def test_operational_assistance_does_not_annotate_unrelated_same_name_contracts(
         "different contract", "structured patch"]
 
 
-def test_bash_experiment_does_not_invent_login_parameter():
+def test_shell_guidance_does_not_invent_login_parameter():
     shell = {"type": "function", "name": "exec_command", "description": "stock shell",
              "parameters": {"type": "object", "properties": {
                  "cmd": {"type": "string"}, "shell": {"type": "string"},
@@ -436,5 +437,5 @@ def test_bash_experiment_does_not_invent_login_parameter():
     chat, _ = compat._chat_body({"tools": [shell]})
     function = chat["tools"][0]["function"]
     assert function["parameters"] == shell["parameters"]
-    assert 'Set the native shell parameter to "bash".' in function["description"]
+    assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in function["description"]
     assert "Set login to false." not in function["description"]
