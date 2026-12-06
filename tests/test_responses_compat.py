@@ -388,7 +388,7 @@ def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked
     shell = {"type": "function", "name": "exec_command", "description": "stock shell",
              "parameters": {"type": "object", "properties": {
                  "cmd": {"type": "string"}, "shell": {"type": "string"},
-                 "workdir": {"type": "string"}}, "required": ["cmd"]}}
+                 "workdir": {"type": "string"}, "login": {"type": "boolean"}}, "required": ["cmd"]}}
     patch = {"type": "custom", "name": "apply_patch", "description": "stock patch"}
     unrelated = {"type": "function", "name": "write_stdin", "description": "native process",
                  "parameters": {"type": "object"}}
@@ -399,18 +399,8 @@ def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked
     first, second, third = [item["function"] for item in chat["tools"]]
     assert first["parameters"] == shell["parameters"]
     assert first["description"].startswith(shell["description"])
-    assert "Use Bash for general coding operations when supported." in first["description"]
-    assert "Explicitly select Bash through the native shell parameter" in first["description"]
-    assert "nesting Bash commands inside PowerShell" in first["description"]
-    assert "Use PowerShell for Windows-specific operations or when Bash is unavailable." in first["description"]
-    assert "actual executing shell" in first["description"]
-    assert "native cmdlets instead of POSIX command aliases and flags" in first["description"]
-    assert "opens with @' and closes with '@ on its own line" in first["description"]
-    assert "Explicitly use UTF-8" in first["description"]
-    assert "Windows PowerShell 5.1 default output redirection encoding" in first["description"]
-    assert "verify its available name or path before retrying" in first["description"]
-    assert "inspect the actual error and correct its cause" in first["description"]
-    assert "Preserve existing useful work." in first["description"]
+    assert 'Use Bash exclusively for command execution. Set the native shell parameter to "bash". Set login to false. Use Bash syntax.' in first["description"]
+    assert "Use PowerShell for Windows-specific operations" not in first["description"]
     assert second["description"].startswith(patch["description"])
     assert "context mismatch" in second["description"]
     assert "two consecutive similar failures" in second["description"]
@@ -436,3 +426,15 @@ def test_operational_assistance_does_not_annotate_unrelated_same_name_contracts(
     ]}, workspace_locked=True)
     assert [item["function"]["description"] for item in chat["tools"]] == [
         "different contract", "structured patch"]
+
+
+def test_bash_experiment_does_not_invent_login_parameter():
+    shell = {"type": "function", "name": "exec_command", "description": "stock shell",
+             "parameters": {"type": "object", "properties": {
+                 "cmd": {"type": "string"}, "shell": {"type": "string"},
+                 "workdir": {"type": "string"}}, "required": ["cmd"]}}
+    chat, _ = compat._chat_body({"tools": [shell]})
+    function = chat["tools"][0]["function"]
+    assert function["parameters"] == shell["parameters"]
+    assert 'Set the native shell parameter to "bash".' in function["description"]
+    assert "Set login to false." not in function["description"]

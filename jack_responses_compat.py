@@ -92,23 +92,14 @@ def _tools(
         )
         native_patch = typ == "custom" and name == "apply_patch"
         if native_shell:
+            # Temporary Bash-only productivity experiment; not an execution gate.
             description += (
-                "\nJack operational assistance: Use Bash for general coding operations when supported. "
-                "Explicitly select Bash through the native shell parameter rather than relying "
-                "on the default shell or nesting Bash commands inside PowerShell. "
-                "Use PowerShell for Windows-specific operations or when Bash is unavailable. "
-                "Use syntax and quoting appropriate to the actual executing shell. "
-                "In PowerShell, use native cmdlets instead of POSIX command aliases and flags. "
-                "For literal multiline source, a single-quoted here-string opens with @' "
-                "and closes with '@ on its own line. Explicitly use UTF-8 when writing source "
-                "files; avoid Windows PowerShell 5.1 default output redirection encoding. "
-                "If an executable cannot be found, verify its available name or path before retrying. "
-                "Native executable quoting can differ from shell string quoting. "
-                "For complex literal file content, consider an advertised authorized native editing tool. "
-                "Verify significant arguments or file effects when quoting is uncertain. "
-                "When a command fails, inspect the actual error and correct its cause rather than "
-                "repeating an equivalent command. Preserve existing useful work."
+                "\nJack operational assistance: Use Bash exclusively for command execution. "
+                'Set the native shell parameter to "bash". '
             )
+            if isinstance(properties.get("login"), dict) and properties["login"].get("type") == "boolean":
+                description += "Set login to false. "
+            description += "Use Bash syntax."
         elif native_patch:
             description += (
                 "\nJack operational assistance: if the native patch reports a context mismatch, "

@@ -355,14 +355,15 @@ The Responses adapter appends short, fixed model-facing guidance for the
 recognized native exec_command and freeform apply_patch contracts, including
 when Workspace Lock is off. Shell guidance is conditional on the actual
 selected interpreter; it does not infer an executor shell from Jack's host.
-For general coding, use Bash when supported and select it explicitly through
-the native shell parameter instead of relying on the default or nesting Bash
-inside PowerShell. Use PowerShell for Windows-specific work or when Bash is
-unavailable. Guidance covers native cmdlets, literal here-strings, explicit
-UTF-8 source writes, executable resolution and correction based on actual
-errors. This is model guidance, not a shell override or restriction. Actual
-interpreter selection depends on the stock harness and must be verified from
-native execution evidence, not command text mentioning Bash.
+Temporary Bash-only qualification: the shell guidance asks the model to use
+Bash exclusively, explicitly set the native shell parameter to "bash", set
+login to false when the advertised schema supports it, and use Bash syntax.
+On Windows, launch the test harness with the verified Git Bash bin directory
+prepended to its process-local PATH. This is experimental model guidance,
+not a shell override or restriction; the previous mixed-shell guidance is
+retained in parent commit 124c036. Actual interpreter selection depends on
+the stock harness and must be verified from native execution evidence, not
+command text mentioning Bash. Do not treat mixed-shell runs as Bash-only.
 Patch guidance encourages precise recovery after native context mismatches
 and reconsideration after two similar failures. This is not a native failure
 classifier or a claim of authenticated executor evidence. The original tool
