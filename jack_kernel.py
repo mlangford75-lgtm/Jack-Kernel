@@ -18344,6 +18344,10 @@ def _load_cli_config() -> Dict[str, Any]:
             f"{legacy_prompt}. Configure the agent system contract in Pi/the caller."
         )
     _security_center_policies(cfg)
+    # Older launcher files stored an independent buffer ceiling. It no
+    # longer participates in local policy; retain the chosen sensitivity.
+    if isinstance(cfg.get("security_irq_settings"), dict):
+        cfg["security_irq_settings"].pop("max_window", None)
     return cfg
 
 
@@ -18353,6 +18357,11 @@ def _save_cli_config(cfg: Dict[str, Any]) -> None:
     config_path.parent.mkdir(parents=True, exist_ok=True)
     # Session Canary values are deliberately not in CLI_DEFAULTS.
     safe = {k: cfg[k] for k in CLI_DEFAULTS if k in cfg}
+    if isinstance(safe.get("security_irq_settings"), dict):
+        safe["security_irq_settings"] = {
+            key: value for key, value in safe["security_irq_settings"].items()
+            if key != "max_window"
+        }
     config_path.write_text(
         json.dumps(safe, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -18485,11 +18494,20 @@ def _security_center_policies(cfg: Dict[str, Any]):
         saved_raw = "" if saved is None else json.dumps(saved, ensure_ascii=False)
         irq = cfg.get("security_irq_settings")
         if irq is not None:
-            if not isinstance(irq, dict) or set(irq) not in ({"max_window"}, {"sensitivity_percent", "max_window"}):
+            if not isinstance(irq, dict) or set(irq) - {"max_window", "sensitivity_percent"}:
                 raise ValueError("Invalid StreamingIRQ settings")
+            # Accept valid legacy local settings, but retire the independent
+            # buffer ceiling. Explicit administrator JSON is handled separately.
+            if "max_window" in irq and (
+                type(irq["max_window"]) is not int
+                or not 0 <= irq["max_window"] <= evidence.STATIC_CANARY_CONFIGURABLE_MAX_WINDOW
+            ):
+                raise ValueError("Invalid legacy StreamingIRQ settings")
         session_payload = copy.deepcopy(session) if session is not None else {"version": 1, "patterns": []}
+        session_payload.pop("max_window", None)
         if irq is not None or session is not None:
-            session_payload.update(irq if irq is not None else {"max_window": 4096})
+            if irq is not None and "sensitivity_percent" in irq:
+                session_payload["sensitivity_percent"] = irq["sensitivity_percent"]
             session_raw = json.dumps(session_payload, ensure_ascii=False)
         else:
             session_raw = ""
@@ -18531,7 +18549,7 @@ def _security_center_summary(cfg: Dict[str, Any]) -> None:
     print(_status_value("Startup Canaries", str(canaries.canaries.count)))
     print(_status_value("StreamingIRQ sensitivity", "Adaptive (25%, minimum 16; short values exact)"
                         if canaries.sensitivity_percent is None else str(canaries.sensitivity_percent) + "% consecutive match"))
-    print(_status_value("Custom Canary quarantine", f"{canaries.canaries.required_window} active / {canaries.canaries.max_window} ceiling"))
+    print(_status_value("Custom Canary quarantine", f"{canaries.canaries.required_window} chars (automatic)"))
     # A warning is informational only; it cannot weaken credential authority
     # or prevent ordinary configuration inspection.
     try:
@@ -18591,7 +18609,7 @@ def _edit_security_center(cfg: Dict[str, Any]) -> None:
         print("6  Remove a session Canary")
         print("7  View effective startup policy and core protections")
         print("8  Forensic archive settings")
-        print("9  StreamingIRQ sensitivity and quarantine ceiling")
+        print("9  StreamingIRQ sensitivity (automatic quarantine)")
         print("10 Set or clear an individual Canary sensitivity override")
         print("11 Restore factory path defaults (clear optional path restrictions)")
         print("12 View Workspace Lock protection scope")
@@ -18665,7 +18683,7 @@ def _edit_security_center(cfg: Dict[str, Any]) -> None:
         elif choice == "9":
             if override(evidence.STATIC_CANARY_POLICY_ENV):
                 continue
-            current = cfg.get("security_irq_settings") or {"max_window": 4096}
+            current = cfg.get("security_irq_settings") or {}
             current_percent = current.get("sensitivity_percent")
             current_label = "Adaptive" if current_percent is None else str(current_percent)
             print("Adaptive (default): 25%, minimum 16 characters, short values exact.")
@@ -18679,8 +18697,6 @@ def _edit_security_center(cfg: Dict[str, Any]) -> None:
                     percent = int(_cli_input("Custom percentage (1-100): "))
                 else:
                     percent = presets[raw] if raw in presets else int(raw) if raw else current_percent
-                ceiling = _cli_input(f"Custom Canary quarantine ceiling (0-16384 chars) [{current['max_window']}]: ").strip()
-                ceiling = int(ceiling) if ceiling else current["max_window"]
             except ValueError:
                 print("Invalid number; previous setting retained.")
                 continue
@@ -18688,7 +18704,7 @@ def _edit_security_center(cfg: Dict[str, Any]) -> None:
                 print("Partial matching can interrupt benign text that shares a key fragment.")
                 if _cli_input("Apply this sensitivity, including automatic credential Canaries? [y/N]: ").strip().lower() != "y":
                     continue
-            settings = {"max_window": ceiling}
+            settings = {}
             if percent is not None:
                 settings["sensitivity_percent"] = percent
             trial = dict(cfg, security_irq_settings=settings)

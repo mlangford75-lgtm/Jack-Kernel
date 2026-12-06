@@ -1034,33 +1034,35 @@ def test_static_policy_rejects_unbounded_pattern_count():
         )
 
 
-def test_static_policy_rejects_value_beyond_fixed_lookbehind_ceiling():
+@pytest.mark.parametrize("length", [258, 4098, 16385])
+def test_static_policy_derives_quarantine_without_default_ceiling(length):
     import json
 
-    secret = "X" * (
-        guard.STATIC_CANARY_MAX_WINDOW + 2
+    secret = "X" * length
+    raw = json.dumps({"version": 1, "sensitivity_percent": 100, "patterns": [
+        {"id": "long.value", "tier": "A", "value": secret}
+    ]})
+    policy = guard.build_static_runtime_canary_policy(
+        runtime_id="runtime", lane_id="lane", raw_json=raw,
     )
+    assert policy.canaries.required_window == length - 1
+    assert policy.canaries.max_window == length - 1
+    detector = guard.StreamingCanaryDetector(policy.canaries)
+    prefix, match = detector.feed_guarded("safe:" + secret[:-1])
+    assert match is None
+    suffix, match = detector.feed_guarded(secret[-1:] + "tail")
+    assert match is not None
+    assert prefix + suffix == "safe:"
 
-    raw = json.dumps(
-        {
-            "version": 1,
-            "sensitivity_percent": 100,
-            "patterns": [
-                {
-                    "id": "over.window",
-                    "tier": "A",
-                    "value": secret,
-                }
-            ],
-        }
-    )
 
-    with pytest.raises(RuntimeError) as caught:
+def test_static_policy_retains_independent_input_length_limit():
+    import json
+    secret = "X" * (guard.STATIC_CANARY_MAX_VALUE_LENGTH + 1)
+    raw = json.dumps({"version": 1, "patterns": [
+        {"id": "too.long", "tier": "B", "value": secret}
+    ]})
+    with pytest.raises(RuntimeError, match="resource limits") as caught:
         guard.build_static_runtime_canary_policy(
-            runtime_id="runtime",
-            lane_id="lane",
-            raw_json=raw,
+            runtime_id="runtime", lane_id="lane", raw_json=raw,
         )
-
-    assert "over-window" in str(caught.value)
     assert secret not in str(caught.value)

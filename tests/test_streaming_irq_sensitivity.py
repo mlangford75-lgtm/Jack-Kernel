@@ -183,15 +183,14 @@ def test_adaptive_does_not_accept_malformed_explicit_overrides(invalid):
         adaptive([pattern("ABCDEFGHIJKLMNOP", sensitivity_percent=invalid)])
 
 
-def test_adaptive_quarantine_ceiling_is_enforced():
+def test_adaptive_quarantine_is_automatic_unless_admin_explicitly_bounds_it():
     value = "A" * 1024
     assert adaptive([pattern(value)], max_window=255).canaries.required_window == 255
     with pytest.raises(RuntimeError, match="over-window"):
         adaptive([pattern(value)], max_window=254)
-    # Legacy JSON's 256-character ceiling is still a ceiling, not a fixed buffer.
     assert adaptive([pattern(value)]).canaries.required_window == 255
-    with pytest.raises(RuntimeError, match="over-window"):
-        adaptive([pattern("A" * 1029)])
+    larger = adaptive([pattern("A" * 1029)]).canaries
+    assert larger.required_window == larger.max_window == 257
 
 
 @pytest.mark.parametrize("target", ["global", "pattern"])
