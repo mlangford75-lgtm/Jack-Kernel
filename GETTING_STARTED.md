@@ -211,7 +211,7 @@ Example:
 
 Each lane is a separate Jack process. All may point to the same backend and loaded model. The local `JACK_MAX_CONCURRENT` semaphore limits only one Jack process; it is not a cross-process GPU scheduler.
 
-If a preferred loopback port is occupied and fallback is enabled, Jack binds an OS-assigned free loopback port. Discover runtime addresses with:
+If a preferred loopback port is occupied and fallback is enabled, Jack attempts the next consecutive port (for example, 8001 -> 8002 -> 8003), skipping unavailable ports. It tries up to 32 adjacent ports, without exceeding 65535, before asking the OS for a free loopback port. Each successful bind reserves the socket immediately; no existing listener is displaced. Explicit port 0 still requests dynamic allocation directly, and disabled fallback retains exact-port behavior. Discover runtime addresses with:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8101/jack/runtimes | ConvertTo-Json -Depth 8

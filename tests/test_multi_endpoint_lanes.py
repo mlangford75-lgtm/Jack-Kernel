@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import importlib.util
 import json
 import os
@@ -510,3 +511,56 @@ def test_independent_runtime_archive_writes_preserve_both_records(monkeypatch, t
         paths = (a.result(), b.result())
     assert paths[0] != paths[1]
     assert {p.read_text(encoding="utf-8") for p in paths} == {"first", "second"}
+
+
+@pytest.mark.parametrize("busy,expected,calls", [
+    ({8001}, 8002, [8001, 8002]),
+    ({8001, 8002, 8003}, 8004, [8001, 8002, 8003, 8004]),
+    (set(range(8001, 8034)), 49152, list(range(8001, 8034)) + [0]),
+    ({65534, 65535}, 49152, [65534, 65535, 0]),
+    ({65535}, 49152, [65535, 0]),
+])
+def test_sequential_fallback_skips_busy_ports_and_retains_dynamic_allocation(
+        monkeypatch, tmp_path, busy, expected, calls):
+    from types import SimpleNamespace
+    mod = load_module(monkeypatch, tmp_path, port=calls[0], fallback=True)
+    observed = []
+    def bind(host, port):
+        observed.append(port)
+        if port in busy:
+            raise OSError(errno.EADDRINUSE, "synthetic occupied port")
+        return SimpleNamespace(getsockname=lambda: (host, port or 49152))
+    monkeypatch.setattr(mod, "_open_listener_socket", bind)
+    listener = mod._bind_runtime_listener()
+    assert observed == calls
+    assert listener.getsockname()[1] == expected
+    assert mod.RUNTIME_ENDPOINT_STATE["actual_port"] == expected
+    assert mod.RUNTIME_ENDPOINT_STATE["fallback_used"] is True
+
+
+def test_sequential_fallback_does_not_mask_unrelated_socket_errors(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=8001, fallback=True)
+    observed = []
+    def bind(host, port):
+        observed.append(port)
+        if port == 8001:
+            raise OSError(errno.EADDRINUSE, "synthetic occupied port")
+        raise OSError(errno.EINVAL, "synthetic unrelated socket error")
+    monkeypatch.setattr(mod, "_open_listener_socket", bind)
+    with pytest.raises(OSError) as exc:
+        mod._bind_runtime_listener()
+    assert exc.value.errno == errno.EINVAL
+    assert observed == [8001, 8002]
+
+
+def test_sequential_fallback_never_changes_non_loopback_listener(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=8001, fallback=True)
+    mod.CFG.host = "0.0.0.0"
+    observed = []
+    def bind(host, port):
+        observed.append(port)
+        raise OSError(errno.EADDRINUSE, "synthetic occupied port")
+    monkeypatch.setattr(mod, "_open_listener_socket", bind)
+    with pytest.raises(RuntimeError, match="limited to loopback"):
+        mod._bind_runtime_listener()
+    assert observed == [8001]

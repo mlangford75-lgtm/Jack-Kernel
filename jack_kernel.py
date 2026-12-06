@@ -878,6 +878,20 @@ def _open_listener_socket(host: str, port: int) -> socket.socket:
         raise
 
 
+# Prefer predictable adjacent endpoints without scanning an unbounded range.
+_RUNTIME_ADJACENT_PORT_ATTEMPTS = 32
+
+
+def _listener_port_unavailable(exc: OSError) -> bool:
+    if exc.errno in {errno.EADDRINUSE, 10048} or getattr(exc, "winerror", None) == 10048:
+        return True
+    # Windows exclusive/reserved ports may report WSAEACCES rather than
+    # WSAEADDRINUSE. Only the opt-in loopback fallback handles this case.
+    return os.name == "nt" and (
+        exc.errno in {errno.EACCES, 10013} or getattr(exc, "winerror", None) == 10013
+    )
+
+
 def _bind_runtime_listener() -> socket.socket:
     preferred = int(CFG.port)
     if preferred < 0 or preferred > 65535:
@@ -890,15 +904,29 @@ def _bind_runtime_listener() -> socket.socket:
     try:
         listener = _open_listener_socket(CFG.host, preferred)
     except OSError as exc:
-        recoverable = exc.errno in {errno.EADDRINUSE, 10048}
-        if not (CFG.port_fallback and recoverable):
+        if not (CFG.port_fallback and _listener_port_unavailable(exc)):
             raise
         if not _loopback_bind_host(CFG.host):
             raise RuntimeError(
                 "Automatic Jack port fallback is limited to loopback listeners"
             ) from exc
-        fallback_reason = "EADDRINUSE"
-        listener = _open_listener_socket(CFG.host, 0)
+        fallback_reason = (
+            "EADDRINUSE" if exc.errno in {errno.EADDRINUSE, 10048}
+            or getattr(exc, "winerror", None) == 10048 else "EACCES"
+        )
+        # Binding is the availability check and reservation in one operation.
+        # Never probe, release, then bind: another process could win that race.
+        last_port = min(65535, preferred + _RUNTIME_ADJACENT_PORT_ATTEMPTS)
+        for candidate in range(preferred + 1, last_port + 1):
+            try:
+                listener = _open_listener_socket(CFG.host, candidate)
+                break
+            except OSError as candidate_error:
+                if not _listener_port_unavailable(candidate_error):
+                    raise
+        else:
+            # Preserve dynamic allocation if adjacent ports are unavailable.
+            listener = _open_listener_socket(CFG.host, 0)
         fallback_used = True
 
     actual = listener.getsockname()
@@ -19413,7 +19441,7 @@ def _edit_network(cfg: Dict[str, Any]) -> None:
     if not 0 <= int(cfg["port"]) <= 65535:
         raise ValueError("Listen port must be between 0 and 65535")
     raw_fallback = _cli_input(
-        f"Fallback to an OS-assigned loopback port if the preferred port is occupied? "
+        f"Try consecutive loopback ports (then OS-assigned) if the preferred port is occupied? "
         f"[{'Y' if cfg.get('port_fallback', True) else 'N'}]: "
     ).strip().lower()
     if raw_fallback in {"y", "yes"}:
