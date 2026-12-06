@@ -186,7 +186,20 @@ See `CURRENT_SECURITY_STATUS.md` for exact checkpoint identities. The post-PR #4
 
 ## 10. Multi-endpoint runtime lanes
 
-The legacy single-lane `start.bat` path remains valid. For independent hot runtime lanes, use `start-lane.ps1` from the repository root.
+Multiple simultaneous Jack instances are supported, including separate
+`start.bat` launcher windows. Use a distinct listening endpoint and runtime
+identity per instance; the normal launcher generates a unique runtime identity
+and can allocate a free loopback port when fallback is enabled. Read the
+actual bound endpoint from the serving runtime log, not the preferred port
+shown before startup. Closing one instance does not authorize closing another.
+
+Launcher settings are shared durable defaults (last successful save wins);
+each running server has its own startup configuration snapshot. For explicit
+independent hot runtime lanes, use `start-lane.ps1` from the repository root.
+If separate durable Agentic journal histories are required, set
+`JACK_AGENTIC_FORENSIC_DB` to a different file for each lane before startup.
+The existing default journal is shared and retained for restart recovery.
+Use separate named Pi bridges for privileged worker lanes.
 
 Example:
 

@@ -6848,15 +6848,13 @@ def _write_agentic_stage1_archive(
     root: Path, stamp: str, target_id: str, payload: str,
 ) -> Path:
     """Persist only prepared bytes; no model, policy or journal authority here."""
-    # Serializes filename reservation and atomic replacement for concurrent
-    # optional archives, retaining the original same-process collision behavior.
+    # The filename includes a fresh UUID so independent runtimes sharing
+    # an archive directory do not replace each other's evidence.
     with _AGENTIC_ARCHIVE_WRITE_LOCK:
         temp_path: Optional[Path] = None
         try:
             root.mkdir(parents=True, exist_ok=True)
-            final_path = root / f"{stamp}_{target_id}_stage1.json"
-            if final_path.exists():
-                final_path = root / f"{stamp}_{target_id}_{uuid.uuid4().hex[:8]}_stage1.json"
+            final_path = root / f"{stamp}_{target_id}_{uuid.uuid4().hex}_stage1.json"
             temp_path = final_path.with_name(final_path.name + f".{uuid.uuid4().hex}.tmp")
             with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
                 handle.write(payload)
@@ -7005,9 +7003,7 @@ def _archive_extended_forensic(
     target_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(target_meta.get("id") or "unknown-target"))
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     root = _forensic_archive_root() / "ultra" / stamp[:8]
-    final_path = root / f"{stamp}_{target_id}_ultra.json"
-    if final_path.exists():
-        final_path = root / f"{stamp}_{target_id}_{uuid.uuid4().hex[:8]}_ultra.json"
+    final_path = root / f"{stamp}_{target_id}_{uuid.uuid4().hex}_ultra.json"
     temp_path = final_path.with_name(final_path.name + f".{uuid.uuid4().hex}.tmp")
     payload = json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True, default=str) + "\n"
     try:
@@ -18362,10 +18358,20 @@ def _save_cli_config(cfg: Dict[str, Any]) -> None:
             key: value for key, value in safe["security_irq_settings"].items()
             if key != "max_window"
         }
-    config_path.write_text(
-        json.dumps(safe, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    # Multiple launchers share durable defaults, not their live policy.
+    # Publish a complete snapshot atomically; never truncate a config another
+    # launcher may be reading. The most recent successful save wins.
+    temporary = config_path.with_name(f".{config_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(safe, indent=2, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, config_path)
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
 def _legacy_secondary_prompt_path() -> Optional[Path]:

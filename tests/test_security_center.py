@@ -413,3 +413,19 @@ def test_legacy_local_quarantine_ceiling_is_retired_without_changing_sensitivity
     assert "4999 chars (automatic)" in out
     assert "ceiling" not in out
     assert value not in out
+
+
+def test_atomic_launcher_save_failure_preserves_previous_configuration(cfg, monkeypatch):
+    jk._save_cli_config(cfg)
+    path, _ = jk._config_paths()
+    before = path.read_bytes()
+    cfg["security_irq_settings"] = {"sensitivity_percent": 100}
+    def fail_replace(source, destination):
+        assert path.read_bytes() == before
+        assert json.loads(source.read_text(encoding="utf-8"))["security_irq_settings"] == {"sensitivity_percent": 100}
+        raise OSError("synthetic replace failure")
+    monkeypatch.setattr(jk.os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        jk._save_cli_config(cfg)
+    assert path.read_bytes() == before
+    assert not list(path.parent.glob(".config.json.*.tmp"))

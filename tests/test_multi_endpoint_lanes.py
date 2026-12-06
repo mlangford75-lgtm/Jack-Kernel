@@ -464,3 +464,49 @@ def test_reap_and_listing_reject_reused_pid_but_keep_current_process(monkeypatch
         assert (root / "live.json").exists()
     finally:
         mod._remove_runtime_manifest()
+
+
+def test_two_independent_runtimes_coexist_with_port_fallback_and_owned_shutdown(monkeypatch, tmp_path):
+    first = load_module(monkeypatch, tmp_path, port=0, runtime_id="runtime-first", lane_id="lane-first")
+    first_listener = first._bind_runtime_listener()
+    second = None
+    second_listener = None
+    try:
+        first_path = first._write_runtime_manifest("ready", claim=True)
+        first_port = first_listener.getsockname()[1]
+        second = load_module(monkeypatch, tmp_path, port=first_port, runtime_id="runtime-second", lane_id="lane-second")
+        second_listener = second._bind_runtime_listener()
+        second_path = second._write_runtime_manifest("ready", claim=True)
+        second_port = second_listener.getsockname()[1]
+        assert second_port != first_port
+        assert second.RUNTIME_ENDPOINT_STATE["fallback_used"] is True
+        assert first._runtime_agent_base_url() == f"http://127.0.0.1:{first_port}/v1"
+        assert second._runtime_agent_base_url() == f"http://127.0.0.1:{second_port}/v1"
+        assert first_path != second_path
+        assert {x["runtime_id"] for x in first._list_runtime_manifests()} >= {"runtime-first", "runtime-second"}
+        first._remove_runtime_manifest()
+        first_listener.close()
+        assert not first_path.exists()
+        assert second_path.exists()
+        with socket.create_connection(("127.0.0.1", second_port), timeout=2):
+            pass
+    finally:
+        first._remove_runtime_manifest()
+        first_listener.close()
+        if second is not None:
+            second._remove_runtime_manifest()
+        if second_listener is not None:
+            second_listener.close()
+
+
+def test_independent_runtime_archive_writes_preserve_both_records(monkeypatch, tmp_path):
+    first = load_module(monkeypatch, tmp_path, port=0)
+    second = load_module(monkeypatch, tmp_path, port=0)
+    root = tmp_path / "archive"
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(first._write_agentic_stage1_archive, root, "20261206T000000Z", "same", "first")
+        b = pool.submit(second._write_agentic_stage1_archive, root, "20261206T000000Z", "same", "second")
+        paths = (a.result(), b.result())
+    assert paths[0] != paths[1]
+    assert {p.read_text(encoding="utf-8") for p in paths} == {"first", "second"}
