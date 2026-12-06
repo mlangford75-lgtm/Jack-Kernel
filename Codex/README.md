@@ -329,6 +329,43 @@ no evidence yet that the disabled hosted features can work through Jack;
 do not silently enable them or permanently disable unrelated native tools.
 
 
+### Native executor admission disposition (2026-12-06)
+
+Batch A source review: retain the stock Codex connection at L0 (inference
+mediation with represented pre-release protections). Do not enable strict
+native executor admission or describe native sandbox policy as Jack authority.
+
+The installed versions in the historical live campaign were
+0.167.0-alpha.4.1 and 0.173.0-alpha.4.1. The newer upstream main source
+reviewed on 2026-12-06 is separate evidence, not qualification of either
+installed executable:
+
+- The upstream pre-tool hook can now represent a local tool cwd separately
+  from the hook process cwd; shell input is still a projection, not full
+  effective executor attestation:
+  https://github.com/openai/codex/blob/main/codex-rs/hooks/src/events/pre_tool_use.rs
+- The upstream write_stdin handler has no separate pre-tool hook payload.
+  Continuation therefore does not establish mandatory Jack admission:
+  https://github.com/openai/codex/blob/main/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+  Related reported limitation: https://github.com/openai/codex/issues/66013
+- Stock hook trust and failure handling are version/configuration dependent;
+  a successful explicit denial is not proof that all effects require a
+  successful authorization response:
+  https://learn.chatgpt.com/docs/hooks
+
+No new hook installation, credential channel, parser restriction, tool
+catalog restriction, or production executor adapter is justified by this
+review. Missing authority evidence is a capability boundary, not a reason
+to classify ordinary native execution as a violation. Reopen admission only
+when a supported stock interface can establish complete mandatory coverage,
+trusted effective context, call identity, denial and failure behavior,
+including terminal continuation and configurable execution routes.
+Any newer interface needs separate version-pinned live qualification.
+
+This source disposition does not close the final live release regression
+campaign or Desktop qualification. Do not claim native executor containment
+or operation cancellation on the strength of L0 evidence.
+
 ### Targeted operational recovery after the 6576709c live campaign
 
 The live report identified thirteen missing-shell notices and eight unresolved
