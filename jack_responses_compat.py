@@ -93,9 +93,9 @@ def _tools(
         native_patch = typ == "custom" and name == "apply_patch"
         if native_shell:
             description += (
-                "\nJack operational assistance: prefer Bash for general coding, file operations, "
-                "searching and command execution when available through this native tool. "
-                "Use PowerShell for Windows-specific work or when Bash is unavailable. "
+                "\nJack operational assistance: Use Bash for general coding operation. "
+                "If the native execution tool exposes a shell parameter, explicitly select Bash "
+                "rather than relying on the default shell. Use PowerShell for Windows-specific operations. "
                 "Use the quoting rules of the actual selected shell, not another shell. "
                 "In PowerShell, a single-quoted here-string opens "
                 "with @' and closes with '@ at the start of a line; native executable quoting "
