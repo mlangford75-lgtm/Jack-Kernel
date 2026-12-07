@@ -1,4 +1,4 @@
-"""Phase 3E: default-on LM Studio backend payload with opt-out; no hardware required."""
+"""Phase 3E: LM Studio memory payload with explicit cache opt-in; no hardware required."""
 import asyncio
 import importlib.util
 import json
@@ -76,20 +76,16 @@ def assert_source_only(k, p):
     assert "tools" not in p and "tool_choice" not in p
 
 
-@pytest.mark.parametrize("stream",[False,True])
-def test_cache_route_exact_prompt_and_schema(stream):
-    k=load(True)
-    p=asyncio.run(collect(k,True,stream))
-    assert_source_only(k, p)
-    assert p["chat_template_kwargs"]["preserve_thinking"] is True
-    assert p["chat_template_kwargs"]["enable_thinking"] is False
 
-
-@pytest.mark.parametrize("stream",[False,True])
-def test_default_stage2_unmodified(stream):
-    k=load(False)
-    p=asyncio.run(collect(k,False,stream))
-    assert_source_only(k, p)
+@pytest.mark.parametrize("stream", [False, True])
+def test_cache_option_and_forced_tools_do_not_change_memory_authority(stream):
+    for setting, offered, choice in ((True, True, "auto"), (False, False, "auto"),
+                                      (None, False, "auto"), (None, True, "required")):
+        k = load(setting)
+        payload = asyncio.run(collect(k, offered, stream, tool_choice=choice))
+        assert_source_only(k, payload)
+        assert payload["chat_template_kwargs"]["preserve_thinking"] is True
+        assert payload["chat_template_kwargs"]["enable_thinking"] is False
 
 
 def test_original_stage_profiles_immutable():
@@ -130,17 +126,4 @@ def test_cache_append_is_on_by_default_and_can_be_disabled():
     k=load(False)
     assert not k.AGENTIC_CACHE_APPEND_EXPERIMENT
     assert not k._agentic_cache_append_enabled(k.STAGES["extended_reflection"])
-
-@pytest.mark.parametrize("stream",[False,True])
-def test_default_request_uses_dedicated_system_prompt(stream):
-    k=load(None)
-    p=asyncio.run(collect(k,False,stream))
-    assert_source_only(k, p)
-
-
-@pytest.mark.parametrize("stream",[False,True])
-def test_forced_tool_choice_falls_back_to_existing_stage2(stream):
-    k=load(None)
-    p=asyncio.run(collect(k,True,stream,tool_choice="required"))
-    assert_source_only(k, p)
 

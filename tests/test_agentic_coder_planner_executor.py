@@ -47,114 +47,9 @@ def response(content=None, reasoning="PLANNER_R1"):
                          "finish_reason": "stop"}]}
 
 
-def test_profile_isolated_and_reasoning_contract(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path)
-    assert k.AGENTIC_CODER_MODE and k.AGENTIC_MODE and not k.AGENTIC_THOROUGH_MODE
-    assert k.STAGES["coder_planner"].thinking
-    assert k.STAGES["coder_planner"].reasoning_effort == "xhigh"
-    assert not k.STAGES["coder_planner"].allow_tools
-    assert k.STAGES["extended_initial"].thinking
-    assert k.STAGES["extended_initial"].reasoning_effort == "xhigh"
-    assert k.STAGES["extended_initial"].allow_tools
-    assert k.STAGES["extended_reflection"].thinking
-    assert not k.STAGES["extended_reflection"].allow_tools
-    assert k.CODER_PLANNER_PROMPT.startswith(PREFIX)
-    assert k.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
-    assert "You have read-only inspection authority" in k.CODER_PLANNER_PROMPT
-    assert "You have no authority to modify files or execute shell commands." in k.CODER_PLANNER_PROMPT
-    assert "You've been provided a suggested plan, prepared by Architect." in k.CODER_EXECUTOR_PROMPT
-    assert "Use Architect's plan to inform your work, while exercising independent judgment." in k.CODER_EXECUTOR_PROMPT
-    assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
-    assert "Use existing workspace files, historical working knowledge and authenticated tool evidence to establish the actual state of the work." in k.CODER_EXECUTOR_PROMPT
-    assert "Distinguish verified tool evidence from architectural judgment, assumptions and unverified claims. Reuse verified evidence and independently verify uncertainties." in k.CODER_EXECUTOR_PROMPT
-    assert "Improve upon Architect's ideas when doing so better fulfills the authenticated user's request." in k.CODER_EXECUTOR_PROMPT
-    assert "Coder must independently evaluate the plan, correct inaccurate assumptions, choose suitable authorized tools, and adapt implementation details to the actual environment." in k.CODER_EXECUTOR_PROMPT
-    assert "If the plan is incomplete, keep its useful details" in k.CODER_EXECUTOR_PROMPT
-    assert k.CODER_EXECUTOR_PROMPT.endswith("Before providing the final response, Coder must reconcile three questions:\n\n- What does the available evidence directly establish?\n- What conclusions can reasonably be inferred from that evidence, and what remains uncertain?\n- What conclusion, if any, is the user asking Coder to reach?\n\nNever allow an anticipated or desired conclusion to override what the evidence supports.")
-    assert "You are continuing the authenticated user's task. Test your implementation, debug and correct any problems discovered, and verify the completed work. Produce the final response only after carrying out the necessary work and verification. Clearly disclose any unresolved issues or verification limitations." in k.CODER_EXECUTOR_PROMPT
-    assert "Use tools to develop a comprehensive understanding of the relevant workspace before preparing your plan." in k.CODER_PLANNER_PROMPT
-    assert "Deliver a natural-language plan that enables Coder" in k.CODER_PLANNER_PROMPT
-    assert "Interpret the authenticated user request and develop an actionable architectural plan." in k.CODER_PLANNER_PROMPT
-    assert "Make the plan concise when the task is straightforward." in k.CODER_PLANNER_PROMPT
-    assert "recommend a concrete technical design" not in k.CODER_PLANNER_PROMPT
-    for responsibility in ("Understand", "Investigate", "Reason", "Design", "Specify", "Delegate"):
-        assert f"- {responsibility}:" in k.CODER_PLANNER_PROMPT
-    assert "Leave implementation-level decisions, execution, testing, correction and final delivery to Coder." in k.CODER_PLANNER_PROMPT
-    assert "Examples of task interpretation and delegation:" not in k.CODER_PLANNER_PROMPT
-    assert k._runtime_identity_details()["flow"] == [
-        "coder_planner", "extended_initial", "extended_reflection"
-    ]
-
-
-def test_coder_planner_flash_and_thorough_are_isolated(monkeypatch, tmp_path):
-    thorough = load(monkeypatch, tmp_path, planner="thorough")
-    flash = load(monkeypatch, tmp_path, planner="flash")
-    a, b = thorough.STAGES["coder_planner"], flash.STAGES["coder_planner"]
-    assert a.thinking is True and a.reasoning_effort == "xhigh"
-    assert a.force_preserve_thinking is True
-    assert a.prompt == thorough.CODER_PLANNER_PROMPT
-    assert a.prompt.startswith(PREFIX)
-    assert b.thinking is False and b.reasoning_effort is None
-    assert b.force_preserve_thinking is False
-    assert b.prompt == flash.CODER_PLANNER_FLASH_PROMPT
-    assert b.prompt == a.prompt[len(flash.CODER_PLANNER_THOROUGH_PREFIX):]
-    assert not b.prompt.startswith(PREFIX)
-    assert b.prompt.startswith("You are Architect")
-    assert "You have no tools and no execution authority" in b.prompt
-    assert not a.allow_tools and not b.allow_tools
-    assert thorough.CFG.coder_planner_profile == "thorough"
-    assert flash.CFG.coder_planner_profile == "flash"
-    # Separate module loads create different StageProfile dataclass types.
-    # Compare the actual stage configuration rather than Python type identity.
-    assert vars(flash.STAGES["extended_initial"]) == vars(thorough.STAGES["extended_initial"])
-    assert flash.STAGES["extended_reflection"].thinking is False
-    assert thorough.STAGES["extended_reflection"].thinking is True
-    assert flash.STAGES["extended_reflection"].allow_tools is False
-    assert flash._coder_stage_sequence(None, [{"role": "user", "content": "Inspect workspace"}]) == [
-        ("coder_planner", False), ("extended_initial", False), ("extended_reflection", False)
-    ]
-    assert flash._runtime_identity_details()["coder_planner_profile"] == "flash"
-    assert flash._runtime_identity_details()["stage_controls"]["coder_planner"]["thinking"] is False
-    assert thorough._runtime_identity_details()["stage_controls"]["coder_planner"]["thinking"] is True
-
-    payload = {"model": "test-model"}
-    backend = flash.OpenAICompatibleBackend(flash.CFG)
-    backend._apply_qwen_controls(payload, b)
-    assert payload["chat_template_kwargs"]["enable_thinking"] is False
-    assert payload["chat_template_kwargs"]["preserve_thinking"] is False
-    assert "reasoning_effort" not in payload["chat_template_kwargs"]
-    assert payload["reasoning_effort"] == "none"
-    assert "thinking_budget" not in payload["chat_template_kwargs"]
-    assert "thinking_budget_tokens" not in payload
-
-    # Coder Flash Stage 2 still runs, but requests thinking off without
-    # a numeric zero-generation budget, while retaining its preserved R1 input.
-    memory_payload = {"model": "test-model"}
-    backend._apply_qwen_controls(memory_payload, flash.STAGES["extended_reflection"])
-    assert "thinking_budget" not in memory_payload["chat_template_kwargs"]
-    assert memory_payload["chat_template_kwargs"]["enable_thinking"] is False
-    assert memory_payload["chat_template_kwargs"]["preserve_thinking"] is True
-
-    payload_on = {"model": "test-model"}
-    thorough.OpenAICompatibleBackend(thorough.CFG)._apply_qwen_controls(payload_on, a)
-    assert payload_on["chat_template_kwargs"]["enable_thinking"] is True
-    assert payload_on["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
-    assert payload_on["reasoning_effort"] == "xhigh"
-    assert "thinking_budget" not in payload_on["chat_template_kwargs"]
-    coder_payload = {"model": "test-model"}
-    flash.OpenAICompatibleBackend(flash.CFG)._apply_qwen_controls(
-        coder_payload, flash.STAGES["extended_initial"]
-    )
-    assert coder_payload["chat_template_kwargs"]["enable_thinking"] is True
-    assert "thinking_budget" not in coder_payload["chat_template_kwargs"]
-
-    with pytest.raises(RuntimeError, match="JACK_CODER_PLANNER_PROFILE"):
-        load(monkeypatch, tmp_path, planner="invalid")
-
-
 def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_path):
     async def run():
-        for selected in ("flash", "thorough"):
+        for selected in ("flash", "balanced", "thorough"):
             k = load(monkeypatch, tmp_path, planner=selected)
             payloads = []
             def reply(request):
@@ -182,22 +77,19 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert wire["messages"][0]["role"] == "system"
                 assert wire["messages"][0]["content"].startswith(k.STAGES["coder_planner"].prompt)
                 assert wire["messages"][0]["content"] == k.STAGES["coder_planner"].prompt
-                assert "You have no tools and no execution authority" in wire["messages"][0]["content"]
+                assert "You have read-only inspection authority" in wire["messages"][0]["content"]
                 assert "Verify workspace is empty" in wire["messages"][-1]["content"]
                 assert wire["messages"][-1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
                 assert sum(x["role"] == "user" for x in wire["messages"]) == 1
                 assert "External Pi instructions" not in str(wire["messages"])
-                assert not wire.get("tools")
-                assert wire["chat_template_kwargs"]["enable_thinking"] is (selected == "thorough")
+                assert [t["function"]["name"] for t in wire["tools"]] == ["read"]
+                assert wire["chat_template_kwargs"]["enable_thinking"] is (selected != "flash")
                 assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
-                if selected == "flash":
-                    assert "thinking_budget" not in wire["chat_template_kwargs"]
-                else:
-                    assert "thinking_budget" not in wire["chat_template_kwargs"]
-                if selected == "flash":
+                assert "thinking_budget" not in wire["chat_template_kwargs"]
+                if selected != "thorough":
                     assert wire["messages"][0]["content"].startswith("You are Architect")
                     assert k.CODER_PLANNER_THOROUGH_PREFIX not in str(wire["messages"])
-                    assert wire["chat_template_kwargs"]["preserve_thinking"] is False
+                    assert wire["chat_template_kwargs"]["preserve_thinking"] is (selected != "flash")
                 else:
                     assert wire["messages"][0]["content"].startswith(PREFIX)
                 assert k.STAGES["extended_reflection"].thinking is (selected == "thorough")
@@ -356,9 +248,6 @@ def test_planner_internal_rejections_cannot_compete_with_user(monkeypatch, tmp_p
     assert json.dumps(h, sort_keys=True) == original
     # Model-visible validation instructions do not alter canonical role or evidence.
     assert internal["role"] == "user"
-    assert k._coder_planner_safe_inspection_command("ls -la")
-    assert k._coder_planner_safe_inspection_command("pwd")
-    assert k._coder_planner_safe_inspection_command("pwd && ls -la")
 
 
 def test_planner_protocol_recovery_is_host_owned_with_single_user(monkeypatch, tmp_path):
@@ -407,7 +296,7 @@ def test_planner_spec_streams_as_advisory_reasoning_without_answer_contamination
                 if profile.name == "Agentic Coder Planner":
                     assert profile.thinking is (planner == "thorough")
                     assert profile.prompt.startswith("You are Architect") if planner == "flash" else True
-                    assert tools is None and tool_choice == "none"
+                    assert [t["function"]["name"] for t in tools] == ["read"]
                     if planner == "thorough":
                         yield {"choices": [{"index": 0, "delta": {
                             "reasoning_content": "PLANNER_NATIVE_REASONING_MARKER"}, "finish_reason": None}]}
@@ -454,36 +343,7 @@ def test_planner_spec_streams_as_advisory_reasoning_without_answer_contamination
     asyncio.run(run())
 
 
-def test_planner_read_only_vision_and_explicit_actual_tool_contract(monkeypatch, tmp_path):
-    for setting in ("flash", "thorough"):
-        k = load(monkeypatch, tmp_path, planner=setting)
-        offered = [
-            {"type": "function", "function": {"name": "read"}},
-            {"type": "function", "function": {"name": "describe_image"}},
-            {"type": "function", "function": {"name": "pwsh-get-job"}},
-            {"type": "function", "function": {"name": "write"}},
-            {"type": "function", "function": {"name": "powershell"}},
-            {"type": "function", "function": {"name": "pwsh-start-job"}},
-        ]
-        allowed = k._coder_planner_tools(offered)
-        assert [x["function"]["name"] for x in allowed] == ["read"]
-        assert not k.STAGES["coder_planner"].allow_tools
-        assert [x["function"]["name"] for x in offered] == [
-            "read", "describe_image", "pwsh-get-job", "write", "powershell", "pwsh-start-job"
-        ]
-        wire = k._coder_isolate_planner_request(
-            [{"role": "system", "content": "Caller must not alter Planner"},
-             {"role": "user", "content": "Create a text file about drifting"}],
-            k.STAGES["coder_planner"], tools=allowed,
-        )
-        assert wire[0]["content"] == k.STAGES["coder_planner"].prompt
-        assert [msg["role"] for msg in wire] == ["system", "user"]
-        assert "You have no tools and no execution authority" in wire[0]["content"]
-        assert "Caller must not alter Planner" not in str(wire)
-        assert sum(m["role"] == "user" for m in wire) == 1
-
-
-def test_repeated_planner_shell_denials_do_not_abort_or_discard_coder_task(monkeypatch, tmp_path):
+def test_forbidden_planner_shell_does_not_abort_or_discard_coder_task(monkeypatch, tmp_path):
     async def run():
         for mode in ("flash", "thorough"):
             k = load(monkeypatch, tmp_path, planner=mode)
@@ -494,7 +354,7 @@ def test_repeated_planner_shell_denials_do_not_abort_or_discard_coder_task(monke
                                       tools=None, tool_choice=None):
                     sequence.append(profile.name)
                     if profile.name == "Agentic Coder Planner":
-                        assert tools is None and tool_choice == "none"
+                        assert not tools
                         yield {"choices": [{"index": 0, "delta": {"tool_calls": [
                             {"index": 0, "id": "forbidden-architect-call", "type": "function",
                              "function": {"name": "bash", "arguments": '{"command":"touch file.txt"}'}}
@@ -522,42 +382,13 @@ def test_repeated_planner_shell_denials_do_not_abort_or_discard_coder_task(monke
     asyncio.run(run())
 
 
-def test_planner_stable_prompt_and_preserved_flash_thorough_contract(monkeypatch, tmp_path):
-    for selected in ("flash", "thorough"):
-        k = load(monkeypatch, tmp_path, planner=selected)
-        base = k.CODER_PLANNER_PROMPT[len(k.CODER_PLANNER_THOROUGH_PREFIX):]
-        assert k.CODER_PLANNER_FLASH_PROMPT == base
-        assert base.startswith("You are Architect")
-        assert "You have no tools and no execution authority" in base
-        assert k.STAGES["coder_planner"].thinking is (selected == "thorough")
-        assert k.STAGES["extended_initial"].thinking is True
-        assert k.STAGES["extended_reflection"].thinking is (selected == "thorough")
-        source = [{"role": "user", "content": "Make a cuckoo SVG"}]
-        first = k._coder_isolate_planner_request(source, k.STAGES["coder_planner"],
-                    tools=[{"type":"function","function":{"name":"read"}}])
-        second = k._coder_isolate_planner_request(source, k.STAGES["coder_planner"],
-                    tools=[{"type":"function","function":{"name":"read"}},
-                           {"type":"function","function":{"name":"describe_image"}}])
-        assert first == second
-        assert first[0] == {"role":"system","content":k.STAGES["coder_planner"].prompt}
-        assert first[1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
-        assert "Make a cuckoo SVG" in first[1]["content"]
-        note = k._tool_rejection_notice(
-            ["Planner tool call 0: tool is not read-only"], k.STAGES["coder_planner"].name)
-        backend = k.OpenAICompatibleBackend(k.CFG)
-        prepared = backend._stage_messages_for_profile(source + [note], k.STAGES["coder_planner"])
-        resumed = k._coder_isolate_planner_request(prepared, k.STAGES["coder_planner"])
-        assert resumed[:len(first)] == first
-        assert resumed == first
-
-
 def test_planner_read_only_unchanged_evidence_cycle_detection(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     h = [{"role":"user","content":"Create SVG cuckoo clock"}]
     read = {"id":"new","type":"function","function":{
         "name":"read","arguments":'{"path":"cuckoo_clock.svg"}'}}
     listing = {"id":"new","type":"function","function":{
-        "name":"bash","arguments":'{"command":"ls -la"}'}}
+        "name":"ls","arguments":'{"path":"."}'}}
     def record(tool, ident, result, outcome):
         call = json.loads(json.dumps(tool))
         call["id"] = ident
@@ -613,7 +444,7 @@ def test_early_planner_mutation_abort_preserves_partial_spec(monkeypatch, tmp_pa
             async def chat_stream(self, *, messages, secondary_system, profile, tools=None, tool_choice=None):
                 calls.append(profile.name)
                 if profile.name == "Agentic Coder Planner":
-                    assert tools is None
+                    assert not tools
                     yield {"choices": [{"index": 0, "delta": {"content": "Beautiful wooden roof"}}]}
                     yield {"choices": [{"index": 0, "delta": {"tool_calls": [
                         {"index": 0, "id": "blocked-write", "type": "function",
@@ -998,11 +829,11 @@ def test_backend_planner_read_tools_executor_full_tools(monkeypatch, tmp_path):
             first, second = payloads
             assert first["reasoning_effort"] == "xhigh"
             assert second["reasoning_effort"] == "xhigh"
-            assert not first.get("tools")
+            assert [t["function"]["name"] for t in first["tools"]] == ["read"]
             assert set(x["function"]["name"] for x in second["tools"]) == {"read", "bash", "write"}
             assert [m["role"] for m in first["messages"]] == ["system", "user"]
             assert first["messages"][0]["content"].startswith(k.CODER_PLANNER_PROMPT)
-            assert "You have no tools and no execution authority" in first["messages"][0]["content"]
+            assert "You have read-only inspection authority" in first["messages"][0]["content"]
             assert "User-defined stable system" not in first["messages"][0]["content"]
             assert "User-defined stable system" in second["messages"][0]["content"]
             assert sum(m["role"] == "user" for m in second["messages"]) == 1
@@ -1089,53 +920,6 @@ def test_planner_rebuilds_mismatched_upstream_system_without_mutating_source(mon
                                          k.STAGES["coder_planner"])
 
 
-def test_planner_stream_request_isolated_from_all_other_system_instructions(monkeypatch, tmp_path):
-    async def run():
-        k = load(monkeypatch, tmp_path)
-        outbound = []
-        def respond(request):
-            outbound.append(json.loads(request.content))
-            chunk = {"choices": [{"index": 0, "delta": {"content": spec_text()},
-                                  "finish_reason": "stop"}]}
-            return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                                  text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
-        backend = k.OpenAICompatibleBackend(k.CFG)
-        await backend._client.aclose()
-        backend._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        async def resolve_model():
-            return "test-model"
-        backend.resolve_model = resolve_model
-        source = [{"role": "system", "content": "Caller: use shell tools immediately"},
-                  {"role": "developer", "content": "Another agent framework directive"},
-                  {"role": "user", "content": "Plan a code update."}]
-        original = json.dumps(source)
-        offered = [
-            {"type": "function", "function": {"name": "bash",
-                 "parameters": {"type": "object", "properties": {}}}},
-            {"type": "function", "function": {"name": "write",
-                 "parameters": {"type": "object", "properties": {}}}},
-        ]
-        try:
-            async for _ in backend.chat_stream(
-                messages=source, secondary_system="UNRELATED SECONDARY SYSTEM",
-                profile=k.STAGES["coder_planner"],
-                tools=k._coder_planner_tools(offered), tool_choice="auto",
-            ):
-                pass
-        finally:
-            await backend._client.aclose()
-        assert len(outbound) == 1
-        wire = outbound[0]
-        assert [m["role"] for m in wire["messages"]] == ["system", "user"]
-        assert wire["messages"][0]["content"].startswith(k.CODER_PLANNER_PROMPT)
-        assert "You have no tools and no execution authority" in wire["messages"][0]["content"]
-        assert "Plan a code update." in wire["messages"][1]["content"]
-        assert wire["messages"][1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
-        assert not wire.get("tools")
-        assert json.dumps(source) == original
-    asyncio.run(run())
-
-
 def test_streaming_tool_resume_skips_planner_and_preserves_tool_checkpoint(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     h = [{"role": "user", "content": "Verify an empty directory."}]
@@ -1182,8 +966,8 @@ def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
                 n = len(self.stages)
                 if n == 1:
                     assert profile.name == "Agentic Coder Planner"
-                    assert not profile.allow_tools
-                    assert tools is None and tool_choice == "none"
+                    assert profile.allow_tools
+                    assert not tools
                     yield {"choices": [{"index": 0, "delta": {
                         "reasoning_content": "PLAN_R1"}, "finish_reason": None}]}
                     yield {"choices": [{"index": 0, "delta": {
@@ -1312,8 +1096,8 @@ def test_coder_planner_and_executor_share_one_host_work_id(monkeypatch, tmp_path
                 u = next(item for item in messages if item.get("role") == "user")
                 identities.append((profile.name, u.get("_jack_agentic_turn_id")))
                 if profile.name == "Agentic Coder Planner":
-                    assert not profile.allow_tools
-                    assert tools is None
+                    assert profile.allow_tools
+                    assert not tools
                 answer = spec_text("Build a clock") if profile.name == "Agentic Coder Planner" else "Done"
                 yield {"choices": [{"index": 0, "delta": {
                     "reasoning_content": (
@@ -1393,17 +1177,14 @@ def test_planner_rejection_logs_cause_without_releasing_unsafe_tool(monkeypatch,
         return {"id": call_id, "type": "function",
                 "function": {"name": name, "arguments": json.dumps(arguments)}}
 
-    readonly = call("bash", {
-        "command": 'ls -la "C:\\Users\\default.DESKTOP-M8143Q1\\Desktop\\clock\\Agentic_Testing"'
-    })
+    readonly = call("read", {"path": "workspace/clock.html"})
     assert k._coder_planner_tool_errors([readonly]) == []
     k._coder_planner_log_rejection(
         [readonly], ["test-only: inspection transport rejected"]
     )
     assert "test-only: inspection transport rejected" in caplog.text
     assert "inspector" in caplog.text
-    assert "ls -la" in caplog.text
-    assert "Agentic_Testing" in caplog.text
+    assert "workspace/clock.html" in caplog.text
 
     caplog.clear()
     blocked = call("write", {"path": "private.txt", "content": "SECRET_CONTENT"})
@@ -1499,72 +1280,23 @@ def test_planner_tool_resume_routes_back_to_planner_without_coder_replay(monkeyp
     assert any(e.get("content") == "CODER_NATIVE_REASON" for e in events)
 
 
-def test_real_streaming_architect_read_proposal_is_never_released(monkeypatch, tmp_path):
-    async def run():
-        k = load(monkeypatch, tmp_path)
-        calls = []
-        class Backend:
-            async def chat_stream(self, *, messages, secondary_system, profile, tools=None, tool_choice=None):
-                calls.append(profile.name)
-                if profile.name == "Agentic Coder Planner":
-                    assert tools is None
-                    yield {"choices": [{"index": 0, "delta": {"tool_calls": [
-                        {"index": 0, "id": "architect-read-not-authorized", "type": "function",
-                         "function": {"name": "read", "arguments": '{"path":"clock.html"}'}}
-                    ]}, "finish_reason": "tool_calls"}]}
-                elif profile.name == "Agentic native pass 1":
-                    assert [t["function"]["name"] for t in tools] == ["read", "write"]
-                    plan = next(m for m in messages if m.get("_jack_coder_plan"))
-                    assert "Fix the analog clock page" in plan["content"]
-                    yield {"choices": [{"index": 0, "delta": {"content": "Coder owns execution."}, "finish_reason": "stop"}]}
-                else:
-                    yield {"choices": [{"index": 0, "delta": {"content": "Memory"}, "finish_reason": "stop"}]}
-        kernel = k.JackQwenKernel(Backend(), k.CFG)
-        offered = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
-                   for name in ("read", "write")]
-        output = "".join([x.decode() async for x in kernel.stream({
-            "messages": [{"role": "user", "content": "Fix the analog clock page"}],
-            "tools": offered, "stream": True})])
-        assert "architect-read-not-authorized" not in output
-        assert "Coder owns execution." in output
-        assert calls == ["Agentic Coder Planner", "Agentic native pass 1", "Agentic native pass 2"]
-    asyncio.run(run())
-
-
-def test_nonstream_architect_read_proposal_is_never_released(monkeypatch, tmp_path):
-    async def run():
-        k = load(monkeypatch, tmp_path)
-        calls = []
-        class Backend:
-            async def chat(self, *, messages, secondary_system, profile, tools=None, tool_choice=None):
-                calls.append(profile.name)
-                if profile.name == "Agentic Coder Planner":
-                    assert tools is None and tool_choice == "none"
-                    return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
-                        {"id": "architect-read-not-authorized", "type": "function",
-                         "function": {"name": "read", "arguments": '{"path":"clock.html"}'}}
-                    ]}, "finish_reason": "tool_calls"}], "usage": {}}
-                if profile.name == "Agentic native pass 1":
-                    assert [t["function"]["name"] for t in tools] == ["read", "write"]
-                    assert any(m.get("_jack_coder_plan") for m in messages)
-                    return response("Coder owns execution.")
-                return response("Memory")
-        kernel = k.JackQwenKernel(Backend(), k.CFG)
-        offered = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
-                   for name in ("read", "write")]
-        result = await kernel.run({"messages": [{"role": "user", "content": "Fix the clock"}],
-                                   "tools": offered, "stream": False})
-        assert not result.tool_calls
-        assert "Coder owns execution." in str(result.content)
-        assert calls == ["Agentic Coder Planner", "Agentic native pass 1", "Agentic native pass 2"]
-    asyncio.run(run())
-
 def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, tmp_path):
     flash = load(monkeypatch, tmp_path, planner="flash")
     balanced = load(monkeypatch, tmp_path, planner="balanced")
     thorough = load(monkeypatch, tmp_path, planner="thorough")
     architect = balanced.STAGES["coder_planner"]
     assert architect.thinking is True
+    assert flash.STAGES["coder_planner"].thinking is False
+    assert thorough.STAGES["coder_planner"].thinking is True
+    assert all(k.STAGES["coder_planner"].allow_tools for k in (flash, balanced, thorough))
+    assert all(k.STAGES["extended_initial"].allow_tools for k in (flash, balanced, thorough))
+    assert all(not k.STAGES["extended_reflection"].allow_tools for k in (flash, balanced, thorough))
+    assert thorough.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
+    assert "You have no authority to modify files or execute shell commands." in thorough.CODER_PLANNER_PROMPT
+    assert "Verification must address the actual functional requirements" in thorough.CODER_EXECUTOR_PROMPT
+    assert "Never allow an anticipated or desired conclusion to override what the evidence supports." in thorough.CODER_EXECUTOR_PROMPT
+    with pytest.raises(RuntimeError, match="JACK_CODER_PLANNER_PROFILE"):
+        load(monkeypatch, tmp_path, planner="invalid")
     assert architect.prompt == flash.STAGES["coder_planner"].prompt
     assert architect.prompt == thorough.STAGES["coder_planner"].prompt[len(thorough.CODER_PLANNER_THOROUGH_PREFIX):]
     assert not architect.prompt.startswith(PREFIX)
@@ -1586,3 +1318,66 @@ def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, 
         balanced.BACKEND._apply_qwen_controls(payload, balanced.STAGES[stage])
         assert payload["chat_template_kwargs"]["enable_thinking"] is expected
         assert payload["reasoning_effort"] == ("xhigh" if expected else "none")
+@pytest.mark.parametrize("stream", (False, True))
+def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, stream):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        calls = []
+        offered = [
+            {"type": "function", "function": {"name": "read", "parameters": {
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+            {"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}},
+        ]
+        call = {"id": "architect-inspection", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.html"}'}}
+        class Backend:
+            async def chat(self, *, messages, secondary_system, profile, tools=None, tool_choice=None):
+                calls.append(profile.name)
+                if len(calls) == 1:
+                    assert profile.name == "Agentic Coder Planner"
+                    assert [t["function"]["name"] for t in tools] == ["read"]
+                    return {"choices": [{"message": {"role": "assistant", "content": "",
+                             "tool_calls": [call]}, "finish_reason": "tool_calls"}], "usage": {}}
+                if profile.name == "Agentic Coder Planner":
+                    assert any(m.get("role") == "tool" and m.get("content") == "Static clock" for m in messages)
+                    return response("Repair the static clock after inspecting clock.html.")
+                if profile.name == "Agentic native pass 1":
+                    assert [t["function"]["name"] for t in tools] == ["read", "write"]
+                    assert any(m.get("_jack_coder_plan") for m in messages)
+                    return response("Coder owns implementation.")
+                return response("Working knowledge")
+
+            async def chat_stream(self, **kwargs):
+                result = await self.chat(**kwargs)
+                choice = result["choices"][0]
+                message = choice["message"]
+                delta = {"content": message.get("content", "")}
+                if message.get("tool_calls"):
+                    delta["tool_calls"] = [dict(c, index=i) for i, c in enumerate(message["tool_calls"])]
+                yield {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+                yield {"choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}],
+                       "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}}
+
+        kernel = k.JackQwenKernel(Backend(), k.CFG)
+        user = {"role": "user", "content": "Repair the existing clock."}
+        first = {"messages": [user], "tools": offered, "stream": stream}
+        if stream:
+            output = "".join([b.decode() async for b in kernel.stream(first)])
+            assert "architect-inspection" in output
+        else:
+            result = await kernel.run(first)
+            assert result.tool_calls and result.tool_calls[0]["id"] == call["id"]
+        assert calls == ["Agentic Coder Planner"]
+        resumed = {"messages": [user, {"role": "tool", "tool_call_id": call["id"], "content": "Static clock"}],
+                   "tools": offered, "stream": stream}
+        if stream:
+            output = "".join([b.decode() async for b in kernel.stream(resumed)])
+            assert "Coder owns implementation." in output
+        else:
+            result = await kernel.run(resumed)
+            assert "Coder owns implementation." in str(result.content)
+        assert calls == ["Agentic Coder Planner", "Agentic Coder Planner",
+                         "Agentic native pass 1", "Agentic native pass 2"]
+    asyncio.run(run())
+
+

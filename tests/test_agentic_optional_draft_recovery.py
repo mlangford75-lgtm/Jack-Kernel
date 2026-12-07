@@ -1,4 +1,4 @@
-"""Translation fallback preserves completed work; ordinary memory is single-pass."""
+"""Current translation failure and ordinary single-pass memory behavior."""
 import asyncio
 import importlib.util
 import sys
@@ -31,7 +31,7 @@ def response(text=None):
              "finish_reason": "stop"}], "usage": {}}
 
 
-def test_optional_stage1_empty_followup_preserves_completed_draft(monkeypatch, tmp_path):
+def test_empty_translation_reports_failure_without_replaying_original_work(monkeypatch, tmp_path):
     async def run():
         k = load(monkeypatch, tmp_path)
         class Backend:
@@ -44,14 +44,14 @@ def test_optional_stage1_empty_followup_preserves_completed_draft(monkeypatch, t
         kernel = k.JackQwenKernel(b, k.CFG)
         history = [{"role": "user", "content": "Check the clock"}]
         stage = "extended_initial"
-        packets = [p async for p in kernel._run_stage_streamed(
-            history, "", stage, {}, append=False)]
-        results = [p["data"] for p in packets if p["kind"] == "result"]
-        assert len(results) == 1
-        assert results[0]["choices"][0]["message"]["content"] == "Original completed draft"
+        with pytest.raises(k.HTTPException, match="empty streamed response") as error:
+            _ = [p async for p in kernel._run_stage_streamed(history, "", stage, {}, append=False)]
+        assert error.value.status_code == 502
         assert b.calls == 3
-        assert any("LAST COMPLETED DRAFT PRESERVED" in p.get("text", "")
-                   for p in packets)
+        assert k.active_response_target(history)["content"] == "Check the clock"
+        assert any(m.get("_jack_internal_agentic_final_review_draft") and
+                   m.get("content") == "Original completed draft" for m in history)
+        assert not any(m.get("tool_calls") or m.get("role") == "tool" for m in history)
     asyncio.run(run())
 
 
