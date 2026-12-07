@@ -1379,5 +1379,3 @@ def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, s
         assert calls == ["Agentic Coder Planner", "Agentic Coder Planner",
                          "Agentic native pass 1", "Agentic native pass 2"]
     asyncio.run(run())
-
-
