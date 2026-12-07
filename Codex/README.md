@@ -1,6 +1,6 @@
 # Codex CLI connection — scoped inference integration
 
-Merged in [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) on December 7, 2026. This is an opt-in, scoped inference connection (L0), not a qualified Codex executor adapter. See [current security status](../../CURRENT_SECURITY_STATUS.md) for qualification and nonclaims. The qualification procedures below are retained for repeat testing and future scope expansion. Existing Pi connections are unchanged. No changes to Kernel stage
+Merged in [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) on December 7, 2026. This is an opt-in, scoped inference connection (L0), not a qualified Codex executor adapter. See [current security status](../CURRENT_SECURITY_STATUS.md) for qualification and nonclaims. The qualification procedures below are retained for repeat testing and future scope expansion. Existing Pi connections are unchanged. No changes to Kernel stage
 semantics, security gates, agent prompts or backend policy are required.
 
 ## Launch
@@ -72,7 +72,7 @@ Reference: https://learn.chatgpt.com/docs/config-file/config-reference
 From a fresh clean checkout with stock Codex on PATH and a secured Jack
 runtime already running, use:
 
-    python -m Harness_Launcher.Codex.qualify_cli --manifest PATH_TO_RUNTIME_MANIFEST --output PATH_TO_NEW_PRIVATE_DIRECTORY
+    python -m Codex.qualify_cli --manifest PATH_TO_RUNTIME_MANIFEST --output PATH_TO_NEW_PRIVATE_DIRECTORY
 
 Add `--authenticated` for token-protected runtimes; the token is prompted
 without echo and is not passed on the command line. For automation, use
@@ -111,7 +111,7 @@ local provider settings and temporary home as the CLI connection, explicitly
 requests and checks read-only/no-network and never-approve policy, and never
 answers a server-initiated approval request.
 
-    python -m Harness_Launcher.Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+    python -m Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
 
 Use `--token-from-env` for a private host-injected qualification token, or omit
 the auth option on an unprotected runtime. This probe waits for a scoped
@@ -140,7 +140,7 @@ Use Ling for the rapid and weak-model qualification campaign; reserve Athena
 for demanding implementation and debugging tasks after deterministic
 compatibility is established.
 
-    python -m Harness_Launcher.Codex.qualify_ling --port 8001 --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+    python -m Codex.qualify_ling --port 8001 --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
 
 For Antigravity automation, use the existing private environment injection
 option --token-from-env instead of --authenticated. Install psutil only in
@@ -186,7 +186,7 @@ Additional campaign cases, using only disposable files and the stock client:
 
 Desktop candidate preparation, during the same campaign:
 
-    python -m Harness_Launcher.Codex.prepare_desktop --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
+    python -m Codex.prepare_desktop --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated
 
 This produces an isolated provider configuration, not a Desktop connection.
 Only use a documented, installed-app-supported configuration selection and
@@ -221,7 +221,7 @@ security/lifecycle campaign with six slots and private evidence directories.
 2. With an isolated authenticated Ling runtime and the host-installed
    psutil test dependency, run disposable managed Windows sessions using:
 
-       python -m Harness_Launcher.Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated --native-process --owned-windows-session
+       python -m Codex.qualify_lifecycle --port 8001 --expected-backend-model ling-3.0-tiny --output PATH_TO_NEW_PRIVATE_DIRECTORY --authenticated --native-process --owned-windows-session
 
    Use separate host processes and distinct private evidence directories.
    For automation use the existing --token-from-env mechanism, never a

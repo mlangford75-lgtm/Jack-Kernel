@@ -364,7 +364,7 @@ After work:
 
 ## 18. Historical cloud-supervisor example (not Codex Desktop integration qualification)
 
-This historical example describes a client using native cloud cognition to supervise Pi through Jack's public orchestration API. It is not evidence that Codex Desktop can be configured and launched with Jack as its inference provider. That Desktop integration remains unqualified; stock Codex CLI inference has a separate [integration guide](../../Harness_Launcher/Codex/README.md).
+This historical example describes a client using native cloud cognition to supervise Pi through Jack's public orchestration API. It is not evidence that Codex Desktop can be configured and launched with Jack as its inference provider. That Desktop integration remains unqualified; stock Codex CLI inference has a separate [integration guide](../../Codex/README.md).
 
 Its own cognition remains on OpenAI. Its worker-control path is:
 

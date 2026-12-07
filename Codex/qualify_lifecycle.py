@@ -20,7 +20,7 @@ import time
 import uuid
 
 import jack_agent_connections as connections
-from Harness_Launcher.Codex.qualify_cli import (
+from Codex.qualify_cli import (
     create_output_root, global_config_snapshot, refresh_runtime, save_report,
     select_runtime_manifest, selected_token, utc, verify_backend_model,
 )
@@ -513,7 +513,7 @@ async def collect(command, runtime, token, root, timeout, report, *, process_obs
     if owned_windows_session:
         if os.name != "nt" or process_observer is None:
             raise ProbeError("managed_windows_session_requires_native_process_probe")
-        from Harness_Launcher.Codex.windows_session_scope import WindowsSessionScope
+        from Codex.windows_session_scope import WindowsSessionScope
         scope_factory = WindowsSessionScope
         report["managed_session_settlement"] = "not qualified"
     with connections._codex_session_home("jack-codex-lifecycle-") as home, scope_factory() as scope:
@@ -585,7 +585,7 @@ def main():
             import psutil as process_observer
         except ImportError:
             parser.error("native process qualification requires host-installed psutil")
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[1]
     root = options.output.resolve()
     if root == repo or repo in root.parents:
         parser.error("evidence directory must be outside the repository")

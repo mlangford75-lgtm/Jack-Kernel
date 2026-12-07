@@ -1,6 +1,6 @@
 """Opt-in local Codex CLI qualification; not an executor adapter.
 
-Run from a clean checkout: python -m Harness_Launcher.Codex.qualify_cli --help
+Run from a clean checkout: python -m Codex.qualify_cli --help
 Only use an operator-selected local Jack runtime and disposable test data.
 """
 from __future__ import annotations
@@ -386,7 +386,7 @@ def main():
         parser.error("timeout must be between 1 and 3600 seconds")
     if options.port is not None and not 1 <= options.port <= 65535:
         parser.error("port must be between 1 and 65535")
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[1]
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     dirty = subprocess.check_output(

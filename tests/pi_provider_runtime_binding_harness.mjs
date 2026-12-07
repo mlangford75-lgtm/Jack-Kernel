@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = path.join(root, "Harness_Launcher", "Pi", "jack-kernel.ts");
+const source = path.join(root, "Pi", "jack-kernel.ts");
 const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "jack-pi-provider-binding-"));
 const cfgDir = path.join(tempHome, ".pi", "agent");
 const runtimeRegistry = path.join(tempHome, "runtimes");

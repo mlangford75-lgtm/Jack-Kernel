@@ -1,7 +1,7 @@
 """Offline tests for Codex qualification evidence, not live agent certification."""
 import json
 
-from Harness_Launcher.Codex.qualify_cli import cases, exact_line, summarize_events, save_report
+from Codex.qualify_cli import cases, exact_line, summarize_events, save_report
 
 
 def test_event_summary_distinguishes_reply_and_shell(tmp_path):
@@ -63,7 +63,7 @@ def test_report_replacement(tmp_path):
 
 def test_context_resolution_preserves_binding(monkeypatch):
     from dataclasses import replace
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     initial = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
     resolved = replace(initial, context_window=131072)
     monkeypatch.setattr(q.connections, "verify_runtime", lambda *args: resolved)
@@ -76,7 +76,7 @@ def test_context_resolution_preserves_binding(monkeypatch):
 def test_binding_changes_still_rejected(monkeypatch):
     import pytest
     from dataclasses import replace
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     initial = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
     for field, value in (("runtime_id", "other"), ("lane_id", "other"),
                          ("host", "::1"), ("port", 8002), ("model", "other")):
@@ -89,7 +89,7 @@ def test_binding_changes_still_rejected(monkeypatch):
 def test_explicit_environment_token_is_consumed(monkeypatch):
     import os
     import pytest
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     monkeypatch.setenv("JACK_CODEX_QUAL_TOKEN", "fixture-secret")
     monkeypatch.setattr(q.getpass, "getpass", lambda *args: pytest.fail("unexpected prompt"))
     assert q.selected_token(False, True) == "fixture-secret"
@@ -102,7 +102,7 @@ def test_explicit_environment_token_is_consumed(monkeypatch):
 
 
 def test_interactive_token_remains_supported(monkeypatch):
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     monkeypatch.setattr(q.getpass, "getpass", lambda *args: "interactive")
     assert q.selected_token(True, False) == "interactive"
 
@@ -110,7 +110,7 @@ def test_interactive_token_remains_supported(monkeypatch):
 def test_case_preserves_observations_with_locked_home(monkeypatch, tmp_path):
     from contextlib import contextmanager
     from types import SimpleNamespace
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     home = tmp_path / "locked-home"
     home.mkdir()
 
@@ -134,7 +134,7 @@ def test_case_preserves_observations_with_locked_home(monkeypatch, tmp_path):
 
 
 def test_six_session_wave_has_distinct_cases_and_markers():
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     specs = q.concurrent_specs("native", 6, tools=True)
     assert len(specs) == 6
     assert len({spec[0] for spec in specs}) == 6
@@ -169,7 +169,7 @@ def test_native_event_identity_and_incomplete_lifecycle(tmp_path):
 
 def test_concurrent_wave_preserves_siblings_and_reports_anomalies(monkeypatch, tmp_path):
     from threading import Barrier
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     specs = q.concurrent_specs("native", 6, tools=True)
     barrier = Barrier(6)
 
@@ -199,7 +199,7 @@ def test_concurrent_wave_preserves_siblings_and_reports_anomalies(monkeypatch, t
 
 
 def test_concurrent_wave_reports_clean_independent_sessions(monkeypatch, tmp_path):
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     specs = q.concurrent_specs("initial", 6)
 
     def run(root, name, sandbox, prompt, marker, command, runtime, token, timeout):
@@ -217,7 +217,7 @@ def test_concurrent_wave_reports_clean_independent_sessions(monkeypatch, tmp_pat
 
 
 def test_port_selection_uses_live_identity_not_configured_model(monkeypatch):
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     item = {"runtime_id": "active", "lane_id": "lane", "status": "ready",
             "endpoint": {"actual_host": "127.0.0.1", "actual_port": 8001},
             "backend": {"configured_model": None, "max_concurrent_requests": 6}}
@@ -237,7 +237,7 @@ def test_port_selection_uses_live_identity_not_configured_model(monkeypatch):
 
 def test_port_selection_never_sends_token_to_unidentified_listener(monkeypatch):
     import pytest
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     def request(host, port, path, token=""):
         assert path == "/" and not token
         return {"name": "Other server"}
@@ -248,7 +248,7 @@ def test_port_selection_never_sends_token_to_unidentified_listener(monkeypatch):
 
 def test_port_selection_rejects_stale_or_ambiguous_registration(monkeypatch):
     import pytest
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     item = {"runtime_id": "active", "lane_id": "lane", "status": "ready",
             "endpoint": {"actual_host": "127.0.0.1", "actual_port": 8001}}
     for entries in ([dict(item, lane_id="wrong")], [item, item],
@@ -264,7 +264,7 @@ def test_port_selection_rejects_stale_or_ambiguous_registration(monkeypatch):
 
 def test_backend_model_is_resolved_and_bound_to_selected_runtime(monkeypatch):
     import pytest
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
     health = {"name": "Jack Kernel", "runtime_id": "r", "lane_id": "l",
               "virtual_model": "jack", "backend_model": "ling-3.0-tiny"}
@@ -283,7 +283,7 @@ def test_backend_model_is_resolved_and_bound_to_selected_runtime(monkeypatch):
 def test_output_root_preserves_windows_inherited_acl(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     root = Mock()
     monkeypatch.setattr(q, "os", SimpleNamespace(name="nt"))
     q.create_output_root(root)
@@ -293,7 +293,7 @@ def test_output_root_preserves_windows_inherited_acl(monkeypatch):
 def test_output_root_keeps_posix_private_mode(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     root = Mock()
     monkeypatch.setattr(q, "os", SimpleNamespace(name="posix"))
     q.create_output_root(root)
@@ -302,7 +302,7 @@ def test_output_root_keeps_posix_private_mode(monkeypatch):
 
 def test_output_root_never_reuses_existing_directory(tmp_path):
     import pytest
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     root = tmp_path / "evidence"
     q.create_output_root(root)
     assert root.is_dir()
@@ -311,7 +311,7 @@ def test_output_root_never_reuses_existing_directory(tmp_path):
 
 
 def test_shell_result_encoding_accepts_exact_bom_text_only(tmp_path):
-    from Harness_Launcher.Codex import qualify_cli as q
+    from Codex import qualify_cli as q
     path = tmp_path / "result.txt"
     for newline in ("\n", "\r\n"):
         for encoding in ("utf-16", "utf-8-sig"):
@@ -326,7 +326,7 @@ def test_shell_result_encoding_accepts_exact_bom_text_only(tmp_path):
 def test_app_server_lifecycle_matches_turn_and_waits_for_settlement(tmp_path):
     import asyncio
     from collections import deque
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
     runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
 
     class FakeRpc:
@@ -393,7 +393,7 @@ def test_app_server_lifecycle_matches_turn_and_waits_for_settlement(tmp_path):
 def test_app_server_ack_is_not_interrupted_settlement(tmp_path):
     import asyncio
     from collections import deque
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
     runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
 
     class FakeRpc:
@@ -428,7 +428,7 @@ def test_app_server_ack_is_not_interrupted_settlement(tmp_path):
 
 def test_app_server_rejects_effective_provider_or_sandbox_drift(tmp_path):
     import pytest
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
     runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
     good = {"thread": {"id": "t", "ephemeral": True}, "model": "jack",
             "modelProvider": "p", "cwd": str(tmp_path),
@@ -449,7 +449,7 @@ def test_app_server_never_answers_server_approval_requests():
     import asyncio
     import pytest
     from types import SimpleNamespace
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
 
     async def check():
         class Reader:
@@ -466,7 +466,7 @@ def test_app_server_preserves_notifications_before_rpc_response():
     import asyncio
     from collections import deque
     from types import SimpleNamespace
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
 
     async def check():
         frames = deque([
@@ -490,7 +490,7 @@ def test_app_server_preserves_notifications_before_rpc_response():
 
 
 def test_native_process_fixture_uses_exact_marker():
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
     marker = "JACK_PROCESS_test"
     command = q.process_fixture_command(marker)
     assert marker in command and q._PROCESS_SCRIPT in command
@@ -499,7 +499,7 @@ def test_native_process_fixture_uses_exact_marker():
 def test_native_process_observation_requires_ancestry_and_exact_argv():
     from types import SimpleNamespace
     import pytest
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
 
     class Error(Exception):
         pass
@@ -525,7 +525,7 @@ def test_native_process_probe_does_not_equate_turn_interrupt_with_process_exit(t
     import asyncio
     from collections import deque
     from types import SimpleNamespace
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
 
     runtime = q.connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
 
@@ -601,7 +601,7 @@ def test_native_process_probe_does_not_equate_turn_interrupt_with_process_exit(t
 
 def test_session_teardown_observation_requires_bounded_graceful_owned_exit(monkeypatch):
     from types import SimpleNamespace
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
 
     monkeypatch.setattr(q.time, "time", lambda: 100.0)
     good = {"status": "process_survived_interrupt",
@@ -632,7 +632,7 @@ def test_session_teardown_observation_requires_bounded_graceful_owned_exit(monke
 
 
 def test_owned_scope_evidence_is_separate_from_native_cancellation():
-    from Harness_Launcher.Codex import qualify_lifecycle as q
+    from Codex import qualify_lifecycle as q
 
     good = {
         "status": "process_survived_interrupt",
@@ -686,7 +686,7 @@ def test_windows_job_owned_sibling_isolation(tmp_path):
 
     if os.name != "nt":
         pytest.skip("Windows Job Object feasibility")
-    from Harness_Launcher.Codex.windows_session_scope import WindowsSessionScope
+    from Codex.windows_session_scope import WindowsSessionScope
 
     executable = getattr(sys, "_base_executable", sys.executable)
     stubborn = ("import os, sys, time; print(os.getpid(), flush=True); "
@@ -740,7 +740,7 @@ def test_windows_foreground_scope_settles_owned_residual_processes(tmp_path):
 
     if os.name != "nt":
         pytest.skip("Windows Job Object foreground feasibility")
-    from Harness_Launcher.Codex.windows_session_scope import WindowsSessionScope
+    from Codex.windows_session_scope import WindowsSessionScope
     executable = getattr(sys, "_base_executable", sys.executable)
     script = ("import subprocess, sys; subprocess.Popen([sys.executable, "
               "'-I', '-S', '-c', 'import time; time.sleep(30)'], close_fds=True)")
@@ -763,7 +763,7 @@ def test_windows_foreground_scope_graceful_exit(tmp_path):
 
     if os.name != "nt":
         pytest.skip("Windows Job Object foreground feasibility")
-    from Harness_Launcher.Codex.windows_session_scope import WindowsSessionScope
+    from Codex.windows_session_scope import WindowsSessionScope
     executable = getattr(sys, "_base_executable", sys.executable)
     with WindowsSessionScope() as scope:
         process = scope.launch_foreground([executable, "-I", "-S", "-c", "pass"],

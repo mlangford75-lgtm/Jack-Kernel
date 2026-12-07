@@ -19,7 +19,7 @@ See [Agents](../Agents/README.md). X-High is default; Low is disabled. Agentic F
 | Material | Classification |
 | --- | --- |
 | Root README, Getting Started, Current Security Status | Current public summaries |
-| Agents and Harness Launcher | Current launcher documentation; Pi/Codex implementations and Debugger templates relocated; shared agent code remains in the Kernel |
+| Agents and Harness Launcher | Current launcher documentation; runtime paths still require coordinated migration |
 | Security Center and StreamingIRQ guides | Current operator policy; old frozen security records remain historical |
 | Orchestration Gateway v2 and Pi worker guides | Optional control-plane contract; historical bridge digests are not current identity |
 | September 2026 four release DOCX documents | Historical design: retired XML memory and TAS topology, old setup, old qualification claims |

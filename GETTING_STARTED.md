@@ -80,12 +80,12 @@ Select **3 — Agents** in the launcher. Off, Medium and X-High (default) are na
 
 Coder is experimental, with Flash, Balanced and Thorough Architect profiles. Architect specifies and may inspect read-only; Coder independently implements, verifies and answers. Coder Flash and Balanced use a thinking-off Stage-2 memory inference; Thorough permits thinking there. Debugger and Debugger (Deep) remain report-only launcher selections but were deferred from the latest agent qualification. Legacy TAS/Deep Reasoning and Ultra are not current launcher selections.
 
-Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. For Codex, read the [integration guide](Harness_Launcher/Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
+Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. For Codex, read the [integration guide](Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
 
 ## 4. Optional Pi provider/context synchronization
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Harness_Launcher\Pi\install-jack-kernel-extension.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Pi\install-jack-kernel-extension.ps1"
 ```
 
 Restart Pi or reload its extensions. The provider extension obtains the effective context window from Jack rather than relying on a stale Pi-side static guess.
@@ -95,7 +95,7 @@ Restart Pi or reload its extensions. The provider extension obtains the effectiv
 Stop Primary Pi, then install the current validated run-bound control bridge:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Harness_Launcher\Pi\install-pi-control-bridge-v2.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Pi\install-pi-control-bridge-v2.ps1"
 ```
 
 Restart Primary Pi afterward. The installer backs up the previously installed bridge and preserves Pi's Jack configuration.
@@ -211,7 +211,7 @@ Invoke-RestMethod http://127.0.0.1:8101/jack/runtimes | ConvertTo-Json -Depth 8
 A lane that needs a privileged Pi worker should be paired with its own named bridge. Start the worker in a separate PowerShell window with a unique bridge ID and explicit token:
 
 ```powershell
-.\Harness_Launcher\Pi\start-pi-worker.ps1 -BridgeId agentic-worker-01 -ControlPort 8013 -ControlToken "<lane-specific-secret>" -JackRuntimeId jack-agentic-01
+.\Pi\start-pi-worker.ps1 -BridgeId agentic-worker-01 -ControlPort 8013 -ControlToken "<lane-specific-secret>" -JackRuntimeId jack-agentic-01
 ```
 
 Then launch the owning Jack lane with the same worker identity/token:

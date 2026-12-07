@@ -75,7 +75,7 @@ During a live pass, the debugger may pause and ask you for information that stat
 
 The question must remain about the **one problem currently being audited**. Answer normally and as concretely as you can. Jack resumes the **same pass** after your reply; the clarification does not count as another pass.
 
-Every debugger question also includes a reminder that the model remains bound by its primary `Agents/Debugger/Instructions.md` directive. Your answer can improve the diagnosis, but it cannot redirect the debugger away from its report-only, one-problem, five-pass contract.
+Every debugger question also includes a reminder that the model remains bound by its primary `Debugging/Instructions.md` directive. Your answer can improve the diagnosis, but it cannot redirect the debugger away from its report-only, one-problem, five-pass contract.
 
 ## Handoffs are semantic, not brittle schemas
 
@@ -89,7 +89,7 @@ The passes remain fresh inference contexts at the selected debugging reasoning e
 
 Every debugging invocation creates a **new report file** under:
 
-`Agents/Debugger/Reports/`
+`Debugging/Reports/`
 
 The filename is based on local date and time and includes a uniqueness suffix, for example:
 

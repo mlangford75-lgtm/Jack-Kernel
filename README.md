@@ -39,7 +39,7 @@ In the launcher, select **2 — Model Selection**, **3 — Agents**, **4 — Har
 | Codex CLI | Opt-in inference through Jack's Responses API; stock native execution, sandbox and approvals remain Codex-owned |
 | Codex Desktop / other harnesses | Not qualified as Jack integrations |
 
-The [December 7 Codex CLI merge](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) does not establish mandatory native executor admission, operating-system containment, or cancellation of native child processes. The Windows child-process survival behavior was reproduced without Jack. See the [Codex guide](Harness_Launcher/Codex/README.md) for exact scope.
+The [December 7 Codex CLI merge](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) does not establish mandatory native executor admission, operating-system containment, or cancellation of native child processes. The Windows child-process survival behavior was reproduced without Jack. See the [Codex guide](Codex/README.md) for exact scope.
 
 ## Agents and reasoning
 
@@ -78,8 +78,8 @@ The final PR #184 Windows CI comparison reported **2,605 passed / 105 inherited 
 
 - `jack_kernel.py` and `jack_secure_entrypoint.py`: inference runtime and secured startup.
 - `jack_*.py`: runtime services, security enforcement, policy, compatibility and cognition modules.
-- `Harness_Launcher/`: single navigation section for stock harness integrations. Pi and Codex implementation directories are grouped beneath it.
-- `Agents/`: all selections under launcher option 3 — Agents. Shared Debugger instructions, templates and report location are in `Agents/Debugger/`; the other modes still share the kernel implementation.
+- `Harness_Launcher/`: single navigation section for stock harness integrations. During path migration, the existing `Pi/` and `Codex/` implementation directories remain in their qualified locations.
+- `Agents/`: all selections under launcher option 3 — Agents, including native reasoning, Agentic, Coder and both Debugger modes.
 - `tests/`, `.github/workflows/`, `scripts/`: regression and qualification infrastructure.
 - `Documentation/`, `docs/security/`, `experiments/`: technical documentation, historical security checkpoints and experimental evidence.
 

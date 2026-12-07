@@ -44,6 +44,6 @@ def test_jack_stage1_requires_write_edit_readback_in_all_agentic_profiles(
 
 
 def test_pi_extension_has_no_jack_file_verification_prompt_injection():
-    source = (ROOT / "Harness_Launcher" / "Pi" / "jack-kernel.ts").read_text(encoding="utf-8")
+    source = (ROOT / "Pi" / "jack-kernel.ts").read_text(encoding="utf-8")
     assert "FILE_MUTATION_VERIFICATION_GUIDELINE" not in source
     assert "addFileMutationVerificationGuideline" not in source

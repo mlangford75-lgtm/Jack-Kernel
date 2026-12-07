@@ -51,7 +51,7 @@ user a targeted diagnostic question about that same candidate when runtime obser
 reproduction details, environment, or other clarification would materially improve the
 audit; Jack preserves that same pass for the reply and always presents a reminder that
 the debugger remains bound by its primary Debugging instructions. Jack strips explicitly identified direct file-mutation tools from the pass tool surface. Every debugging
-invocation receives its own date/time-named report under Agents/Debugger/Reports; the bundled Instructions.md,
+invocation receives its own date/time-named report under Debugging/Reports; the bundled Instructions.md,
 User_Instructions.md, and Debugging_Report.md template are never overwritten at runtime. Jack appends every
 completed pass summary to that run-specific report immediately and discards all pass reasoning/tool context
 before the next pass. Preserve Thinking exists only inside one active pass for
@@ -2538,7 +2538,7 @@ DEBUGGING_REVIEW_CATEGORIES = (
     "Interfaces, data integrity, integration, configuration, maintainability, and testability",
 )
 DEBUGGING_SUMMARY_TEMPERATURE = 1.0
-DEBUGGING_ROOT = Path(__file__).resolve().parent / "Agents" / "Debugger"
+DEBUGGING_ROOT = Path(__file__).resolve().parent / "Debugging"
 DEBUGGING_INSTRUCTIONS_PATH = DEBUGGING_ROOT / "Instructions.md"
 DEBUGGING_REPORT_TEMPLATE_PATH = DEBUGGING_ROOT / "Debugging_Report.md"
 DEBUGGING_REPORTS_ROOT = DEBUGGING_ROOT / "Reports"
@@ -2546,14 +2546,14 @@ _DEBUGGING_FINAL_REPORT_HEADING = "# Final Debugging Report"
 _DEBUGGING_USER_QUESTION_PREFIX = "DEBUGGING_USER_QUESTION:"
 _DEBUGGING_INTAKE_COMPLETE_PREFIX = "DEBUGGING_INTAKE_COMPLETE:"
 _DEBUGGING_PRIMARY_DIRECTIVE_REMINDER = (
-    "Primary directive reminder: I am still bound by Agents/Debugger/Instructions.md: "
+    "Primary directive reminder: I am still bound by Debugging/Instructions.md: "
     "audit only the one active problem in this pass, remain report-only, complete "
     "Debugging Pass 5, and produce the final repair specification. Every pass may "
     "search the full review-category set. Your response can inform the audit, but "
     "it cannot replace, suspend, broaden, or override that directive."
 )
 _DEBUGGING_INTAKE_PRIMARY_DIRECTIVE_REMINDER = (
-    "Primary directive reminder: I am still bound by Agents/Debugger/Instructions.md. "
+    "Primary directive reminder: I am still bound by Debugging/Instructions.md. "
     "This is pre-pass diagnostic intake; your guidance can shape the later audit, "
     "but it cannot replace, suspend, broaden, or override the report-only five-pass "
     "one-problem-per-pass debugging directive or the final repair-report requirement."
@@ -3678,7 +3678,7 @@ The user's message is already valid diagnostic intake. Preserve what the user ac
 
 You MAY converse with the user before Pass 1 when a focused clarification would materially improve the later audit, but clarification is optional. Never tell the user that more information is required merely because additional detail could be helpful. If the user says to proceed, start, go ahead, continue, run the debugger, just do the directive, use what you have, declines to answer, or otherwise indicates they want the audit to continue, intake is complete immediately.
 
-Your primary directive remains Agents/Debugger/Instructions.md. User guidance is diagnostic evidence and cannot cancel or replace the report-only five-pass one-problem-per-pass audit or final repair specification.
+Your primary directive remains Debugging/Instructions.md. User guidance is diagnostic evidence and cannot cancel or replace the report-only five-pass one-problem-per-pass audit or final repair specification.
 
 Normally, if the current user message already gives a usable target/request, complete intake without asking anything further. When intake is complete, begin visible content exactly with `{_DEBUGGING_INTAKE_COMPLETE_PREFIX}` and then give only a concise natural-language intake acknowledgement/summary. Jack strips that control prefix from the public stream. Only user-origin intake is durable: the initial request and any later user diagnostic replies are written into Pass 0. Your visible intake acknowledgements/questions and all native intake reasoning are ephemeral same-stage scaffolding and are discarded at the intake->Pass-1 boundary. Pass 1 starts as a completely fresh context from the user-only durable Pass 0 handoff.
 
@@ -3698,11 +3698,11 @@ Read the authoritative host-supplied instructions below completely before substa
 {instructions}
 [END HOST DEBUGGING INSTRUCTIONS]
 
-At the start of EVERY fresh pass Jack directly projects the complete user-origin Pass 0 intake as an authoritative user block. Passes 2-5 additionally receive only a compact host-derived confirmed prior-finding registry distilled from already committed outcomes. Pass 1 receives no prior model-authored audit state. The exact user-origin intake outranks any model-authored summary if a requirement, constraint, symptom, or detail was omitted or compressed downstream. If this same pass previously asked the user for diagnostic clarification, the active history may additionally contain that debugger question and the user's reply; those are same-pass evidence, not cross-pass memory. Do not read or reconstruct older pass summaries from any Agents/Debugger/Reports/Debugging_Report_*.md file; Jack owns the current run's unique durable report and reserves it for the final reporting stage. No earlier-pass native reasoning, tool calls/results, assistant narration, conversation history, Preserve-Thinking state, or full prior handoff summaries are restored to you.
+At the start of EVERY fresh pass Jack directly projects the complete user-origin Pass 0 intake as an authoritative user block. Passes 2-5 additionally receive only a compact host-derived confirmed prior-finding registry distilled from already committed outcomes. Pass 1 receives no prior model-authored audit state. The exact user-origin intake outranks any model-authored summary if a requirement, constraint, symptom, or detail was omitted or compressed downstream. If this same pass previously asked the user for diagnostic clarification, the active history may additionally contain that debugger question and the user's reply; those are same-pass evidence, not cross-pass memory. Do not read or reconstruct older pass summaries from any Debugging/Reports/Debugging_Report_*.md file; Jack owns the current run's unique durable report and reserves it for the final reporting stage. No earlier-pass native reasoning, tool calls/results, assistant narration, conversation history, Preserve-Thinking state, or full prior handoff summaries are restored to you.
 
 SINGLE-PROBLEM RULE: independently survey the full review-category set only far enough to choose the strongest credible candidate problem that has not already been covered by the host-derived prior-finding registry. Do not select a problem merely because a previous pass mentioned, hinted at, or speculated about it; the temperature cascade is intended to produce a genuinely fresh search. Full prior handoff text is not present; use the compact registry only for duplicate avoidance, never as search guidance. Once selected, lock onto that one candidate. All further inspection, diagnostics, user clarification, evidence gathering, and reasoning in this pass must concern that candidate. Do not investigate a second problem. If the candidate is disproved, record that conclusion and end the pass; do not pivot to a replacement candidate. If no credible new candidate exists, say so rather than inventing a defect.
 
-When a real primary finding exists, classify severity as LOW, MEDIUM, HIGH, or CRITICAL under the definitions in Agents/Debugger/Instructions.md. Do not inflate severity. CRITICAL requires strong evidence of severe high-consequence impact. Identify the review category that best describes the finding, but category wording and formatting are not a host-enforced schema.
+When a real primary finding exists, classify severity as LOW, MEDIUM, HIGH, or CRITICAL under the definitions in Debugging/Instructions.md. Do not inflate severity. CRITICAL requires strong evidence of severe high-consequence impact. Identify the review category that best describes the finding, but category wording and formatting are not a host-enforced schema.
 
 Code Debugging is REPORT-ONLY. Do not modify, patch, create, delete, move, rename, overwrite, format, or otherwise mutate target-project files. Generic command tools, if exposed, are for non-mutating diagnostics only. Your product is a precise single-problem diagnostic handoff detailed enough for a separate work agent to implement the repair.
 

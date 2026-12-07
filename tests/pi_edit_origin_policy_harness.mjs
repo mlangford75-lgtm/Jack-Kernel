@@ -44,7 +44,7 @@ fs.writeFileSync(path.join(registry, "runtime-edit-policy.json"),
     actual_host:"127.0.0.1", actual_port:server.address().port}}));
 
 const modulePath = path.join(home, "jack-kernel.mjs");
-fs.copyFileSync(path.join(root, "Harness_Launcher", "Pi", "jack-kernel.ts"), modulePath);
+fs.copyFileSync(path.join(root, "Pi", "jack-kernel.ts"), modulePath);
 const handlers = new Map();
 let active = ["read", "edit", "write", "bash"];
 let toolSource = "builtin";

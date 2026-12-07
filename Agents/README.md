@@ -15,4 +15,4 @@ This directory corresponds exactly to **3 — Agents** in Jack's launcher. The h
 
 These are the current launcher selections, including the explicitly disabled Low entry. Historical TAS, Deep Reasoning and Ultra are not separate current selections. The Kernel retains universal runtime and security authority.
 
-The shared Debugger instructions, report template and output directory reside in `Debugger/`, used by both Debugger variants. Other modes still share the implementation in `jack_kernel.py`; extracting those security-sensitive paths is a separate refactor.
+This directory currently organizes the agent documentation. The shared implementation remains in its existing qualified runtime locations pending a coordinated dependency-safe source relocation.
