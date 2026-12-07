@@ -111,9 +111,8 @@ def assert_source_only(k, payload, *, reasoning):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("cache_enabled", [False, True])
-def test_balanced_preserves_stage1_reasoning_in_stage2_request(monkeypatch, tmp_path, stream, cache_enabled):
-    k = load(monkeypatch, tmp_path, profile="balanced", cache_enabled=cache_enabled)
+def test_balanced_preserves_stage1_reasoning_in_stage2_request(monkeypatch, tmp_path, stream):
+    k = load(monkeypatch, tmp_path, profile="balanced")
     assert k.STAGES["extended_initial"].thinking is True
     assert k.STAGES["extended_reflection"].thinking is False
     assert k.STAGES["extended_reflection"].allow_tools is False
@@ -245,14 +244,3 @@ def test_agentic_submenu_escape_rolls_back(monkeypatch, tmp_path):
         k._run_transactional_editor(k._edit_reasoning, cfg)
     assert cfg == original
 
-
-def test_unknown_agentic_profile_rejected(monkeypatch, tmp_path):
-    monkeypatch.setenv("JACK_REASONING_LEVEL", "agentic")
-    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "invalid-profile")
-    monkeypatch.setenv("JACK_FORENSIC_ARCHIVE_MODE", "off")
-    name = "bad_three_profiles_" + uuid.uuid4().hex
-    spec = importlib.util.spec_from_file_location(name, ROOT / "jack_kernel.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    with pytest.raises(RuntimeError, match="JACK_AGENTIC_PROFILE"):
-        spec.loader.exec_module(mod)

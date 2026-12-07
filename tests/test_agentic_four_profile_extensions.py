@@ -47,6 +47,7 @@ def test_profile_matrix(monkeypatch, tmp_path, profile, stage1_thinking, extensi
     assert k.STAGES["extended_reflection"].thinking is stage2_thinking
     assert not k.STAGES["extended_reflection"].allow_tools
     assert k.CFG.agentic_final_review is extension
+    assert k.AGENTIC_TRANSLATED_MODE is extension
     # Test effective provider controls rather than the removed helper.
     backend = k.OpenAICompatibleBackend(k.CFG)
     controls = {"model": "test-model"}
@@ -56,11 +57,15 @@ def test_profile_matrix(monkeypatch, tmp_path, profile, stage1_thinking, extensi
         assert controls["reasoning_effort"] == ("xhigh" if stage2_thinking else "none")
     finally:
         asyncio.run(backend._client.aclose())
-    if profile in {"thorough", "translated"}:
-        assert k.AGENTIC_36_STAGE2_PROMPT == k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
+    assert k.AGENTIC_36_STAGE2_PROMPT == (
+        k._AGENTIC_SOURCE_ONLY_WORKING_STATE_DIRECTIVE if profile == "flash"
+        else k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
+    )
     if profile == "translated":
         assert "Spanish" in k.AGENTIC_FINAL_REVIEW_TRIGGER
         assert "Return only the complete translated final response" in k.AGENTIC_FINAL_REVIEW_TRIGGER
+        assert "the translation-only pass of Jack Agentic" in k.AGENTIC_FINAL_REVIEW_TRIGGER
+        assert "do not resume the original task" in k.AGENTIC_FINAL_REVIEW_TRIGGER
         assert k._runtime_identity_details()["agentic_translation_target_language"] == "Spanish"
     else:
         assert "Spanish" not in k.AGENTIC_FINAL_REVIEW_TRIGGER

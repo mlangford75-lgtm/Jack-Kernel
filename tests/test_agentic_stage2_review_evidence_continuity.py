@@ -100,9 +100,9 @@ async def capture_payloads(k, history, cache, stream):
     return payloads
 
 
-@pytest.mark.parametrize("cache", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
-def test_stage2_single_pass_preserves_current_turn_evidence(monkeypatch, tmp_path, cache, stream):
+def test_stage2_single_pass_preserves_current_turn_evidence(monkeypatch, tmp_path, stream):
+    cache = True  # legacy switch remains explicitly enabled in this regression
     k = load(monkeypatch, tmp_path, cache)
     history = current_turn_history()
     original = json.dumps(history, sort_keys=True)

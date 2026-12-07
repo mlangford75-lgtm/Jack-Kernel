@@ -38,3 +38,20 @@ Compare exact baseline and candidate collected node IDs and failing node IDs. Ve
 - Combine repeated legacy cache option cases into one explicit matrix per transport. Preserve actual tools-off response rejection and cache-control tests.
 - Empty Translated follow-up is currently an explicit 502 at the stage boundary after one retry, unlike retired Exhaustive optional review. Test that the original draft remains in the stage history and no tool replay occurs. This does not qualify public delivery of the original answer on translation failure. Improving that behavior would be separate runtime work and is not authorized by this cleanup.
 - Batch 3 Architect/diagnostic workflow passed all steps ([47787672411](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/47787672411)). Final suite execution remains required. No security-phase, credential, authority-ledger, integrity, portability or actual adversarial regression test removed.
+
+## Phase II — invariant-based reduction toward approximately 1,000 active tests
+
+Qualified checkpoint: [19f10d2](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/19f10d24049c1002fee08903fd577d4036197c18); all five workflows passed. Windows [CI run 47789195507](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/47789195507) recorded 2,458 passing tests, zero failures, 121.86 seconds and two dependency deprecation warnings. The checkpoint remains available in Git history.
+
+The target is approximately 1,000 independently useful default regression cases, not an artificial ceiling. Reduce redundant executions and obsolete assertions, not independent security boundaries. Do not move current tests to a hidden suite simply to make the number look smaller. Preserve independent adversarial, native portability, integrity, credential, ledger, privacy and execution-authority qualification. No production edits.
+
+First consolidated Phase II change:
+- Remove repeated Cartesian multiplication by the retired Stage-2 cache environment flag from scheduling, Balanced reasoning, failed lookup evidence and previous-R2 tests. The separate canonical flag/retention equivalence checks remain. Preserve matrices where the parameter changes actual tool exposure or execution.
+- Use a representative legacy retention value in Stage-1 projection, missing frozen-answer and rejected Stage-2 tool recovery; retain both transports and explicit full-variant source equivalence.
+- Combine the strict single-system Qwen mock, stale-flag invariance, exhaustive retention policy and capsule identity assertions into the existing full-profile, both-transport source-evidence request test. Preserve the actual rejection response for an invalid system layout and the no-retry assertion.
+- Keep actual explicit seed separation over both transports and the independent random work-ID/resume seed check. Remove duplicate explicit seed helper and repeated no-tool wire evidence cases; private source, exact reasoning sequence, translation chronology, forbidden caller instructions and real failed-tool evidence remain covered separately.
+- Consolidate duplicate current/retired profile assertions into the existing four-profile matrix, retaining exact translation-control phrases and migration tests.
+- Remove a duplicate invalid-profile import test and a fixture-only assertion that tested no production behavior.
+
+Next review: rank all remaining collected cases by invariant, runtime cost and duplicated implementation path, starting with overlapping historical Agentic/audit/cache suites; then common protocol, configuration, lifecycle and executor coverage; finally review dedicated security cases by distinct trust boundary and attack class, retaining unique positives, negatives and recovery. Require a replacement mapping before removing a distinct security scenario. Report actual collected counts and full CI results after each substantial consolidated candidate. The current phase is not a claim that 1,000 is already achievable without losing meaningful coverage.
+

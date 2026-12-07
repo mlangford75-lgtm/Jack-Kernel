@@ -69,6 +69,11 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
     def respond(request):
         payload = json.loads(request.content)
         seen.append(payload)
+        # A strict Qwen-compatible template rejects misplaced or duplicate system messages.
+        systems = [m for m in payload["messages"] if m["role"] == "system"]
+        if len(systems) > 1 or (systems and payload["messages"][0]["role"] != "system"):
+            return httpx.Response(500, json={"error": {"message":
+                "Jinja Exception: System message must be at the beginning."}})
         if stream:
             return httpx.Response(
                 200,
@@ -103,8 +108,15 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
 
     asyncio.run(run())
     assert original == saved
-    assert len(seen) == 1
+    assert len(seen) == 1, "Backend must not need a 500 retry"
     payload = seen[0]
+    wire_messages = payload["messages"]
+    assert [m["role"] for m in wire_messages] == ["system", "user"]
+    assert wire_messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    assert k.AGENTIC_SOURCE_ONLY_WORKING_STATE
+    assert k.AGENTIC_STAGE2_WITHHOLD_A1
+    assert k.AGENTIC_STAGE2_FROZEN_CONVERSATION
+    assert k._runtime_identity_details()["agentic_stage2_source_only"] is True
     assert payload.get("tools") is None
     assert "tool_choice" not in payload
     assert payload["messages"][-1]["role"] == "user"
@@ -122,6 +134,8 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
         "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n", 1
     )[1].split("\nEND JACK WORKING-STATE SOURCE DATA.", 1)[0]
     capsule = json.loads(capsule_text)
+    assert capsule["kind"] == "jack_stage1_frozen_working_evidence"
+    assert capsule["scope"] == "authenticated_current_turn_only"
     assert "native_reasoning" not in capsule
     assert "tool_records" not in capsule
     events = capsule["events"]
@@ -154,6 +168,14 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
         "reasoning_content" not in m and "reasoning" not in m and "thinking" not in m
         for m in payload["messages"]
     )
+    if profile != "flash":
+        prompt = k.AGENTIC_36_STAGE2_PROMPT
+        assert "Do not discard established information." in prompt
+        assert "Remove only redundant deliberation, superseded speculation" in prompt
+        assert "Before retaining information, determine whether it would materially help" not in prompt
+        assert "materially help a future agent" not in prompt
+        assert k._stage_continuation(k.STAGES["extended_reflection"]) == prompt
+        assert k.STAGES["extended_reflection"].thinking is (profile in {"thorough", "translated"})
 
 
 @pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
@@ -207,20 +229,6 @@ def test_chronological_source_preserves_interleaved_reasoning_tools_and_review(
     ]
     assert REQUEST not in json.dumps(events)
     assert ANSWER not in json.dumps(events)
-
-
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
-def test_source_only_is_universal_even_when_stale_env_requests_legacy(monkeypatch, tmp_path, profile):
-    k = load(monkeypatch, tmp_path, profile=profile)
-    assert k.AGENTIC_SOURCE_ONLY_WORKING_STATE
-    assert k.AGENTIC_STAGE2_WITHHOLD_A1
-    assert k.AGENTIC_STAGE2_FROZEN_CONVERSATION
-    assert k.AGENTIC_36_STAGE2_PROMPT == (
-        k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
-        if profile in {"balanced", "thorough", "translated"} else k._AGENTIC_SOURCE_ONLY_WORKING_STATE_DIRECTIVE
-    )
-    assert k._runtime_identity_details()["agentic_stage2_source_only"] is True
-
 
 @pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
 @pytest.mark.parametrize("stream", (False, True))
@@ -285,82 +293,6 @@ def test_random_work_id_seed_stable_across_tool_continuations(monkeypatch, tmp_p
     assert resumed_seed == original_seed
     assert stage2_seed == original_seed + 2
 
-
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
-def test_seed_separation_preserves_explicit_base_in_all_profiles(monkeypatch, tmp_path, profile):
-    monkeypatch.setenv("JACK_SEED", "123")
-    k = load(monkeypatch, tmp_path, profile=profile)
-    backend = k.OpenAICompatibleBackend(k.CFG)
-    assert backend._seed_for_stage(k.STAGES["extended_initial"], history()) == 123
-    assert backend._seed_for_stage(k.STAGES["extended_reflection"], history()) == 125
-
-
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
-@pytest.mark.parametrize("stream", (False, True))
-def test_agentic_qwen_single_system_template_wire_contract(monkeypatch, tmp_path, profile, stream):
-    """A model template that rejects a second system role must accept Jack's wire.
-
-    Exercise the real outbound chat/completions paths, not an after-the-fact
-    helper-only assertion. Keep all model-facing system instructions in order,
-    preserve the user's exact content, and keep Stage-2 source-only isolation.
-    """
-    k = load(monkeypatch, tmp_path, profile=profile)
-    original = history()
-    saved = copy.deepcopy(original)
-    system_error = "Jinja Exception: System message must be at the beginning."
-    requests = []
-
-    def respond(request):
-        payload = json.loads(request.content)
-        requests.append(payload)
-        system_messages = [m for m in payload["messages"] if m["role"] == "system"]
-        if len(system_messages) > 1 or (system_messages and payload["messages"][0]["role"] != "system"):
-            return httpx.Response(500, json={"error": {"message": system_error}})
-        if stream:
-            return httpx.Response(
-                200,
-                text='data: {"choices":[{"index":0,"delta":{"content":"Working state"},"finish_reason":null}]}\n\n'
-                     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
-                     'data: [DONE]\n\n',
-                headers={"content-type": "text/event-stream"},
-            )
-        return httpx.Response(200, json={
-            "choices": [{"message": {"role": "assistant", "content": "Working state"},
-                         "finish_reason": "stop"}], "usage": {},
-        })
-
-    async def run():
-        backend = k.OpenAICompatibleBackend(k.CFG)
-        await backend._client.aclose()
-        backend._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        async def model():
-            return "test-model"
-        backend.resolve_model = model
-        try:
-            kwargs = dict(messages=original, secondary_system="",
-                          profile=k.STAGES["extended_reflection"],
-                          tools=None, tool_choice="auto")
-            if stream:
-                async for _ in backend.chat_stream(**kwargs):
-                    pass
-            else:
-                await backend.chat(**kwargs)
-        finally:
-            await backend._client.aclose()
-
-    asyncio.run(run())
-    assert len(requests) == 1, "Backend must not need a 500 retry"
-    assert original == saved
-    wire = requests[0]["messages"]
-    assert wire[0]["role"] == "system"
-    assert sum(m["role"] == "system" for m in wire) == 1
-    assert k.AGENTIC_36_STAGE2_PROMPT in wire[0]["content"]
-    assert k.AGENTIC_STAGE2_MEMORY_TRIGGER in wire[0]["content"]
-    assert wire[0]["content"].index(k.AGENTIC_36_STAGE2_PROMPT) < wire[0]["content"].index(k.AGENTIC_STAGE2_MEMORY_TRIGGER)
-    assert REQUEST not in json.dumps(wire)
-    assert ANSWER not in json.dumps(wire)
-
-
 def test_work_id_and_review_system_authority_are_folded_without_losing_identity(monkeypatch, tmp_path):
     """Reproduce the Qwen three-message failure and a review continuation."""
     k = load(monkeypatch, tmp_path)
@@ -387,55 +319,6 @@ def test_work_id_and_review_system_authority_are_folded_without_losing_identity(
     assert [m["role"] for m in collapsed] == ["system", "user", "assistant"]
     assert collapsed[0]["content"].endswith("Jack current-turn review instruction")
     assert collapsed[-1]["content"] == "Frozen answer"
-
-
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
-def test_exhaustive_retention_is_profile_scoped_and_not_future_usefulness_filtered(
-    monkeypatch, tmp_path, profile,
-):
-    k = load(monkeypatch, tmp_path, profile=profile)
-    prompt = k.AGENTIC_36_STAGE2_PROMPT
-    if profile in ("balanced", "thorough", "translated"):
-        assert k._AGENTIC_STAGE2_EXHAUSTIVE_PRESERVATION in prompt
-        assert "Do not discard established information." in prompt
-        assert "Remove only redundant deliberation, superseded speculation" in prompt
-        assert "Before retaining information, determine whether it would materially help" not in prompt
-        assert "materially help a future agent" not in prompt
-        assert k._stage_continuation(k.STAGES["extended_reflection"]) == prompt
-        assert k.STAGES["extended_reflection"].thinking is (profile in {"thorough", "translated"})
-    else:
-        assert k._AGENTIC_STAGE2_EXHAUSTIVE_PRESERVATION not in prompt
-
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
-def test_translated_is_thorough_plus_translation_extension(monkeypatch, tmp_path, profile):
-    monkeypatch.setenv("JACK_TRANSLATED_LANGUAGE", "es")
-    k = load(monkeypatch, tmp_path, profile=profile)
-    assert k.CFG.agentic_final_review is (profile == "translated")
-    assert k.AGENTIC_TRANSLATED_MODE is (profile == "translated")
-    assert k.STAGES["extended_initial"].thinking is (profile != "flash")
-    assert k.STAGES["extended_reflection"].thinking is (profile in ("thorough", "translated"))
-    assert k.AGENTIC_36_STAGE2_PROMPT == (
-        k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
-        if profile in {"balanced", "thorough", "translated"} else
-        k._AGENTIC_SOURCE_ONLY_WORKING_STATE_DIRECTIVE
-    )
-    if profile == "translated":
-        assert "Spanish" in k.AGENTIC_FINAL_REVIEW_TRIGGER
-        assert "the translation-only pass of Jack Agentic" in k.AGENTIC_FINAL_REVIEW_TRIGGER
-        assert "do not resume the original task" in k.AGENTIC_FINAL_REVIEW_TRIGGER
-        assert k._runtime_identity_details()["agentic_translation_target_language"] == "Spanish"
-    else:
-        assert "Spanish" not in k.AGENTIC_FINAL_REVIEW_TRIGGER
-
-
-def test_translator_coming_soon_and_exhaustive_rejected(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path)
-    assert k.REASONING_PROFILES["translator"]["disabled"] is True
-    assert "Coming Soon" in k.REASONING_PROFILES["translator"]["label"]
-    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "exhaustive")
-    with pytest.raises(RuntimeError, match="flash, balanced, thorough, translated, or coder"):
-        load(monkeypatch, tmp_path, profile="exhaustive")
-
 
 def test_translated_extension_captures_prior_completed_draft(monkeypatch, tmp_path):
     monkeypatch.setenv("JACK_TRANSLATED_LANGUAGE", "fr")

@@ -33,10 +33,9 @@ def load(monkeypatch, tmp_path, profile, cache):
 
 
 @pytest.mark.parametrize("profile,thinking", [("flash", False), ("balanced", False), ("thorough", True), ("translated", True)])
-@pytest.mark.parametrize("cache", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
-def test_stage2_review_scheduling_by_profile(monkeypatch, tmp_path, profile, thinking, cache, stream):
-    k = load(monkeypatch, tmp_path, profile, cache)
+def test_stage2_review_scheduling_by_profile(monkeypatch, tmp_path, profile, thinking, stream):
+    k = load(monkeypatch, tmp_path, profile, False)
     captured = []
 
     def respond(request):

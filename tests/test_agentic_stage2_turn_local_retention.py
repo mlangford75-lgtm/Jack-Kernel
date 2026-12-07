@@ -256,9 +256,8 @@ def test_source_without_returned_tools_does_not_invent_execution(monkeypatch, tm
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("variant", VARIANTS)
-def test_stage1_backend_payload_is_unmodified_by_experiment(monkeypatch, tmp_path, stream, variant):
-    k = load_kernel(monkeypatch, tmp_path, variant)
+def test_stage1_backend_payload_is_unmodified_by_experiment(monkeypatch, tmp_path, stream):
+    k = load_kernel(monkeypatch, tmp_path, "isolate-retain")
     raw = history()
     request = raw[:5]
     original = copy.deepcopy(request)
@@ -274,17 +273,15 @@ def test_stage1_backend_payload_is_unmodified_by_experiment(monkeypatch, tmp_pat
     )
 
 
-@pytest.mark.parametrize("variant", ("isolate", "isolate-retain"))
-def test_isolation_fails_closed_without_frozen_a1(monkeypatch, tmp_path, variant):
-    k = load_kernel(monkeypatch, tmp_path, variant)
+def test_isolation_fails_closed_without_frozen_a1(monkeypatch, tmp_path):
+    k = load_kernel(monkeypatch, tmp_path, "isolate-retain")
     with pytest.raises(k.HTTPException) as exc:
         k._agentic_stage2_test_history(history()[:-1], k.STAGES["extended_reflection"])
     assert exc.value.status_code == 409
 
 
-@pytest.mark.parametrize("variant", ("isolate", "isolate-retain"))
-def test_stage2_tool_rejection_retries_without_losing_frozen_answer(monkeypatch, tmp_path, variant):
-    k = load_kernel(monkeypatch, tmp_path, variant)
+def test_stage2_tool_rejection_retries_without_losing_frozen_answer(monkeypatch, tmp_path):
+    k = load_kernel(monkeypatch, tmp_path, "isolate-retain")
     original = history()
     frozen = original[-1]
     assert frozen["_jack_extended_candidate_response"] is True

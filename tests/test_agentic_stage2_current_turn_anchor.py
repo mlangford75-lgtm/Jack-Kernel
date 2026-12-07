@@ -133,18 +133,6 @@ def test_incoming_history_never_recovers_previous_r2():
     assert "old private R2" not in json.dumps(projected)
     assert projected[-1]["content"] == "create svg"
 
-def test_historical_u_m_a_is_still_available_without_r2():
-    k = load(True)
-    h = history()
-    assert [m["role"] for m in h] == [
-        "user", "assistant", "assistant", "user", "assistant", "tool", "assistant"
-    ]
-    assert h[0]["content"] == "Turn 1: inspect empty workspace"
-    assert h[1]["content"] == "Turn 1 retrospective"
-    assert h[2]["content"] == "Turn 1 frozen answer"
-    assert h[-1]["reasoning_content"] == "R1_2 created SVG"
-
-
 @pytest.mark.parametrize("cache", [False, True])
 def test_stage2_authentic_request_survives_internal_stage1_extension(cache):
     """A review-induced audit cannot replace the authentic user task in Stage-2 projection."""
