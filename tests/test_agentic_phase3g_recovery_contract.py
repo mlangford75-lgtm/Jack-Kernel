@@ -34,8 +34,7 @@ def load_default(monkeypatch, tmp_path, *, labels=None):
     return k
 
 
-@pytest.mark.parametrize("labels", [None, False])
-@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("labels,structured", [(None, False), (False, True)])
 def test_phase3g_retrospective_restored_and_cached_prefix_preserved(monkeypatch, tmp_path, labels, structured):
     k = load_default(monkeypatch, tmp_path, labels=labels)
     request = [{"type": "text", "text": "Create a cuckoo clock SVG"}] if structured else "Create a cuckoo clock SVG"

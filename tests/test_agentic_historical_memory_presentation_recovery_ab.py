@@ -30,8 +30,10 @@ def kernel(monkeypatch, tmp_path, profile, enabled):
     return module
 
 
-@pytest.mark.parametrize("profile", PROFILES)
-@pytest.mark.parametrize("enabled", (False, True))
+@pytest.mark.parametrize("profile,enabled", [
+    ("flash", False), ("flash", True),
+    ("balanced", False), ("thorough", True), ("translated", True),
+])
 def test_authenticated_simple_memory_label_only_in_enabled_stage1(monkeypatch, tmp_path, profile, enabled):
     k = kernel(monkeypatch, tmp_path, profile, enabled)
     memory = "Completed report: discount 10%, total 47.20."
@@ -56,8 +58,7 @@ def test_authenticated_simple_memory_label_only_in_enabled_stage1(monkeypatch, t
     assert all(not key.startswith("_jack_") for msg in projected if isinstance(msg, dict) for key in msg)
 
 
-@pytest.mark.parametrize("profile", PROFILES)
-@pytest.mark.parametrize("enabled", (False, True))
+@pytest.mark.parametrize("profile,enabled", [("flash", False), ("thorough", True)])
 def test_opaque_or_unverified_assistant_never_relabelled(monkeypatch, tmp_path, profile, enabled):
     k = kernel(monkeypatch, tmp_path, profile, enabled)
     h = [
@@ -70,9 +71,8 @@ def test_opaque_or_unverified_assistant_never_relabelled(monkeypatch, tmp_path, 
     assert out == h
 
 
-@pytest.mark.parametrize("profile", PROFILES)
-def test_stage2_still_receives_only_current_user_and_frozen_answer(monkeypatch, tmp_path, profile):
-    k = kernel(monkeypatch, tmp_path, profile, True)
+def test_stage2_still_receives_only_current_user_and_frozen_answer(monkeypatch, tmp_path):
+    k = kernel(monkeypatch, tmp_path, "thorough", True)
     history = [
         {"role": "user", "content": "Prior request"},
         {"role": "assistant", "content": "Historical memory", "_jack_agentic_projected_kind": "M"},
@@ -90,7 +90,7 @@ def test_stage2_still_receives_only_current_user_and_frozen_answer(monkeypatch, 
     assert k.AGENTIC_HISTORICAL_MEMORY_VIEW_HEADER not in str(stage2)
 
 
-@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("profile", ("flash", "thorough"))
 def test_existing_recovery_memory_transform_and_a1_still_preserved(monkeypatch, tmp_path, profile):
     k = kernel(monkeypatch, tmp_path, profile, True)
     memory = (

@@ -105,8 +105,7 @@ def capture(k, *, stage, stream, tool_choice="auto"):
     return seen[0]
 
 
-@pytest.mark.parametrize("stream", [True, False])
-@pytest.mark.parametrize("cache_enabled", [True, False])
+@pytest.mark.parametrize("stream,cache_enabled", [(True, True), (False, False)])
 def test_custom_system_never_governs_agentic_stage2(monkeypatch, tmp_path, stream, cache_enabled):
     k = load(monkeypatch, tmp_path, cache_enabled=cache_enabled)
     stage1 = capture(k, stage="extended_initial", stream=stream)

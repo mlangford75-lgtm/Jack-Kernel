@@ -243,4 +243,3 @@ def test_agentic_submenu_escape_rolls_back(monkeypatch, tmp_path):
     with pytest.raises(k._ReturnToMainMenu):
         k._run_transactional_editor(k._edit_reasoning, cfg)
     assert cfg == original
-

@@ -62,9 +62,15 @@ STAGES = [
 ]
 
 
-@pytest.mark.parametrize("mode,stage", STAGES)
-@pytest.mark.parametrize("compact", [False, True])
-@pytest.mark.parametrize("repetitions", [3, 5])
+# The exact cycle detector and frontier compactor are shared across modes.
+# Every stage retains raw and compacted history coverage at the default
+# threshold; the alternate threshold is also exercised in both forms.
+@pytest.mark.parametrize("mode,stage,compact,repetitions", [
+    (mode, stage, compact, 5) for mode, stage in STAGES for compact in (False, True)
+] + [
+    ("x-high", "thesis", False, 3),
+    ("agentic", "extended_initial", True, 3),
+])
 def test_cycle_spans_compacted_and_native_tool_evidence(monkeypatch, tmp_path, mode, stage, compact, repetitions):
     monkeypatch.setenv("JACK_TOOL_CYCLE_REPETITIONS", str(repetitions))
     k = load(monkeypatch, tmp_path, mode)
@@ -78,8 +84,10 @@ def test_cycle_spans_compacted_and_native_tool_evidence(monkeypatch, tmp_path, m
     assert k._agentic_exact_tool_cycle(h, [changed], repetitions=repetitions, stage_key=stage) is None
 
 
-@pytest.mark.parametrize("mode,stage", STAGES)
-@pytest.mark.parametrize("repetitions", [3, 5])
+# Keep the actual checkpoint admission gate in every stage family.
+@pytest.mark.parametrize("mode,stage,repetitions", [
+    (mode, stage, 5) for mode, stage in STAGES
+] + [("x-high", "thesis", 3), ("agentic", "extended_initial", 3)])
 def test_all_tool_modes_block_unrecovered_cycle_at_release(monkeypatch, tmp_path, mode, stage, repetitions):
     monkeypatch.setenv("JACK_TOOL_CYCLE_REPETITIONS", str(repetitions))
     k = load(monkeypatch, tmp_path, mode)

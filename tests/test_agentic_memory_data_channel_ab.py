@@ -73,8 +73,10 @@ def unpack(wire):
     return capsules[0], json.loads(body)
 
 
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
-@pytest.mark.parametrize("label", (False, True))
+@pytest.mark.parametrize("profile,label", [
+    ("flash", False), ("flash", True),
+    ("balanced", False), ("thorough", True), ("translated", True),
+])
 def test_enabled_moves_only_authenticated_memory_out_of_assistant_dialogue(monkeypatch, tmp_path, profile, label):
     k = load(monkeypatch, tmp_path, profile, True, label=label)
     h = history()
@@ -98,7 +100,7 @@ def test_enabled_moves_only_authenticated_memory_out_of_assistant_dialogue(monke
     assert all(not key.startswith("_jack_") for m in p for key in m)
 
 
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
+@pytest.mark.parametrize("profile", ("flash", "thorough"))
 def test_default_baseline_retains_original_assistant_memory_presentation(monkeypatch, tmp_path, profile):
     k = load(monkeypatch, tmp_path, profile, False)
     h = history()

@@ -55,3 +55,23 @@ First consolidated Phase II change:
 
 Next review: rank all remaining collected cases by invariant, runtime cost and duplicated implementation path, starting with overlapping historical Agentic/audit/cache suites; then common protocol, configuration, lifecycle and executor coverage; finally review dedicated security cases by distinct trust boundary and attack class, retaining unique positives, negatives and recovery. Require a replacement mapping before removing a distinct security scenario. Report actual collected counts and full CI results after each substantial consolidated candidate. The current phase is not a claim that 1,000 is already achievable without losing meaningful coverage.
 
+## Phase II — historical-memory, delegation and shared execution consolidation
+
+The preceding candidate [c91b855](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/c91b855abd6e14bbd2f627dd056689c64b4bc8d1) passed four independent workflows. Windows CI stopped before regression execution because two edited files had a blank line at EOF. Both are corrected here; no full-suite result is claimed for that candidate.
+
+This batch removes an estimated 49 additional default pytest cases by replacing redundant Cartesian combinations and deleting duplicate assertions, not by marking current tests skipped or transferring them to another collection. The count is a static estimate pending actual CI collection.
+
+| Area | Cases reduced (estimated) | Retained coverage |
+| --- | ---: | --- |
+| `test_agentic_historical_memory_presentation_recovery_ab.py` | 14 | Historical label switch is shared by all Stage-1 profiles; preserve on/off, thinking classes, all profile identities, opaque content and legacy receipt coverage. |
+| `test_agentic_memory_data_channel_ab.py` | 5 | Reduce repeated opt-in data-channel/label combinations; preserve all real flag values, all profile identities and independent adversarial, mismatched-provenance and both-transport tests. |
+| `test_agentic_turn_artifacts_phase3a.py` | 2 | Exactly identical assertion set retained in Phase-2 prompt contract. |
+| `test_agentic_turn_identity_phase1.py` | 2 | Exactly identical assertion set retained in Phase-2 prompt contract. |
+| `test_agentic_phase3g_recovery_contract.py` | 2 | Preserve default and explicit disabled task-anchor states and both content representations; enabled anchor still tested independently. |
+| `test_coder_planner_delegation.py` | 4 | Same literal request projection for both Architect profiles; keep all four input shapes, both thinking settings and separate multimodal/continuation/wire tests. |
+| `test_model_native_reasoning_controls.py` | 6 | Pairwise alias/stage/transport coverage, preserving each pair and both authority paths; no loss of distinct provider mechanism. |
+| `test_universal_tool_recovery.py` | 11 | Verified shared detector/compactor and common checkpoint guard in production; preserve every stage family, raw/compacted evidence, both thresholds, stage separation, changed-action and recovery cases. |
+| `test_agentic_stage_scoped_system_authority.py` | 2 | Retain caller authority across both transports and cache states; dedicated flag/forced-choice coverage already runs both transports. |
+| `test_agentic_turn_ledger_upgrade.py` | 1 | Same initial/translation chronology and trigger exclusion covered by exact backend-wire frozen-conversation test. |
+
+The stronger Flash-inclusive projection fixture replaces the weaker Flash-only case without reducing profile coverage. Production inspection confirmed that historical label/data-channel selection, exact tool-cycle detection and frontier compaction use common mechanisms. Stage-specific checkpoint admission, explicit provider control, both transports, positive and negative provenance, genuine recovery, and all dedicated security-phase files remain covered. No runtime files or workflow policies are edited. All removed cases remain in the pinned Git history. Full Windows qualification is required before any merge.

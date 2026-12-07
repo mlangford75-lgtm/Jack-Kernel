@@ -88,7 +88,7 @@ def test_current_stage1_reasoning_survives_through_stage2_and_freeze():
         k._AGENTIC_DELAY_R2_SCOPE.reset(token)
 
 
-def test_previous_r2_is_never_projected_into_stage2_on_both_cache_profiles():
+def test_previous_r2_is_never_projected_into_stage2():
     cache_enabled = True  # retired flag; behavior checked with both values elsewhere
     async def exercise():
         k = load(cache_enabled=cache_enabled)

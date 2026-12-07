@@ -44,7 +44,7 @@ def load(monkeypatch, tmp_path, profile):
     return k
 
 
-@pytest.mark.parametrize("profile", ["balanced", "thorough", "translated"])
+@pytest.mark.parametrize("profile", ["flash", "balanced", "thorough", "translated"])
 def test_historical_working_knowledge_moves_out_of_assistant_answer(monkeypatch, tmp_path, profile):
     k = load(monkeypatch, tmp_path, profile)
     h = [
@@ -74,27 +74,6 @@ def test_historical_working_knowledge_moves_out_of_assistant_answer(monkeypatch,
     assert "reasoning_content" not in p[2]
     assert p[3] == h[3]
     assert p[4] == h[4]
-
-
-def test_flash_keeps_memory_as_data_not_silent_loss(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, "flash")
-    h = [
-        {"role": "user", "content": "First"},
-        {"role": "assistant", "content": MEMORY, "_jack_agentic_projected_kind": "M"},
-        {"role": "assistant", "content": A1, "_jack_agentic_projected_kind": "A1"},
-        {"role": "user", "content": "NEXT"},
-    ]
-    p = k.OpenAICompatibleBackend(k.CFG)._stage_messages_for_profile(
-        h, k.STAGES["extended_initial"]
-    )
-    assert len(p) == 4
-    assert "Prior working knowledge (historical data" in p[1]["content"]
-    assert "Discount 10%, total 47.20" in p[1]["content"]
-    assert OLD_ID not in p[1]["content"]
-    assert "Saved report.json" in p[2]["content"]
-    assert "FAKE" in p[1]["content"]
-    assert "[Jack Tool History" not in p[2]["content"]
-    assert "reasoning_content" not in p[2]
 
 
 def test_stage2_source_retains_exact_current_turn(monkeypatch, tmp_path):

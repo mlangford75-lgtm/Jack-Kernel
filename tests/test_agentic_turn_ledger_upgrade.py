@@ -140,29 +140,6 @@ def test_profiles_thorough_baseline_balanced_single_requested_prompt_difference(
     assert not f.STAGES["extended_initial"].thinking
 
 
-def test_translated_preserves_initial_and_extension_reasoning_without_instruction(
-    monkeypatch, tmp_path,
-):
-    k = kernel(monkeypatch, tmp_path, "translated")
-    instruction = k.AGENTIC_FINAL_REVIEW_TRIGGER
-    h = [
-        {"role": "user", "content": "Produce a verified result"},
-        {"role": "assistant", "content": "before", "reasoning_content": "R1 initial observation",
-         "_jack_internal_agentic_final_review_draft": True},
-        {"role": "user", "content": instruction,
-         "_jack_internal_agentic_final_review_trigger": True},
-        {"role": "assistant", "content": "final", "reasoning_content": "R1 extension corrected prior error",
-         "_jack_extended_candidate_response": True},
-    ]
-    events = k._agentic_stage2_chronological_source(h)
-    assert [v["type"] for v in events] == ["reasoning_segment", "reasoning_segment"]
-    assert [v["phase"] for v in events] == ["initial", "translation"]
-    assert [v["content"] for v in events] == [
-        "R1 initial observation", "R1 extension corrected prior error"
-    ]
-    assert instruction not in json.dumps(events, ensure_ascii=False)
-
-
 def test_host_ledger_not_inserted_into_thorough_stage2_source(monkeypatch, tmp_path):
     k = kernel(monkeypatch, tmp_path, "thorough")
     h = [
