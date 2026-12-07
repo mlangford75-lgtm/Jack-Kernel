@@ -16,13 +16,13 @@ Supervisor -> Jack :8001/jack/orchestration -> private worker bridge -> worker
 
 Primary Pi remains the reference local worker. Jack Kernel remains **v0.1.1**; **Orchestration Gateway v2** is the orchestration subsystem/protocol revision.
 
-> **Read first:** `00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx`
+> **Read first:** [README](README.md). The [original plain-English guide](Documentation/Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) is historical.
 >
 > **Current security truth:** `CURRENT_SECURITY_STATUS.md`
 
 For the current orchestration protocol and compatibility contract, read `Documentation/Orchestration/ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md`.
 
-For supervisor operating behavior, including Codex Desktop as a reference cloud supervisor, read `Documentation/Orchestration/ORCHESTRATOR_INSTRUCTIONS.md`.
+For historical supervisor operating patterns (not a qualification of the Codex Desktop connector), read `Documentation/Orchestration/ORCHESTRATOR_INSTRUCTIONS.md`.
 
 Historical acceptance/build evidence is preserved under `Documentation/Orchestration/Historical/` and `Documentation/Historical-Build-Record/`. Historical material is not current runtime identity or security authority merely because it remains available.
 
@@ -74,17 +74,13 @@ http://127.0.0.1:8001/health
 
 Port 8000 remains available for a custom OpenAI-compatible/vLLM backend. Do not globally replace backend port 8000 with Jack's listener port 8001.
 
-## 3. Choose a cognition program
+## 3. Choose an agent and harness
 
-- **Off** — native thinking disabled.
-- **Medium** — direct native Medium reasoning.
-- **X-High** — direct native X-High reasoning.
-- **Deep Reasoning** — Thesis → Antithesis → Synthesis.
-- **Local Agentic (Preserve Thinking)** — the current locally tested implementation of Agentic (Preserve Thinking), replacing the earlier Agentic implementation ([PR #57](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/57)), selected with `JACK_REASONING_LEVEL="Local Agentic (Preserve Thinking)"` (the prior `agentic` spelling is an accepted compatibility alias). Stage 1 has native reasoning and authorized tools and freezes A1; tools-off Stage 2 distills only the current user request, Stage-1 native reasoning, and frozen A1 (not raw tool history or tool schemas); Jack keeps authenticated U/M/A history, does not bridge prior Stage-2 native reasoning to later turns, and retains host-owned tool-result receipts and completed-turn pruning. See the [current technical reference](Documentation/Agentic/AGENTIC_PRESERVE_THINKING_2026-10-21.md); the [October 15 precursor](Documentation/Agentic/AGENTIC_RETROSPECTIVE_MEMORY_RELEASE_2026-10-15.md) is historical, not the current release.
-- **Code Debugging** — five-pass report-only forensic audit at Medium reasoning.
-- **Code Debugging (Deep)** — the same forensic topology at X-High reasoning.
+Select **3 — Agents** in the launcher. Off, Medium and X-High (default) are native reasoning controls; Low is disabled. Agentic offers Flash, Balanced, Thorough and Translated. Flash uses one thinking-off model stage; Balanced uses Stage 1 ON / Stage 2 OFF; Thorough uses both ON; Translated adds a translation continuation. Tools-off Stage 2 retains source-only working knowledge, not a new answer. The host preserves exact canonical request and completed answer separately and does not replay them into the memory pass.
 
-The cognition programs are examples built on Jack Kernel. They are not the Kernel itself.
+Coder is experimental, with Flash, Balanced and Thorough Architect profiles. Architect specifies and may inspect read-only; Coder independently implements, verifies and answers. Balanced Coder omits Stage-2 inference. Debugger and Debugger (Deep) remain report-only launcher selections but were deferred from the latest agent qualification. Legacy TAS/Deep Reasoning and Ultra are not current launcher selections.
+
+Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. For Codex, read the [integration guide](Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
 
 ## 4. Optional Pi provider/context synchronization
 
@@ -104,12 +100,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Pi\install-pi-control
 
 Restart Primary Pi afterward. The installer backs up the previously installed bridge and preserves Pi's Jack configuration.
 
-Current validated bridge identities:
-
-```text
-Windows CRLF representation SHA-256: 93A6843CDAAEDA637474B584919ED003930296DE281570E3DDC391F54EF65565
-Canonical repository LF SHA-256:    8FFD33FD33AE15A785E2BF9015F17FC14F1DE27B09515D5E868EC163D54C15F0
-```
+The bridge identity must be verified against the actual installed revision and its owning runtime; historical digest values are not current installation checks.
 
 The bridge creates separate task/run identities, strips its private correlation marker before model-visible prompt processing, binds ownership only from positive run evidence, clears low-level ownership at `agent_end`, and physically closes the control run at `agent_settled`.
 
@@ -206,7 +197,7 @@ Example:
 ```powershell
 .\start-lane.ps1 -RuntimeId jack-agentic-01 -Mode "Local Agentic (Preserve Thinking)" -Port 8101
 .\start-lane.ps1 -RuntimeId jack-debug-01 -Mode code-debugging -Port 8102
-.\start-lane.ps1 -RuntimeId jack-research-01 -Mode deep-research -Port 8103
+.\start-lane.ps1 -RuntimeId jack-native-01 -Mode x-high -Port 8103
 ```
 
 Each lane is a separate Jack process. All may point to the same backend and loaded model. The local `JACK_MAX_CONCURRENT` semaphore limits only one Jack process; it is not a cross-process GPU scheduler.
@@ -256,7 +247,7 @@ The gauge uses **backend-reported request usage**, when supplied, and the loaded
 
 ## 11. Current security configuration
 
-The latest validated, frozen security checkpoint is **Phase 8**. The operational controls below describe earlier configuration cumulatively; later phases do not erase earlier configuration. Phase 9A produced experimental research only, with no loaded-code integrity enforcement. For current status see `CURRENT_SECURITY_STATUS.md`.
+The last formally frozen security-phase checkpoint is **Phase 8**. The current secured runtime additionally implements mandatory selected Runtime Code Integrity, Policy Integrity and Diagnostic Privacy. Phase 9A was research only. For present controls and qualification limits see `CURRENT_SECURITY_STATUS.md`.
 
 For exact current claims, checkpoint identities, validation results, and nonclaims, read:
 
@@ -349,7 +340,7 @@ Current user-facing documentation:
 - `README.md` — project front door and architecture map.
 - `GETTING_STARTED.md` — installation and operation.
 - `CURRENT_SECURITY_STATUS.md` — current validated security state.
-- `00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx` — full plain-English guide.
+- [Original plain-English guide](Documentation/Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) — historical reference, not current operating instructions.
 
 Active orchestration documentation:
 
@@ -364,7 +355,7 @@ Historical evidence:
 
 Historical statements remain preserved as evidence of what was true at their checkpoint. They must not be substituted for current-state documentation when determining present behavior.
 
-## POSIX source entrypoint (experimental branch)
+## POSIX source entrypoint (scoped portability qualification)
 
 Use a repository-local virtual environment from the repository root, rather
 than invoking the unsecured test server:
