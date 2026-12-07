@@ -186,3 +186,47 @@ def test_typed_security_failure_preserves_public_disposition(kind, status, code,
     assert frames[-1]["error"]["code"] == code
     assert marker in frames[-1]["error"]["message"]
     assert not any(frame["type"] == "response.completed" for frame in frames)
+
+
+@pytest.mark.parametrize("name", ["RepeatedToolCycleInterrupt", "RepeatedLoopInterrupt",
+                                   "PartialOutputLoopInterrupt"])
+def test_terminal_operational_loop_completes_notice_without_releasing_tools(name):
+    loop_type = type(name, (RuntimeError,), {})
+    diagnostics = []
+    class Kernel:
+        async def stream(self, _body):
+            yield b'data: {"choices":[{"delta":{"content":"partial","tool_calls":[{"index":0,"id":"call_pending","function":{"name":"apply_patch","arguments":"{}"}}]}}]}\n\n'
+            raise loop_type(CANARY)
+
+    jk = SimpleNamespace(KERNEL=Kernel(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+                         LOG=SimpleNamespace(warning=lambda *args: diagnostics.append(args)))
+    setattr(jk, name, loop_type)
+    async def collect():
+        return b"".join([chunk async for chunk in compat._stream(jk, {}, {})]).decode()
+    output = asyncio.run(collect())
+    frames = [json.loads(line[6:]) for line in output.splitlines() if line.startswith("data: ")]
+    assert frames[-1]["type"] == "response.completed"
+    assert "Task incomplete" in frames[-1]["response"]["output_text"]
+    assert "partial" in frames[-1]["response"]["output_text"]
+    assert not any(item["type"] in ("function_call", "custom_tool_call")
+                   for item in frames[-1]["response"]["output"])
+    assert "call_pending" not in output and CANARY not in output
+    assert diagnostics == [("Jack Responses stream outcome: %s", name)]
+
+
+def test_security_failure_takes_priority_over_operational_loop():
+    class SecurityLoop(RuntimeError):
+        security_outcome = "HARD_INTERRUPT"
+    class Kernel:
+        async def stream(self, _body):
+            if False:
+                yield b""
+            raise SecurityLoop(CANARY)
+    jk = SimpleNamespace(KERNEL=Kernel(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+                         RepeatedToolCycleInterrupt=SecurityLoop)
+    async def collect():
+        return b"".join([chunk async for chunk in compat._stream(jk, {}, {})]).decode()
+    output = asyncio.run(collect())
+    assert "response.failed" in output
+    assert "jack_restricted_path_hard_interrupt" in output
+    assert "response.completed" not in output and CANARY not in output

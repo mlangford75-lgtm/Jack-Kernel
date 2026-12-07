@@ -27,7 +27,7 @@ local settings; an administrator override cannot be edited from the menu.
 | 6 | Remove a numbered session Canary |
 | 7 | Review effective startup policy, thresholds and core protections |
 | 8 | Configure existing forensic archive settings |
-| 9 | Set global StreamingIRQ sensitivity and quarantine ceiling |
+| 9 | Set global StreamingIRQ sensitivity (automatic quarantine) |
 | 10 | Set or clear an individual session Canary's percentage override |
 | 11 | Restore factory path defaults |
 | 12 | Explicitly select bounded or represented workspace command coverage |
@@ -51,10 +51,10 @@ Use the following sequence before starting a secured serving session.
    `C:\Jack_Testing\restricted`. Repeat for additional roots. NEVER restrictions
    remain effective independently of Workspace Lock. Option 4 removes only
    user-defined entries; it does not remove built-in protected roots.
-3. Choose **9**. Enter `adaptive` to select the recommended default explicitly,
-   then press Enter to retain the current quarantine ceiling (4096 on fresh
-   local settings). A previously saved explicit 100% setting is not migrated
-   automatically; select Adaptive if that is your intended policy.
+3. Choose **9**. Enter `adaptive` to select the recommended default explicitly.
+   Quarantine capacity is derived automatically from effective match widths.
+   A previously saved explicit 100% sensitivity is not migrated automatically;
+   select Adaptive if that is your intended policy.
 4. Choose **5** to register a protected value using the hidden input prompt.
    For a test, use a disposable synthetic value of at least eight characters.
    Repeat for additional values. Do not paste production secrets into test prompts.
@@ -93,10 +93,10 @@ or a guaranteed bound on total leakage. Option 9 accepts preset names,
 Explicit partial global sensitivity requires confirmation because it also
 applies to automatic credential Canaries. Blank input retains the existing
 selection. Option 10 overrides only the selected session Canary; `inherit`
-restores the global policy. The quarantine ceiling is a capacity limit, not
-the match threshold: the active window is derived from effective matches.
-If a setting conflicts with the policy or capacity, Jack retains the previous
-setting. Review option 7 after each change.
+restores the global policy. The active quarantine is derived automatically
+from effective matches; it does not require a separate local capacity setting.
+If a setting conflicts with policy, Jack retains the previous setting.
+Review option 7 after each change.
 
 ### Operational verification and response
 
@@ -188,12 +188,12 @@ followed by an integer 1–100. Existing explicitly saved percentages and
 administrator overrides remain authoritative. Option 10 allows different
 values to inherit or override the global setting. Adaptive is distinct from
 explicit Standard 25%; only Adaptive enforces the 16-character floor. The active quarantine is the largest effective threshold
-minus one across the registered values. The custom ceiling is configurable
-to 16,384 characters. Values are limited to 16,385 characters; the minimum
-custom value length is eight. The default local custom ceiling is 4096.
-The automatic credential output-DLP ceiling is at least 4096 and may expand
-to the configured ceiling. Legacy environment JSON without a ceiling keeps
-its former 256-character custom ceiling. Invalid policies fail closed.
+minus one across the registered values. An optional explicit bound is supported
+only through an explicit legacy administrator JSON resource bound; there is
+no default custom or automatic credential quarantine ceiling. The launcher
+no longer asks for or applies a saved local ceiling. Custom registered values
+retain the independent input limits of 8–16,385 characters and 128 patterns.
+Invalid policies fail closed.
 
 Low percentages can match ordinary text, especially for short, repetitive,
 or predictable values. Adaptive reduces but does not eliminate false positives. Global sensitivity includes automatically registered

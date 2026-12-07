@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import importlib.util
 import json
 import os
@@ -130,7 +131,7 @@ def test_duplicate_live_runtime_id_is_rejected(monkeypatch, tmp_path):
             existing = json.loads(first_path.read_text(encoding="utf-8"))
             existing["pid"] = os.getpid() + 100000
             first_path.write_text(json.dumps(existing), encoding="utf-8")
-            second._pid_is_alive = lambda pid: True
+            second._pid_liveness = lambda pid: True
             with pytest.raises(RuntimeError, match="already owned by live pid"):
                 second._write_runtime_manifest("ready", claim=True)
         finally:
@@ -366,3 +367,201 @@ def test_runtime_activity_wrapper_preserves_original_cognition_exception(monkeyp
         assert mod.KERNEL._activity_telemetry_degraded is False
 
     asyncio.run(exercise())
+
+
+def test_startup_reaps_only_proven_dead_runtime_registrations(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    root = mod._runtime_registry_root()
+    root.mkdir(parents=True)
+    def record(name, pid, *, endpoint=True):
+        path = root / (name + ".json")
+        payload = {"runtime_id": name, "lane_id": "other-lane", "pid": pid,
+                   "status": "ready"}
+        if endpoint:
+            payload["endpoint"] = {"runtime_id": name, "lane_id": "other-lane"}
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    dead = record("dead", 12345)
+    live = record("live", 12346)
+    unknown = record("unknown", 12347)
+    foreign = record("foreign", 12345, endpoint=False)
+    invalid = root / "invalid.json"
+    invalid.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(mod, "_pid_liveness",
+                        lambda pid: {12345: False, 12346: True}.get(pid))
+    own = mod._write_runtime_manifest(claim=True)
+    try:
+        assert own.exists()
+        assert not dead.exists()
+        assert all(path.exists() for path in (live, unknown, foreign, invalid))
+    finally:
+        mod._remove_runtime_manifest()
+    assert not own.exists()
+
+
+def test_unknown_pid_cannot_be_reclaimed_or_removed(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    path = mod._write_runtime_manifest(claim=True)
+    original = json.loads(path.read_text(encoding="utf-8"))
+    original["pid"] = 12345
+    path.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(mod, "_pid_liveness", lambda pid: None)
+    with pytest.raises(RuntimeError, match="unverified owner"):
+        mod._write_runtime_manifest(claim=True)
+    mod._write_runtime_manifest("stopping")
+    mod._remove_runtime_manifest()
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+
+
+def test_other_lane_cannot_remove_or_overwrite_registration(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    path = mod._write_runtime_manifest(claim=True)
+    original = json.loads(path.read_text(encoding="utf-8"))
+    original["lane_id"] = "different-lane"
+    path.write_text(json.dumps(original), encoding="utf-8")
+    mod._write_runtime_manifest("stopping")
+    mod._remove_runtime_manifest()
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+
+
+def test_runtime_registration_distinguishes_reused_windows_pid(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    monkeypatch.setattr(mod, "_pid_liveness", lambda pid: True)
+    epoch = 116444736000000000
+    actual = epoch + 200 * 10_000_000
+    monkeypatch.setattr(mod, "_windows_process_birth", lambda pid: actual)
+    assert mod._runtime_registration_liveness({"pid": 123, "process_birth_filetime": actual}) is True
+    assert mod._runtime_registration_liveness({"pid": 123, "process_birth_filetime": actual - 1}) is False
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 100}) is False
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 201}) is True
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 199}) is True
+    monkeypatch.setattr(mod, "_windows_process_birth", lambda pid: None)
+    assert mod._runtime_registration_liveness({"pid": 123, "process_birth_filetime": actual}) is None
+    assert mod._runtime_registration_liveness({"pid": 123, "started_at_unix": 100}) is True
+
+
+def test_reap_and_listing_reject_reused_pid_but_keep_current_process(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=0)
+    root = mod._runtime_registry_root()
+    root.mkdir(parents=True)
+    epoch = 116444736000000000
+    birth = epoch + 200 * 10_000_000
+    monkeypatch.setattr(mod, "_pid_liveness", lambda pid: True)
+    monkeypatch.setattr(mod, "_windows_process_birth", lambda pid: birth)
+    for name, started in (("reused", 100), ("live", 201)):
+        payload = {"runtime_id": name, "lane_id": name, "pid": 123,
+                   "status": "ready", "started_at_unix": started,
+                   "endpoint": {"runtime_id": name, "lane_id": name}}
+        (root / (name + ".json")).write_text(json.dumps(payload), encoding="utf-8")
+    entries = {entry["runtime_id"]: entry for entry in mod._list_runtime_manifests()}
+    assert entries["reused"]["status"] == "stale"
+    assert entries["reused"]["process_alive"] is False
+    assert entries["live"]["process_alive"] is True
+    own = mod._write_runtime_manifest(claim=True)
+    try:
+        assert own.exists()
+        assert not (root / "reused.json").exists()
+        assert (root / "live.json").exists()
+    finally:
+        mod._remove_runtime_manifest()
+
+
+def test_two_independent_runtimes_coexist_with_port_fallback_and_owned_shutdown(monkeypatch, tmp_path):
+    first = load_module(monkeypatch, tmp_path, port=0, runtime_id="runtime-first", lane_id="lane-first")
+    first_listener = first._bind_runtime_listener()
+    second = None
+    second_listener = None
+    try:
+        first_path = first._write_runtime_manifest("ready", claim=True)
+        first_port = first_listener.getsockname()[1]
+        second = load_module(monkeypatch, tmp_path, port=first_port, runtime_id="runtime-second", lane_id="lane-second")
+        second_listener = second._bind_runtime_listener()
+        second_path = second._write_runtime_manifest("ready", claim=True)
+        second_port = second_listener.getsockname()[1]
+        assert second_port != first_port
+        assert second.RUNTIME_ENDPOINT_STATE["fallback_used"] is True
+        assert first._runtime_agent_base_url() == f"http://127.0.0.1:{first_port}/v1"
+        assert second._runtime_agent_base_url() == f"http://127.0.0.1:{second_port}/v1"
+        assert first_path != second_path
+        assert {x["runtime_id"] for x in first._list_runtime_manifests()} >= {"runtime-first", "runtime-second"}
+        first._remove_runtime_manifest()
+        first_listener.close()
+        assert not first_path.exists()
+        assert second_path.exists()
+        with socket.create_connection(("127.0.0.1", second_port), timeout=2):
+            pass
+    finally:
+        first._remove_runtime_manifest()
+        first_listener.close()
+        if second is not None:
+            second._remove_runtime_manifest()
+        if second_listener is not None:
+            second_listener.close()
+
+
+def test_independent_runtime_archive_writes_preserve_both_records(monkeypatch, tmp_path):
+    first = load_module(monkeypatch, tmp_path, port=0)
+    second = load_module(monkeypatch, tmp_path, port=0)
+    root = tmp_path / "archive"
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(first._write_agentic_stage1_archive, root, "20261206T000000Z", "same", "first")
+        b = pool.submit(second._write_agentic_stage1_archive, root, "20261206T000000Z", "same", "second")
+        paths = (a.result(), b.result())
+    assert paths[0] != paths[1]
+    assert {p.read_text(encoding="utf-8") for p in paths} == {"first", "second"}
+
+
+@pytest.mark.parametrize("busy,expected,calls", [
+    ({8001}, 8002, [8001, 8002]),
+    ({8001, 8002, 8003}, 8004, [8001, 8002, 8003, 8004]),
+    (set(range(8001, 8034)), 49152, list(range(8001, 8034)) + [0]),
+    ({65534, 65535}, 49152, [65534, 65535, 0]),
+    ({65535}, 49152, [65535, 0]),
+])
+def test_sequential_fallback_skips_busy_ports_and_retains_dynamic_allocation(
+        monkeypatch, tmp_path, busy, expected, calls):
+    from types import SimpleNamespace
+    mod = load_module(monkeypatch, tmp_path, port=calls[0], fallback=True)
+    observed = []
+    def bind(host, port):
+        observed.append(port)
+        if port in busy:
+            raise OSError(errno.EADDRINUSE, "synthetic occupied port")
+        return SimpleNamespace(getsockname=lambda: (host, port or 49152))
+    monkeypatch.setattr(mod, "_open_listener_socket", bind)
+    listener = mod._bind_runtime_listener()
+    assert observed == calls
+    assert listener.getsockname()[1] == expected
+    assert mod.RUNTIME_ENDPOINT_STATE["actual_port"] == expected
+    assert mod.RUNTIME_ENDPOINT_STATE["fallback_used"] is True
+
+
+def test_sequential_fallback_does_not_mask_unrelated_socket_errors(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=8001, fallback=True)
+    observed = []
+    def bind(host, port):
+        observed.append(port)
+        if port == 8001:
+            raise OSError(errno.EADDRINUSE, "synthetic occupied port")
+        raise OSError(errno.EINVAL, "synthetic unrelated socket error")
+    monkeypatch.setattr(mod, "_open_listener_socket", bind)
+    with pytest.raises(OSError) as exc:
+        mod._bind_runtime_listener()
+    assert exc.value.errno == errno.EINVAL
+    assert observed == [8001, 8002]
+
+
+def test_sequential_fallback_never_changes_non_loopback_listener(monkeypatch, tmp_path):
+    mod = load_module(monkeypatch, tmp_path, port=8001, fallback=True)
+    from dataclasses import replace
+    monkeypatch.setattr(mod, "CFG", replace(mod.CFG, host="0.0.0.0"))
+    observed = []
+    def bind(host, port):
+        observed.append(port)
+        raise OSError(errno.EADDRINUSE, "synthetic occupied port")
+    monkeypatch.setattr(mod, "_open_listener_socket", bind)
+    with pytest.raises(RuntimeError, match="limited to loopback"):
+        mod._bind_runtime_listener()
+    assert observed == [8001]

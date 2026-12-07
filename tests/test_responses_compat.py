@@ -208,3 +208,234 @@ def test_responses_stream_settles_agentic_turn_on_success_and_failure():
             assert (b"response.failed" if fail else b"response.completed") in b"".join(chunks)
 
         asyncio.run(run())
+
+
+
+@pytest.mark.parametrize("call_id", [None, "", "  ", 42])
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+def test_unlinked_historical_output_is_preserved_without_claiming_execution(call_id, kind):
+    diagnostics = {}
+    text = "useful historical fixture output\nsecond line"
+    messages = compat._messages({
+        "input": [
+            {"type": "message", "role": "user", "content": "original task"},
+            {"type": kind, "id": "item-not-call", "call_id": call_id, "output": text},
+            {"type": "message", "role": "user", "content": "continue"},
+        ],
+    }, diagnostics=diagnostics)
+    assert messages[0]["content"] == "original task"
+    assert messages[-1]["content"] == "continue"
+    assert messages[1]["role"] == "assistant"
+    assert "identity and execution unverified" in messages[1]["content"]
+    assert messages[1]["content"].endswith(text)
+    assert "tool_call_id" not in messages[1]
+    assert diagnostics == {"unlinked_tool_output": 1}
+
+
+def test_opaque_history_limitations_are_reported_without_injecting_payloads():
+    diagnostics = {}
+    chat, _ = compat._chat_body({
+        "previous_response_id": "opaque-private-id",
+        "input": [
+            {"type": "reasoning", "encrypted_content": "opaque-reasoning"},
+            {"type": "compaction", "encrypted_content": "opaque-compaction"},
+            {"type": "item_reference", "id": "opaque-reference"},
+            {"type": "arbitrary-private-type", "data": "opaque-unknown"},
+            {"type": "message", "role": "user", "content": "continue work"},
+        ],
+    }, diagnostics=diagnostics)
+    assert chat["messages"] == [{"role": "user", "content": "continue work"}]
+    assert diagnostics == {
+        "compaction": 1, "item_reference": 1,
+        "unsupported_history_item": 1, "previous_response_id_unresolved": 1,
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_history_limitations_are_available_on_response_headers(stream):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+
+    async def no_auth(_):
+        pass
+
+    async def run(_):
+        return SimpleNamespace(content="ok")
+
+    async def generate(_):
+        yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+
+    class Request:
+        async def json(self):
+            return {"input": [
+                {"type": "item_reference", "id": "private-opaque-id"},
+                {"type": "message", "role": "user", "content": "continue"},
+            ], "stream": stream}
+
+    diagnostics = []
+    jk = SimpleNamespace(
+        APP=FastAPI(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+        KERNEL=SimpleNamespace(run=run, stream=generate),
+        enforce_kernel_auth=no_auth, sanitize_agent_request=lambda x: x,
+        _phase4_executor_context_from_request=lambda _: None,
+        build_stage_system_prompt=lambda *_args: "stage",
+        LOG=SimpleNamespace(warning=lambda *args: diagnostics.append(args)),
+    )
+    compat.register(jk)
+    endpoint = next(route.endpoint for route in jk.APP.routes if route.path == "/v1/responses")
+    response = asyncio.run(endpoint(Request()))
+    assert response.headers["X-Jack-Responses-Limitations"] == "item_reference=1"
+    assert diagnostics == [("Responses history projection limitations: %s", "item_reference=1")]
+    assert "private-opaque-id" not in str(response.headers)
+
+
+
+def test_workspace_lock_advisory_preserves_native_schemas_and_unrelated_tools():
+    body = {
+        "input": "edit fixture",
+        "tools": [
+            {"type": "function", "name": "exec_command", "description": "native shell",
+             "parameters": {"type": "object", "properties": {
+                 "cmd": {"type": "string"}, "shell": {"type": "string"},
+                 "workdir": {"type": "string"}}, "required": ["cmd"]}},
+            {"type": "custom", "name": "apply_patch", "description": "native patch"},
+            {"type": "function", "name": "other", "description": "unchanged",
+             "parameters": {"type": "object"}},
+        ],
+    }
+    original = json.dumps(body)
+    normal, kinds = compat._chat_body(body)
+    locked, locked_kinds = compat._chat_body(body, workspace_locked=True)
+    assert kinds == locked_kinds
+    for i in (0, 1):
+        before = normal["tools"][i]["function"]
+        after = locked["tools"][i]["function"]
+        assert before["parameters"] == after["parameters"]
+        assert after["description"].startswith(before["description"])
+    assert "absolute workdir" in locked["tools"][0]["function"]["description"]
+    assert "Move to" in locked["tools"][1]["function"]["description"]
+    assert locked["tools"][2] == normal["tools"][2]
+    assert json.dumps(body) == original
+
+
+def test_unrelated_exec_contract_and_request_metadata_do_not_enable_advisory():
+    body = {"input": "hello", "workspace_locked": True, "tools": [
+        {"type": "function", "name": "exec_command", "description": "custom contract",
+         "parameters": {"type": "object", "properties": {"input": {"type": "string"}}}},
+        {"type": "custom", "name": "apply_patch", "description": "native patch"},
+    ]}
+    normal, _ = compat._chat_body(body)
+    locked, _ = compat._chat_body(body, workspace_locked=True)
+    assert normal["tools"][0] == locked["tools"][0]
+    assert normal["tools"][1]["function"]["description"].startswith("native patch")
+    assert "Jack operational assistance" in normal["tools"][1]["function"]["description"]
+    assert "Workspace Lock compatibility" not in normal["tools"][1]["function"]["description"]
+    assert "Workspace Lock compatibility" in locked["tools"][1]["function"]["description"]
+
+
+@pytest.mark.parametrize("host_locked", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_responses_advisory_uses_bound_policy_not_body(monkeypatch, host_locked, stream):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.responses import StreamingResponse
+
+    received = []
+
+    async def no_auth(_):
+        pass
+
+    async def run(chat):
+        received.append(chat)
+        return SimpleNamespace(content="ok")
+
+    async def generate(chat):
+        received.append(chat)
+        yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+
+    class Request:
+        async def json(self):
+            return {"input": "continue", "stream": stream,
+                    "workspace_locked": not host_locked,
+                    "tools": [{"type": "custom", "name": "apply_patch", "description": "patch"}]}
+
+    jk = SimpleNamespace(
+        APP=FastAPI(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+        KERNEL=SimpleNamespace(run=run, stream=generate),
+        enforce_kernel_auth=no_auth, sanitize_agent_request=lambda x: x,
+        _phase4_executor_context_from_request=lambda _: None,
+        build_stage_system_prompt=lambda *_args: "stage",
+        _RUNTIME_PATH_POLICY=SimpleNamespace(workspace_enabled=host_locked),
+    )
+    compat.register(jk)
+    endpoint = next(route.endpoint for route in jk.APP.routes if route.path == "/v1/responses")
+
+    async def collect():
+        response = await endpoint(Request())
+        if isinstance(response, StreamingResponse):
+            async for _ in response.body_iterator:
+                pass
+
+    asyncio.run(collect())
+    assert len(received) == 1
+    description = received[0]["tools"][0]["function"]["description"]
+    assert ("Workspace Lock compatibility" in description) is host_locked
+
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked):
+    shell = {"type": "function", "name": "exec_command", "description": "stock shell",
+             "parameters": {"type": "object", "properties": {
+                 "cmd": {"type": "string"}, "shell": {"type": "string"},
+                 "workdir": {"type": "string"}, "login": {"type": "boolean"}}, "required": ["cmd"]}}
+    patch = {"type": "custom", "name": "apply_patch", "description": "stock patch"}
+    unrelated = {"type": "function", "name": "write_stdin", "description": "native process",
+                 "parameters": {"type": "object"}}
+    body = {"input": "edit fixture", "tools": [shell, patch, unrelated]}
+    original = json.dumps(body)
+    chat, kinds = compat._chat_body(body, workspace_locked=locked)
+    assert kinds == {"exec_command": "function", "apply_patch": "custom", "write_stdin": "function"}
+    first, second, third = [item["function"] for item in chat["tools"]]
+    assert first["parameters"] == shell["parameters"]
+    assert first["description"].startswith(shell["description"])
+    assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in first["description"]
+    assert "Use Bash exclusively" not in first["description"]
+    assert "Set login to false." not in first["description"]
+    assert second["description"].startswith(patch["description"])
+    assert "context mismatch" in second["description"]
+    assert "two consecutive similar failures" in second["description"]
+    assert "never bypass a denied target" in second["description"]
+    assert second["parameters"] == {"type": "object", "properties": {"input": {"type": "string"}},
+                                    "required": ["input"], "additionalProperties": False}
+    assert third == {"name": "write_stdin", "description": "native process",
+                     "parameters": {"type": "object"}}
+    assert json.dumps(body) == original
+    assert ("Workspace Lock compatibility" in first["description"]) is locked
+    assert ("Workspace Lock compatibility" in second["description"]) is locked
+    again, _ = compat._chat_body(body, workspace_locked=locked)
+    assert again == chat
+
+
+def test_operational_assistance_does_not_annotate_unrelated_same_name_contracts():
+    chat, _ = compat._chat_body({"tools": [
+        {"type": "function", "name": "exec_command", "description": "different contract",
+         "parameters": {"type": "object", "properties": {"cmd": {"type": "array"},
+             "shell": {"type": "string"}, "workdir": {"type": "string"}}}},
+        {"type": "function", "name": "apply_patch", "description": "structured patch",
+         "parameters": {"type": "object"}}
+    ]}, workspace_locked=True)
+    assert [item["function"]["description"] for item in chat["tools"]] == [
+        "different contract", "structured patch"]
+
+
+def test_shell_guidance_does_not_invent_login_parameter():
+    shell = {"type": "function", "name": "exec_command", "description": "stock shell",
+             "parameters": {"type": "object", "properties": {
+                 "cmd": {"type": "string"}, "shell": {"type": "string"},
+                 "workdir": {"type": "string"}}, "required": ["cmd"]}}
+    chat, _ = compat._chat_body({"tools": [shell]})
+    function = chat["tools"][0]["function"]
+    assert function["parameters"] == shell["parameters"]
+    assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in function["description"]
+    assert "Set login to false." not in function["description"]

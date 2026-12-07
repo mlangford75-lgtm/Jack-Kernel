@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import tomllib
 
 import jack_agent_connections as connections
 
@@ -111,6 +112,7 @@ def test_agent_environment_does_not_inherit_jack_backend_secrets(monkeypatch):
 
 
 def test_discovery_reports_only_installed_commands(monkeypatch, tmp_path):
+    monkeypatch.setattr(connections, "_registered_codex_executable", lambda: None)
     executable = str(tmp_path / "pi")
     monkeypatch.setattr(connections.shutil, "which",
                         lambda name: executable if name == "pi" else None)
@@ -140,7 +142,9 @@ def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
         "jack-test", "lane-test", "127.0.0.1", 8123, "jack-test-model")
     seen = []
 
-    def run(args, *, cwd, env, check):
+    def run(args, *, cwd, env, check, **kwargs):
+        assert kwargs == ({"creationflags": connections.subprocess.CREATE_NEW_CONSOLE}
+                          if connections.os.name == "nt" else {})
         assert cwd == workspace
         assert not check
         assert env["JACK_PI_JACK_TOKEN"] == "selected-token"
@@ -173,3 +177,626 @@ def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
     assert settings.read_bytes() == b'{"preserve":true}'
     for root in seen:
         assert not root.exists()
+
+
+def test_verified_context_window(monkeypatch, manifest):
+    monkeypatch.setattr(connections, "_identity_request", lambda *args: identity(
+        runtime_identity={"context_policy": {"context_length": 131072}}))
+    assert connections.verify_runtime(manifest, "").context_window == 131072
+
+
+@pytest.mark.parametrize("bad", [True, -1, 0, "131072", None])
+def test_invalid_context_is_not_invented(monkeypatch, manifest, bad):
+    monkeypatch.setattr(connections, "_identity_request", lambda *args: identity(
+        runtime_identity={"context_policy": {"context_length": bad}}))
+    assert connections.verify_runtime(manifest, "").context_window is None
+
+
+@pytest.mark.parametrize("token", ["", "only-selected-token"])
+@pytest.mark.parametrize("host,authority", [
+    ("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")])
+def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, authority):
+    workspace = tmp_path / "work space"
+    workspace.mkdir()
+    existing = tmp_path / "personal codex"
+    existing.mkdir()
+    personal = existing / "config.toml"
+    personal.write_bytes(b'model = "personal"')
+    executable = tmp_path / "codex.exe"
+    executable.touch()
+    monkeypatch.setenv("CODEX_HOME", str(existing))
+    monkeypatch.setenv("CODEX_API_KEY", "ambient")
+    monkeypatch.setenv("OPENAI_API_KEY", "cloud-secret")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("JACK_BACKEND_API_KEY", "backend-secret")
+    monkeypatch.setenv("JACK_PI_CONTROL_TOKEN", "worker-secret")
+    monkeypatch.setenv("JACK_CODEX_API_TOKEN", "ambient-jack-secret")
+    monkeypatch.setenv("HTTPS_PROXY", "https://example.invalid")
+    runtime = connections.LocalRuntime(
+        "jack-test", "lane-test", host, 8123, 'model "quoted" \\ unicode Ω', 131072)
+    homes = []
+
+    def run(args, *, cwd, env, check, **kwargs):
+        if "debug" in args:
+            assert "JACK_CODEX_API_TOKEN" not in env
+            return SimpleNamespace(returncode=0, stdout='{"models":[]}')
+        if connections.os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            assert kwargs == {"creationflags": connections.subprocess.CREATE_NEW_CONSOLE}
+            assert args[1:] == ["-NoProfile", "-Command", connections._CODEX_CONSOLE_SCRIPT]
+            assert env["JACK_HARNESS_EXECUTABLE"] == str(executable.resolve())
+            # Parse Windows argv using the OS parser, not a POSIX shell.
+            parse = ctypes.windll.shell32.CommandLineToArgvW
+            parse.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+            parse.restype = ctypes.POINTER(wintypes.LPWSTR)
+            count = ctypes.c_int()
+            argv = parse("codex " + env["JACK_HARNESS_ARGUMENTS"], ctypes.byref(count))
+            assert argv
+            try:
+                args = [str(executable.resolve()), *[argv[i] for i in range(1, count.value)]]
+            finally:
+                free = ctypes.windll.kernel32.LocalFree
+                free.argtypes = [ctypes.c_void_p]
+                free.restype = ctypes.c_void_p
+                free(argv)
+        else:
+            assert not kwargs
+        assert args[0] == str(executable.resolve())
+        assert cwd == workspace and not check
+        assert all(a == "-c" for a in args[1::2])
+        # Parse CLI overrides as actual TOML, including model escaping.
+        config = tomllib.loads("\n".join(args[2::2]))
+        provider = config["model_providers"][config["model_provider"]]
+        assert provider["base_url"] == f"http://{authority}:8123/v1"
+        assert provider["wire_api"] == "responses"
+        assert not provider["supports_websockets"]
+        assert not provider["requires_openai_auth"]
+        assert config["model"] == runtime.model
+        assert config["model_context_window"] == 131072
+        assert config["web_search"] == "disabled"
+        assert config["features"]["plugins"] is False
+        if connections.os.name == "nt":
+            assert config["windows"]["sandbox"] == "unelevated"
+        else:
+            assert "windows" not in config
+        assert "approval_policy" not in config
+        assert "sandbox_mode" not in config
+        assert not {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY",
+                    "JACK_BACKEND_API_KEY", "JACK_PI_CONTROL_TOKEN", "HTTPS_PROXY"} & env.keys()
+        assert "127.0.0.1" in env["NO_PROXY"]
+        if token:
+            assert env["JACK_CODEX_API_TOKEN"] == token
+            assert provider["env_key"] == "JACK_CODEX_API_TOKEN"
+            assert token not in " ".join(args)
+        else:
+            assert "JACK_CODEX_API_TOKEN" not in env and "env_key" not in provider
+        home = Path(env["CODEX_HOME"])
+        assert home != existing and home.is_dir()
+        assert token == "" or token not in (home / "config.toml").read_text()
+        assert not (home / "auth.json").exists()
+        homes.append(home)
+        return SimpleNamespace(returncode=17)
+
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    assert connections.launch_codex(connections.AgentInstallation(
+        "Codex CLI", str(executable)), runtime, workspace, token) == 17
+    assert personal.read_bytes() == b'model = "personal"'
+    assert all(not home.exists() for home in homes)
+
+
+def test_codex_unknown_context_and_remote_endpoint():
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    args = connections._codex_overrides(runtime, "jack_test", "")
+    assert not any("model_context_window" in arg for arg in args)
+    remote = connections.LocalRuntime("r", "l", "example.org", 8001, "jack")
+    with pytest.raises(ValueError):
+        connections._codex_overrides(remote, "jack_test", "token")
+
+
+def test_codex_npm_shim_uses_node_without_shell(monkeypatch, tmp_path):
+    shim = tmp_path / "codex.cmd"
+    shim.touch()
+    entry = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    node = tmp_path / "node.exe"
+    node.touch()
+    monkeypatch.setattr(connections.shutil, "which",
+                        lambda name: str(node) if name == "node.exe" else None)
+    assert connections._codex_command(connections.AgentInstallation(
+        "Codex CLI", str(shim))) == [str(node.resolve()), str(entry.resolve())]
+    entry.unlink()
+    with pytest.raises(ValueError):
+        connections._codex_command(connections.AgentInstallation("Codex CLI", str(shim)))
+
+
+def test_codex_cleanup_after_failed_launch(monkeypatch, tmp_path):
+    executable = tmp_path / "codex.exe"
+    executable.touch()
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    homes = []
+    def fail(args, *, cwd, env, check, **kwargs):
+        homes.append(Path(env["CODEX_HOME"]))
+        raise OSError("test launch failure")
+    monkeypatch.setattr(connections.subprocess, "run", fail)
+    with pytest.raises(OSError):
+        connections.launch_codex(connections.AgentInstallation(
+            "Codex CLI", str(executable)), runtime, tmp_path, "")
+    assert homes and not homes[0].exists()
+
+
+
+def test_codex_registered_package_discovery(monkeypatch, tmp_path):
+    root = tmp_path / "Windows"
+    shell = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    shell.parent.mkdir(parents=True)
+    shell.touch()
+    installed = tmp_path / "registered package"
+    binary = installed / "app" / "resources" / "codex.exe"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    monkeypatch.setenv("SystemRoot", str(root))
+    monkeypatch.setenv("JACK_CODEX_QUAL_TOKEN", "secret")
+    def run(args, **kwargs):
+        assert args[0] == str(shell)
+        assert "Get-AppxPackage" in args[-1]
+        assert "JACK_CODEX_QUAL_TOKEN" not in kwargs["env"]
+        return SimpleNamespace(returncode=0, stdout=str(installed) + "\n")
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    assert connections._registered_codex_executable() == str(binary)
+
+
+def test_codex_cleanup_retry_and_residue(monkeypatch, tmp_path, capsys):
+    home = tmp_path / "locked-home"
+    home.mkdir()
+    calls = []
+    class Locked:
+        name = str(home)
+        def cleanup(self):
+            calls.append(1)
+            raise PermissionError("fixture lock")
+    monkeypatch.setattr(connections.tempfile, "TemporaryDirectory",
+                        lambda **kwargs: Locked())
+    monkeypatch.setattr(connections.time, "sleep", lambda delay: None)
+    with connections._codex_session_home() as actual:
+        assert actual == home
+    assert len(calls) == 5
+    assert home.exists()
+    assert str(home) in capsys.readouterr().err
+
+
+
+def test_discovery_probes_shared_endpoint_once_and_hides_stale(monkeypatch, manifest):
+    ready = dict(manifest, status="ready", process_alive=True)
+    stale = dict(ready, runtime_id="old", lane_id="old")
+    dead = dict(ready, process_alive=False)
+    remote = dict(ready, endpoint={"actual_host": "example.org", "actual_port": 8123})
+    calls = []
+
+    def request(host, port, path, token=""):
+        calls.append((host, port, path, token))
+        return identity()
+
+    monkeypatch.setattr(connections, "_identity_request", request)
+    assert connections.discover_live_runtimes(
+        [stale, ready, dead, remote, ready]) == [ready]
+    assert calls == [("127.0.0.1", 8123, "/", "")]
+
+
+def test_managed_runtime_requires_owned_child(monkeypatch, tmp_path, manifest):
+    import json
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    path = tmp_path / "jack-test.json"
+    payload = dict(manifest, lane_id="jack-test", pid=9999, status="ready")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    runtime = connections.LocalRuntime("jack-test", "jack-test",
+                                       "127.0.0.1", 8123, "jack")
+    calls = []
+
+    def advance(delay):
+        payload["pid"] = process.pid
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def verify(item, token):
+        calls.append((item["pid"], token))
+        return runtime
+
+    monkeypatch.setattr(connections.time, "sleep", advance)
+    monkeypatch.setattr(connections, "verify_runtime", verify)
+    assert connections.wait_for_managed_runtime(
+        process, tmp_path, "jack-test", "selected") == runtime
+    assert calls == [(1234, "selected")]
+
+
+def test_managed_runtime_refuses_exited_child(monkeypatch, tmp_path):
+    process = SimpleNamespace(pid=1234, poll=lambda: 1)
+    monkeypatch.setattr(connections, "verify_runtime",
+                        lambda *a: pytest.fail("must not connect"))
+    with pytest.raises(RuntimeError, match="exited"):
+        connections.wait_for_managed_runtime(process, tmp_path, "r", "")
+
+
+@pytest.mark.parametrize("harness", ["Pi", "Codex CLI"])
+@pytest.mark.parametrize("launch_fails", [False, True])
+def test_managed_harness_uses_owned_runtime_and_stops_it(
+        monkeypatch, tmp_path, harness, launch_fails):
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    runtime = connections.LocalRuntime("r", "r", "127.0.0.1", 8124, "jack")
+    events = []
+    installation = connections.AgentInstallation(harness, "stock-agent")
+
+    def popen(command, **kwargs):
+        assert command == ["secured", "--serve"]
+        env = kwargs["env"]
+        assert env["JACK_RUNTIME_ID"] == env["JACK_LANE_ID"]
+        assert env["JACK_RUNTIME_ID"] != "stale"
+        assert env["JACK_RUNTIME_REGISTRY_DIR"] == str(tmp_path)
+        events.append("start")
+        return process
+
+    def ready(child, registry, runtime_id, token):
+        assert child is process
+        assert registry == tmp_path
+        assert token == "selected"
+        events.append("ready")
+        return runtime
+
+    def launch(*args):
+        assert args[0] == installation and args[1] == runtime
+        events.append("harness")
+        if launch_fails:
+            raise OSError("fixture launch failure")
+        return 7
+
+    monkeypatch.setattr(connections.subprocess, "Popen", popen)
+    monkeypatch.setattr(connections, "wait_for_managed_runtime", ready)
+    monkeypatch.setattr(connections, "launch_pi", launch)
+    monkeypatch.setattr(connections, "launch_codex", launch)
+    monkeypatch.setattr(connections, "stop_managed_server",
+                        lambda child: events.append("stop") if child is process
+                        else pytest.fail("unowned child"))
+    def run():
+        return connections.run_managed_harness(
+            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale"},
+            installation, tmp_path, tmp_path, "selected", tmp_path)
+    if launch_fails:
+        with pytest.raises(OSError):
+            run()
+    else:
+        assert run() == 7
+    assert events == ["start", "ready", "harness", "stop"]
+
+
+
+def test_managed_runtime_accepts_verified_windows_redirector_child(
+        monkeypatch, tmp_path, manifest):
+    import json
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    payload = dict(manifest, lane_id="jack-test", pid=4321, status="ready")
+    (tmp_path / "jack-test.json").write_text(json.dumps(payload), encoding="utf-8")
+    runtime = connections.LocalRuntime("jack-test", "jack-test",
+                                       "127.0.0.1", 8123, "jack")
+    ancestry = []
+
+    def direct_child(parent, child):
+        ancestry.append((parent, child))
+        return (parent, child) == (1234, 4321)
+
+    monkeypatch.setattr(connections, "_windows_direct_child", direct_child)
+    monkeypatch.setattr(connections, "verify_runtime",
+                        lambda item, token: runtime)
+    assert connections.wait_for_managed_runtime(
+        process, tmp_path, "jack-test", "selected") == runtime
+    assert ancestry == [(1234, 4321), (1234, 4321)]
+
+
+def test_managed_ownership_rejects_unrelated_and_exited_process(monkeypatch):
+    monkeypatch.setattr(connections, "_windows_direct_child",
+                        lambda parent, child: False)
+    process = SimpleNamespace(pid=1234, poll=lambda: None)
+    assert connections._managed_process_matches(process, 1234)
+    assert not connections._managed_process_matches(process, 4321)
+    assert not connections._managed_process_matches(process, True)
+    assert not connections._managed_process_matches(process, "1234")
+    process.poll = lambda: 0
+    assert not connections._managed_process_matches(process, 1234)
+
+
+
+def test_codex_cleanup_readonly_owned_file(tmp_path):
+    import stat
+    with connections._codex_session_home() as home:
+        pack = home / "pack.idx"
+        pack.write_bytes(b"fixture")
+        pack.chmod(stat.S_IREAD)
+    assert not home.exists()
+
+
+
+def test_codex_catalog_derives_local_identity_and_direct_tools():
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001,
+                                       "local-virtual-model", 65536)
+    template = {
+        "slug": "cloud-model", "display_name": "Cloud",
+        "context_window": 400000, "shell_type": "unified_exec",
+        "apply_patch_tool_type": "freeform", "tool_mode": None,
+        "truncation_policy": {"mode": "tokens", "limit": 10000},
+        "base_instructions": "Installed harness instructions",
+        "upgrade": {"model": "cloud-upgrade"},
+        "supports_search_tool": True, "experimental_supported_tools": ["cloud"],
+    }
+    catalog = connections._codex_local_catalog(
+        {"models": [dict(template, tool_mode="code_mode_only"), template]}, runtime)
+    entry = catalog["models"][0]
+    assert entry["slug"] == entry["display_name"] == runtime.model
+    assert entry["context_window"] == entry["max_context_window"] == 65536
+    assert entry["shell_type"] == "unified_exec"
+    assert entry["apply_patch_tool_type"] == "freeform"
+    assert entry["default_reasoning_level"] is None
+    assert entry["experimental_supported_tools"] == []
+    assert not entry["supports_search_tool"]
+    assert "upgrade" not in entry
+    assert template["slug"] == "cloud-model"
+    assert connections._codex_local_catalog(
+        {"models": [dict(template, tool_mode="code_mode_only")]}, runtime) is None
+
+
+def test_codex_catalog_probe_isolated_and_falls_back(monkeypatch, tmp_path):
+    import json
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack", 8192)
+    template = {"shell_type": "unified_exec", "apply_patch_tool_type": "freeform",
+                "truncation_policy": {"mode": "tokens", "limit": 1000}}
+    calls = []
+
+    def run(args, **kwargs):
+        assert kwargs["cwd"] == tmp_path
+        assert "JACK_CODEX_API_TOKEN" not in kwargs["env"]
+        assert "secret-token" not in args
+        calls.append(args)
+        return SimpleNamespace(returncode=0 if len(calls) == 1 else 1,
+                               stdout=json.dumps({"models": [template]}))
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    args = connections._codex_session_overrides(
+        ["codex"], runtime, "jack_test", "secret-token", tmp_path)
+    assert len(calls) == 2
+    assert not any(arg.startswith("model_catalog_json=") for arg in args)
+    assert (tmp_path / "jack-model-catalog.json").is_file()
+
+
+
+def _codex_shell_hook(**overrides):
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+             "tool_input": {"command": "echo marker"}, "tool_use_id": "call-1",
+             "session_id": "session-1", "turn_id": "turn-1", "cwd": "/workspace"}
+    event.update(overrides)
+    return event
+
+
+def test_codex_hook_preserves_full_released_arguments():
+    import json
+    from Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call
+    event = parse_shell_hook(_codex_shell_hook())
+    arguments = {"cmd": "echo marker", "workdir": "/different",
+                 "shell": "pwsh", "sandbox_permissions": "use_default",
+                 "yield_time_ms": 1000}
+    call = {"id": "call-1", "function": {"name": "exec_command",
+                                       "arguments": json.dumps(arguments)}}
+    actual = reconcile_released_shell_call(event, call)
+    assert actual == arguments
+    assert event.reported_cwd == "/workspace"
+    actual["workdir"] = "/mutated"
+    assert json.loads(call["function"]["arguments"]) == arguments
+
+
+@pytest.mark.parametrize("override", [
+    {"hook_event_name": "PostToolUse"}, {"tool_name": "exec_command"},
+    {"tool_use_id": ""}, {"session_id": None}, {"turn_id": 1},
+    {"cwd": ""}, {"tool_input": {"command": "echo marker", "workdir": "/x"}},
+    {"tool_input": {"command": 1}},
+])
+def test_codex_hook_rejects_unestablished_projection(override):
+    from Codex.hook_contract import parse_shell_hook, HookContractError
+    with pytest.raises(HookContractError):
+        parse_shell_hook(_codex_shell_hook(**override))
+
+
+@pytest.mark.parametrize("call", [
+    {"id": "call-2", "function": {"name": "exec_command", "arguments": {"cmd": "echo marker"}}},
+    {"id": "call-1", "function": {"name": "write_stdin", "arguments": {"cmd": "echo marker"}}},
+    {"id": "call-1", "function": {"name": "exec_command", "arguments": {"cmd": "echo different"}}},
+    {"id": "call-1", "function": {"name": "exec_command", "arguments": "invalid"}},
+])
+def test_codex_hook_rejects_mismatched_released_call(call):
+    from Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call, HookContractError
+    with pytest.raises(HookContractError):
+        reconcile_released_shell_call(parse_shell_hook(_codex_shell_hook()), call)
+
+
+def test_codex_hook_denial_envelope():
+    from Codex.hook_contract import deny_pre_tool_use
+    assert deny_pre_tool_use("Jack policy denied operation") == {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse",
+                               "permissionDecision": "deny",
+                               "permissionDecisionReason": "Jack policy denied operation"}}
+
+
+
+def test_codex_patch_hook_preserves_exact_freeform_payload():
+    from Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call
+    patch = "*** Begin Patch\r\n*** Add File: café.txt\r\n+  text\r\n*** End Patch\r\n"
+    observation = parse_patch_hook(_codex_shell_hook(
+        tool_name="apply_patch", tool_input={"command": patch}))
+    original = {"input": patch}
+    call = {"id": "call-1", "function": {"name": "apply_patch",
+                                       "arguments": original}}
+    actual = reconcile_released_patch_call(observation, call)
+    assert actual == original
+    actual["input"] = "changed"
+    assert original["input"] == patch
+    assert observation.reported_cwd == "/workspace"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"hook_event_name": "PostToolUse"}, {"tool_name": "Bash"},
+    {"tool_use_id": ""}, {"session_id": None}, {"turn_id": 1},
+    {"cwd": ""}, {"tool_input": {"input": "patch"}},
+    {"tool_input": {"command": 1}},
+])
+def test_codex_patch_hook_rejects_unestablished_projection(overrides):
+    from Codex.hook_contract import parse_patch_hook, HookContractError
+    event = _codex_shell_hook(tool_name="apply_patch")
+    event.update(overrides)
+    with pytest.raises(HookContractError):
+        parse_patch_hook(event)
+
+
+@pytest.mark.parametrize("call", [
+    {"id": "wrong", "function": {"name": "apply_patch", "arguments": {"input": "patch"}}},
+    {"id": "call-1", "function": {"name": "exec_command", "arguments": {"input": "patch"}}},
+    {"id": "call-1", "function": {"name": "apply_patch", "arguments": {"input": "patch\n"}}},
+    {"id": "call-1", "function": {"name": "apply_patch", "arguments": "invalid"}},
+])
+def test_codex_patch_hook_rejects_mismatched_release(call):
+    from Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call, HookContractError
+    observation = parse_patch_hook(_codex_shell_hook(
+        tool_name="apply_patch", tool_input={"command": "patch"}))
+    with pytest.raises(HookContractError):
+        reconcile_released_patch_call(observation, call)
+
+
+
+def test_owned_foreground_mode_is_explicit_and_not_forwarded(monkeypatch, tmp_path):
+    import os
+    executable = tmp_path / "codex.exe"
+    executable.touch()
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    monkeypatch.setenv("JACK_CODEX_OWNED_SESSION", "1")
+    monkeypatch.setattr(connections.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("unowned fallback"))
+    calls = []
+
+    def owned(command, cwd, env):
+        assert "JACK_CODEX_OWNED_SESSION" not in env
+        assert cwd == tmp_path
+        assert command[1:] == ["-NoProfile", "-Command", connections._CODEX_CONSOLE_SCRIPT]
+        assert env["JACK_HARNESS_EXECUTABLE"] == str(executable.resolve())
+        calls.append(command)
+        return 7
+
+    monkeypatch.setattr(connections, "_run_owned_codex_foreground", owned)
+    installation = connections.AgentInstallation("Codex CLI", str(executable))
+    if os.name == "nt":
+        assert connections.launch_codex(installation, runtime, tmp_path, "") == 7
+        assert len(calls) == 1
+    else:
+        with pytest.raises(RuntimeError, match="require Windows"):
+            connections.launch_codex(installation, runtime, tmp_path, "")
+        assert not calls
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_owned_foreground_always_attempts_scope_settlement(monkeypatch, tmp_path, interrupt):
+    from Codex import windows_session_scope
+
+    events = []
+
+    class Process:
+        def wait(self):
+            events.append("wait")
+            if interrupt:
+                raise KeyboardInterrupt
+            return 7
+
+    class Scope:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *exc):
+            events.append("close")
+
+        def launch_foreground(self, command, *, cwd, env):
+            assert command == ["stock-codex"]
+            events.append("launch")
+            return Process()
+
+        def settle_foreground(self, process, report):
+            events.append("settle")
+            report.update(owned_scope_forced_teardown=False,
+                          owned_scope_members_after_close=0)
+
+    monkeypatch.setattr(windows_session_scope, "WindowsSessionScope", Scope)
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            connections._run_owned_codex_foreground(["stock-codex"], tmp_path, {})
+    else:
+        assert connections._run_owned_codex_foreground(["stock-codex"], tmp_path, {}) == 7
+    assert events == ["enter", "launch", "wait", "settle", "close"]
+
+
+
+@pytest.mark.parametrize("failure", ["existing", "write", "serialization"])
+def test_optional_codex_catalog_failure_preserves_local_inference(monkeypatch, tmp_path, capsys, failure):
+    import json
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack", 8192)
+    template = {"shell_type": "unified_exec", "apply_patch_tool_type": "freeform",
+                "truncation_policy": {"mode": "tokens", "limit": 1000}}
+    calls = []
+
+    def run(args, **kwargs):
+        assert "JACK_CODEX_API_TOKEN" not in kwargs["env"]
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"models": [template]}))
+
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    path = tmp_path / "jack-model-catalog.json"
+    if failure == "existing":
+        path.write_text("untrusted existing catalog", encoding="utf-8")
+    elif failure == "write":
+        original = Path.open
+
+        def open_file(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("private-fixture-path")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_file)
+    else:
+        def fail(*args, **kwargs):
+            raise ValueError("private-fixture-value")
+
+        monkeypatch.setattr(connections.json, "dump", fail)
+
+    args = connections._codex_session_overrides(
+        ["codex"], runtime, "jack_test", "selected-token", tmp_path)
+    assert args == connections._codex_overrides(runtime, "jack_test", "selected-token")
+    assert len(calls) == 1
+    assert not any(arg.startswith("model_catalog_json=") for arg in args)
+    assert "using native fallback metadata" in capsys.readouterr().out
+    if failure == "existing":
+        assert path.read_text(encoding="utf-8") == "untrusted existing catalog"
+
+
+
+def test_windows_codex_console_uses_fixed_source_and_private_environment(monkeypatch):
+    monkeypatch.setattr(connections.shutil, "which", lambda name: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+    command = [r"C:\Program Files\codex.exe", "-c", 'model="quoted $name; $(other)"', ""]
+    env = {"JACK_CODEX_API_TOKEN": "private-fixture-token", "CODEX_HOME": "session"}
+    args, wrapped = connections._windows_codex_console(command, env)
+    assert args[1:] == ["-NoProfile", "-Command", connections._CODEX_CONSOLE_SCRIPT]
+    assert wrapped["JACK_HARNESS_EXECUTABLE"] == command[0]
+    assert wrapped["JACK_HARNESS_ARGUMENTS"] == connections.subprocess.list2cmdline(command[1:])
+    assert wrapped["JACK_CODEX_API_TOKEN"] == env["JACK_CODEX_API_TOKEN"]
+    assert env == {"JACK_CODEX_API_TOKEN": "private-fixture-token", "CODEX_HOME": "session"}
+    assert "private-fixture-token" not in " ".join(args)
+    assert "private-fixture-token" not in wrapped["JACK_HARNESS_ARGUMENTS"]
+    assert command[2] not in args[-1]
+    assert "Remove-Item Env:JACK_HARNESS_EXECUTABLE,Env:JACK_HARNESS_ARGUMENTS" in args[-1]
+    assert "$start.UseShellExecute = $false" in args[-1]
+
+
+def test_windows_codex_console_missing_shell_is_explicit(monkeypatch):
+    monkeypatch.setattr(connections.shutil, "which", lambda name: None)
+    with pytest.raises(ValueError, match="PowerShell launcher is unavailable"):
+        connections._windows_codex_console(["codex"], {})
