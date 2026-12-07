@@ -1,4 +1,4 @@
-"""Optional Agentic continuations preserve the last completed draft on empty SSE."""
+"""Translation fallback preserves completed work; ordinary memory is single-pass."""
 import asyncio
 import importlib.util
 import sys
@@ -10,9 +10,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load(monkeypatch, tmp_path):
+def load(monkeypatch, tmp_path, profile="translated"):
     monkeypatch.setenv("JACK_REASONING_LEVEL", "agentic")
-    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "exhaustive")
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", profile)
     monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
     monkeypatch.setenv("JACK_BACKEND_PROFILE", "lmstudio")
     monkeypatch.setenv("JACK_LOOP_DETECTOR", "0")
@@ -55,30 +55,9 @@ def test_optional_stage1_empty_followup_preserves_completed_draft(monkeypatch, t
     asyncio.run(run())
 
 
-def test_combined_review_preserves_initial_draft_on_empty_stream(monkeypatch, tmp_path):
-    async def run():
-        k = load(monkeypatch, tmp_path)
-        class Backend:
-            def __init__(self):
-                self.calls = 0
-            async def chat_stream(self, **kwargs):
-                self.calls += 1
-                yield response("Initial draft" if self.calls == 1 else None)
-        b = Backend()
-        kernel = k.JackQwenKernel(b, k.CFG)
-        packets = [p async for p in kernel._run_stage_streamed(
-            [{"role": "user", "content": "Build clock"}], "",
-            "extended_initial", {}, append=False)]
-        results = [p["data"] for p in packets if p["kind"] == "result"]
-        assert len(results) == 1
-        assert results[0]["choices"][0]["message"]["content"] == "Initial draft"
-        assert b.calls == 3
-    asyncio.run(run())
-
-
 def test_single_pass_stage2_returns_completed_memory_without_review(monkeypatch, tmp_path):
     async def run():
-        k = load(monkeypatch, tmp_path)
+        k = load(monkeypatch, tmp_path, profile="balanced")
         assert not hasattr(k.CFG, "agentic_stage2_final_review")
         class Backend:
             def __init__(self):

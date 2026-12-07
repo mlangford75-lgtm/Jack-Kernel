@@ -18,8 +18,8 @@ def _tool(name):
     return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
 
 
-def _call(name, arguments):
-    return {"id": "inspection", "type": "function",
+def _call(name, arguments, call_id="inspection"):
+    return {"id": call_id, "type": "function",
             "function": {"name": name, "arguments": json.dumps(arguments)}}
 
 
@@ -138,7 +138,7 @@ def test_kernel_advertises_only_readonly_architect_tools(monkeypatch, tmp_path, 
         if streamed:
             packets = [p async for p in kernel._run_stage_streamed(
                 h, "", "coder_planner", {}, tools=offered,
-                tool_choice="required", append=False)]
+                tool_choice="auto", append=False)]
             assert any(p["kind"] == "result" for p in packets)
         else:
             result = await kernel._run_stage(
