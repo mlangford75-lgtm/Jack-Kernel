@@ -140,6 +140,10 @@ Observability is not authority, evidence is not authority, a port is not identit
 
 ## Deterministic security
 
+![Jack Kernel deterministic security — 16 key protections explained in plain English](assets/security/security-protections.svg)
+
+[Full-size security infographic](assets/security/security-protections.svg) · [Plain-English security guide](docs/security/SECURITY_PROTECTIONS.md)
+
 Jack's secured startup composes the following host-owned controls:
 
 | Subsystem | Responsibility |
