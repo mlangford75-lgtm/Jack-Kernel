@@ -32,7 +32,7 @@ Historical acceptance/build evidence is preserved under `Documentation/Orchestra
 - Python 3
 - A supported OpenAI-compatible backend with a model loaded
 
-The current validated development/release baseline is **Python 3.14.6**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
+The pinned qualification baseline is **Python 3.14.6**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
 
 **Recommended fresh-clone setup (PowerShell, from the repository root):**
 
@@ -54,7 +54,7 @@ The runtime requirements pin FastAPI, Uvicorn, and HTTPX; `requirements-test.txt
 .\start.bat
 ```
 
-Default agent-facing endpoint:
+Preferred agent-facing endpoint (verify the actual listener if fallback is enabled):
 
 ```text
 http://127.0.0.1:8001/v1
@@ -92,7 +92,7 @@ Restart Pi or reload its extensions. The provider extension obtains the effectiv
 
 ## 5. Optional Orchestration Gateway v2 worker bridge
 
-Stop Primary Pi, then install the current validated run-bound control bridge:
+Stop Primary Pi, then install the run-bound control bridge from your checked-out revision:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Pi\install-pi-control-bridge-v2.ps1"
@@ -155,25 +155,17 @@ The private Primary-Pi bridge remains separately authenticated. Supervisory clie
 
 ## 9. Regression checks
 
-Representative checks include:
+Use the repository-local environment:
 
 ```powershell
-py -3 -m py_compile jack_kernel.py
+.\run-tests.bat
+.\.venv\Scripts\python.exe -m py_compile jack_kernel.py
 node tests\pi_control_bridge_v2_harness.mjs
-py -3 -m pytest -q tests\test_surgical_regressions.py
 ```
 
-Additional project regression tests remain under `tests/`.
+Node is required for the independent Pi bridge harnesses. A successful compile is not runtime qualification.
 
-Historical Phase-6 validation evidence (not the current full-suite baseline):
-
-- Consequence Gate targeted regression: **37/37 PASS**;
-- Authority & Security Ledger targeted regression: **18/18 PASS**;
-- complete Python regression suite: **431/431 PASS**;
-- Pi harnesses: **7/7 PASS**;
-- runtime compilation: **PASS**.
-
-See `CURRENT_SECURITY_STATUS.md` for exact checkpoint identities. The post-PR #46 clean Windows baseline passed **527 Python tests**; that is a later regression result, not a new Phase 8 validation tag.
+For the accepted December 7 baseline, [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) reported 2,605 passes and 105 inherited failing identities, with no new failing identities relative to its preceding Main. See [Current Security Status](CURRENT_SECURITY_STATUS.md) for the exact qualification scope. Earlier clean Phase-6 and post-PR #46 counts remain historical evidence, not today's full-suite expectations.
 
 ## 10. Multi-endpoint runtime lanes
 
@@ -339,7 +331,7 @@ Current user-facing documentation:
 
 - `README.md` — project front door and architecture map.
 - `GETTING_STARTED.md` — installation and operation.
-- `CURRENT_SECURITY_STATUS.md` — current validated security state.
+- [Current Security Status](CURRENT_SECURITY_STATUS.md) — current implemented controls and scoped qualification evidence.
 - [Original plain-English guide](Documentation/Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) — historical reference, not current operating instructions.
 
 Active orchestration documentation:

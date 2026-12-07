@@ -27,7 +27,7 @@ Later merged maintenance includes PR #45 (Agentic tool-resume correction), PR #4
 
 The immutable Phase-8 tag remains pinned to the CI-validated closure commit above. The historical post-freeze publication commit documented above did not move the tag or redefine Phase-8 runtime behavior.
 
-**Phase 9A: RESEARCH CLOSED (not a validated security phase).** At the October 14 research closure, Phase 9B enforcement was not implemented or merged. It was subsequently merged in PR #173 and extended through the accepted audit and integration campaigns (#183/#184). Selected Policy Integrity and Diagnostic Privacy are also implemented. See the current status for exact qualification limits. The [separate Phase-9A checkpoint](../../docs/security/SECURITY_LAYER_PHASE9A_RESEARCH_CHECKPOINT_2026-10-14.md) records experiments, limitations, and unresolved differences. Phase 8 remains the last fully validated/frozen phase.
+**Phase 9A: RESEARCH CLOSED (not a validated security phase).** At the October 14 research closure, Phase 9B enforcement was not implemented or merged. Selected Phase 9B enforcement is now implemented and was exercised through the accepted audit and integration campaigns (#183/#184). Selected Policy Integrity and Diagnostic Privacy are also implemented. See the current status for exact qualification limits. The [separate Phase-9A checkpoint](../../docs/security/SECURITY_LAYER_PHASE9A_RESEARCH_CHECKPOINT_2026-10-14.md) records experiments, limitations, and unresolved differences. Phase 8 remains the last fully validated/frozen phase.
 
 ## Governing security architecture
 
