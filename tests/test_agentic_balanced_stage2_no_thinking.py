@@ -204,7 +204,7 @@ def test_agentic_submenu_selects_and_persists_profile(monkeypatch, tmp_path, cho
     k = load(monkeypatch, tmp_path, profile=None)
     cfg = dict(k.CLI_DEFAULTS)
     assert cfg["agentic_profile"] == "balanced"
-    answers = iter(["6", choice] + ([""] if profile == "translated" else []))
+    answers = iter(["5", choice] + ([""] if profile == "translated" else []))
     monkeypatch.setattr(k, "_cli_input", lambda *_a, **_kw: next(answers))
     k._run_transactional_editor(k._edit_reasoning, cfg)
     assert cfg["reasoning_level"] == "Local Agentic (Preserve Thinking)"
@@ -215,7 +215,7 @@ def test_agentic_submenu_selects_and_persists_profile(monkeypatch, tmp_path, cho
     from contextlib import redirect_stdout
     output = StringIO()
     with redirect_stdout(output):
-        answers_again = iter(["6", choice] + ([""] if profile == "translated" else []))
+        answers_again = iter(["5", choice] + ([""] if profile == "translated" else []))
         monkeypatch.setattr(k, "_cli_input", lambda *_a, **_kw: next(answers_again))
         k._run_transactional_editor(k._edit_reasoning, dict(k.CLI_DEFAULTS))
     menu = output.getvalue()
@@ -234,7 +234,7 @@ def test_agentic_submenu_escape_rolls_back(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, profile=None)
     cfg = dict(k.CLI_DEFAULTS)
     original = dict(cfg)
-    answers = iter(["6"])
+    answers = iter(["5"])
     def input_or_escape(*_args, **_kwargs):
         try:
             return next(answers)

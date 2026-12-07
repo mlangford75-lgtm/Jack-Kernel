@@ -1,7 +1,6 @@
 """P-2/P-3 evidence: actual backend request construction, no model or network.
 
 MockTransport captures the exact request after projection and serialization.
-The tail projection is a comparison only, not an inference or authority change.
 Timing is informational; no arbitrary performance threshold.
 """
 from __future__ import annotations
@@ -35,18 +34,6 @@ def compare(left, right):
         "matched_message_json_bytes": sum(len(wire_bytes(m)) for m in left[:matched]),
         "first_changed_index": matched if matched < min(len(left), len(right)) else None,
     }
-
-
-def hypothetical_tail(messages):
-    """Offline candidate only; never dispatched to a provider."""
-    result = copy.deepcopy(messages)
-    prefix, separator, spec = result[0]["content"].partition(
-        "JACK CODER DEVELOPER SPEC SHEET"
-    )
-    assert separator and result[-1]["role"] == "user"
-    result[0]["content"] = prefix.rstrip()
-    result.insert(-1, {"role": "assistant", "content": separator + spec})
-    return result
 
 
 async def mock_backend(k, received):
@@ -130,12 +117,11 @@ def test_p2_three_turn_coder_wire_prefix_evidence(monkeypatch, tmp_path, mode, s
     comparisons = []
     for i in (1, 2):
         actual = compare(wires[i - 1], wires[i])
-        tail = compare(hypothetical_tail(wires[i - 1]), hypothetical_tail(wires[i]))
         probe = reports[i]["same_stage"]
         assert actual["first_changed_index"] == 0
         assert probe["relation"] == "first_message_changed"
         comparisons.append({
-            "turn": i + 1, "actual": actual, "offline_tail_candidate": tail,
+            "turn": i + 1, "actual": actual,
             "byte_probe": probe,
         })
     print("P2_WIRE_EVIDENCE " + json.dumps({
