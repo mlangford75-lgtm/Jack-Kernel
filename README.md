@@ -1,4 +1,4 @@
-# Jack Kernel — The Harness for the Harness
+# Jack Kernel — Programmable Cognition, Deterministic Control
 
 **Probabilistic cognition may propose, but deterministic software must dispose.**
 
