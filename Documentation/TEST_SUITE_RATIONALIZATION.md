@@ -16,3 +16,9 @@ The original versions remain available at the pinned baseline. No blanket skippi
 ## Qualification gate
 
 Compare exact baseline and candidate collected node IDs and failing node IDs. Verify all retained failures remain visible, investigate any new failures, and do not represent retired stale assertions as security improvements. Confirm the same pinned Python/dependency environment, clean Windows bootstrap, and all independent security/portability/Pi checks. Do not merge solely because fewer tests run. The earlier #169 reconciliation remains historical supporting work; this candidate starts from current Main and does not merge that old branch.
+
+## Batch 2 — retired-mode qualification and Architect authority
+
+- Relocate 25 legacy-only files byte-for-byte to `legacy_tests/`, outside default collection. Retain both direct shared streaming tests. Legacy code and environment aliases remain unchanged; the legacy suite must be run explicitly when qualifying those modes.
+- Consolidate three contradictory Architect files into one current behavioral suite covering structured read-only authority, profile reasoning, actual transport, untrusted protocol exclusion, historical data and independent Coder authority. Preserve authenticated same-stage read results in history isolation. Update focused workflow references.
+- The prior Main CI log [47758661405](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/47758661405) has 105 distinct failures across 11 files. None was in the relocated legacy-only files. This is a scope reduction, not a claim that failures were fixed. Candidate collection and execution remain pending.
