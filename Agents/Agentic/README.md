@@ -7,4 +7,4 @@
 | Thorough | Thinking on | Thinking on |
 | Translated | Thinking on plus translation continuation | Thinking on |
 
-Stage 2 distills working knowledge without tool or answer authority. Jack preserves the completed response and authenticates evidence. See the [current runtime summary](../../README.md#agents-and-reasoning).
+Stage 2 distills working knowledge without tool or answer authority. Jack preserves the completed response and authenticates evidence. See the [current runtime summary](../../Documentation/CURRENT_RUNTIME_ARCHITECTURE.md#agent-selections-option-3).
