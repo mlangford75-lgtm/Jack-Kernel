@@ -23,7 +23,7 @@ See [Agents](../Agents/README.md). X-High is default; Low is disabled. Agentic F
 | Security Center and StreamingIRQ guides | Current operator policy; old frozen security records remain historical |
 | Orchestration Gateway v2 and Pi worker guides | Optional control-plane contract; historical bridge digests are not current identity |
 | September 2026 four release DOCX documents | Historical design: retired XML memory and TAS topology, old setup, old qualification claims |
-| November 17 Agentic specification/whitepaper | Dated research, superseded where current source differs |
+| Dated Agentic architecture papers | Historical research, superseded where current source differs; obsolete test runs removed from current documentation |
 | Original two orchestration PNGs | Historical deployment diagrams, not full product architecture |
 
-Historical records retain their original content and bytes. This reconciliation is a documentation review, not a new runtime qualification or exhaustive review of every research/test artifact.
+Retained historical records preserve their original substantive content; removed obsolete demonstrations and reports remain in Git history. This reconciliation is a documentation review, not a new runtime qualification or exhaustive review of every research/test artifact.

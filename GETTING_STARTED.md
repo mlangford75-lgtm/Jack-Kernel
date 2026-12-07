@@ -24,7 +24,7 @@ For the current orchestration protocol and compatibility contract, read `Documen
 
 For historical supervisor operating patterns (not a qualification of the Codex Desktop connector), read `Documentation/Orchestration/ORCHESTRATOR_INSTRUCTIONS.md`.
 
-Historical acceptance/build evidence is preserved under `Documentation/Orchestration/Historical/` and `Documentation/Historical-Build-Record/`. Historical material is not current runtime identity or security authority merely because it remains available.
+Historical acceptance/build evidence is indexed under `Documentation/Orchestration/Historical/` and `Documentation/Historical-Build-Record/`. Outdated Agentic test runs and experimental operating guides are available through Git history rather than the current checkout. Historical material is not current runtime identity or security authority merely because it remains available.
 
 ## 1. Requirements
 
