@@ -362,9 +362,9 @@ After work:
 [ ] user-facing status reflects current authoritative state
 ```
 
-## 18. Codex Desktop quickstart
+## 18. Historical cloud-supervisor example (not Codex Desktop integration qualification)
 
-Codex Desktop is a reference **cloud-model supervisor**, not an architectural dependency.
+This historical example describes a client using native cloud cognition to supervise Pi through Jack's public orchestration API. It is not evidence that Codex Desktop can be configured and launched with Jack as its inference provider. That Desktop integration remains unqualified; stock Codex CLI inference has a separate [integration guide](../../Codex/README.md).
 
 Its own cognition remains on OpenAI. Its worker-control path is:
 
@@ -428,7 +428,7 @@ settlement -> physical completion
 
 ## 20. Respect Kernel security boundaries
 
-The current Kernel includes cumulative validated security controls through Phase 8 (including the Phase 0–3 release-boundary layer). Treat their deterministic decisions as host-owned boundary state, not as suggestions from the model. Phase 9A research did not introduce runtime-code-integrity enforcement.
+The current Kernel includes the frozen Phase 8 controls and later implemented selected Runtime Code Integrity, Policy Integrity and Diagnostic Privacy. Refer to [current security status](../../CURRENT_SECURITY_STATUS.md) for qualification boundaries. Treat their deterministic decisions as host-owned boundary state, not as suggestions from the model. Phase 9A research did not introduce runtime-code-integrity enforcement.
 
 If Jack withholds output or reports a Kernel security/protocol failure:
 

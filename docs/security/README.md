@@ -6,9 +6,11 @@ These files are historical engineering evidence. Each checkpoint records what ha
 
 ## Current checkpoint
 
+For the December 7 integration milestone and later implemented Policy Integrity and Diagnostic Privacy controls, see the [current status](../../CURRENT_SECURITY_STATUS.md). The records below are dated checkpoints, not the current release qualification.
+
 For present repository truth, read [`../../CURRENT_SECURITY_STATUS.md`](../../CURRENT_SECURITY_STATUS.md).
 
-Current validated security checkpoint:
+Last formally frozen security-phase checkpoint (not the entire current implemented stack):
 
 - **Source Drift Protection**
 - status: **VALIDATED / MERGED / DOCUMENTED / TAGGED / FROZEN**
@@ -26,13 +28,13 @@ The accepted Phase-8E candidate tree and integrated implementation tree are iden
 
 `93771e59ab7f9213d438bc56dbe434961b07c0f4`
 
-## Runtime Code Integrity — Current implemented layer (2026-11-25)
+## Runtime Code Integrity — historical implementation checkpoint (2026-11-25)
 
 Runtime Code Integrity adds **mandatory selected runtime executable-identity enforcement** in the actual secured `--serve` process, composed after Source Drift Protection source authority. There is **no runtime toggle**. This implementation was **merged to `main` through [PR #173](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/173)** at merge commit `6565e08b2e4bd114725b8edea6987880498f3087` (2026-11-25). The new layer checks selected executable bindings, code constants/delegates, modules, and FastAPI dispatch plus actual consequential release/admission boundaries. The host retains narrowly scoped containment only when dependencies have been established; shared security-control corruption withholds dependent public authority.
 
-**Validation classification:** Implemented and **target-qualified**, but **not formally complete / frozen / tagged**. The latest isolated Windows 3.14.6 run [45606058846](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/45606058846) on commit `563d02f682a5213ea7962263477b717e30a152ff` passed **98 targeted tests**, including a real secured-child live HTTP executable-substitution attack. The injected model and shared authentication replacements were blocked before execution. The pre-existing general Coder regression remains unresolved and comprehensive Pi/Windows security closure is not established.
+**Validation classification:** Implemented and **target-qualified**, but **not formally complete / frozen / tagged**. The November 25 isolated Windows 3.14.6 run [45606058846](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/45606058846) on commit `563d02f682a5213ea7962263477b717e30a152ff` passed **98 targeted tests**, including a real secured-child live HTTP executable-substitution attack. The injected model and shared authentication replacements were blocked before execution. The pre-existing general Coder regression remains unresolved and comprehensive Pi/Windows security closure is not established.
 
-**Current-phase evidence (not historical frozen checkpoints):**
+**November 25 implementation evidence (not frozen checkpoints):**
 
 - [Runtime Code Integrity-A live authority map](PHASE9B_A_CURRENT_RUNTIME_AUTHORITY_MAP_2026-11-25.md)
 - [Runtime Code Integrity-B executable identity measurement](PHASE9B_B_EXPERIMENTAL_IDENTITY_QUALIFICATION_2026-11-25.md)

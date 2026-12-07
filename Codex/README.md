@@ -1,7 +1,6 @@
-# Experimental Codex CLI connection
+# Codex CLI connection — scoped inference integration
 
-This is an opt-in inference connection (L0), not a qualified Codex executor
-adapter. Existing Pi connections are unchanged. No changes to Kernel stage
+Merged in [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) on December 7, 2026. This is an opt-in, scoped inference connection (L0), not a qualified Codex executor adapter. See [current security status](../CURRENT_SECURITY_STATUS.md) for qualification and nonclaims. The qualification procedures below are retained for repeat testing and future scope expansion. Existing Pi connections are unchanged. No changes to Kernel stage
 semantics, security gates, agent prompts or backend policy are required.
 
 ## Launch
@@ -301,7 +300,7 @@ No Jack hook trust bypass or privileged admission credential is installed.
 
 | Surface | Current authority |
 | --- | --- |
-| Inference through the selected local Responses provider | Jack inference pipeline; live final-candidate verification required |
+| Inference through the selected local Responses provider | Jack inference pipeline; scoped Windows live qualification recorded in PR #184 |
 | Recognized shell, patch and image operands | Represented path checks before release, not OS containment |
 | Registered filesystem contracts | Only exact host-owned contracts; registration is not executor attestation |
 | Native command environment, effective shell and effective cwd | Unqualified when not independently established |

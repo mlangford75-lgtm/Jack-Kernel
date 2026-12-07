@@ -21,12 +21,7 @@ before the fragment is released. Shorter thresholds can match ordinary output,
 including common key prefixes. The adaptive floor reduces false positives but
 does not eliminate them.
 
-The custom quarantine ceiling is configurable to 16,384 characters, and custom
-values may be up to 16,385 characters (minimum eight). Local session policy defaults
-to a ceiling of 4096; legacy JSON without a ceiling retains 256. Existing automatic
-credential output-DLP ceiling is at least 4096 and may expand to the configured
-ceiling. Global sensitivity also applies to automatic credential-derived Canaries;
-credential input isolation remains exact and independent. No secret values are
+The launcher derives quarantine automatically from the largest effective registered threshold minus one. There is no independent saved local or default automatic credential ceiling. A legacy administrator-supplied explicit `max_window` remains an optional resource bound (0–16,384); startup rejects an insufficient bound for the configured static Canaries. Static values retain independent input limits (8–16,385 characters; up to 128 patterns). Global sensitivity also applies to automatic credential-derived Canaries; credential input isolation remains exact and independent. No secret values are
 saved in launcher settings. Static Policy Integrity seals the adaptive/explicit
 selection, resolved per-value sensitivities, effective thresholds and quarantine.
 
@@ -39,12 +34,12 @@ resolved runtime policies and automatic credentials use Adaptive by default.
 
 Example startup JSON (synthetic values only; Adaptive with an exact override):
 ```json
-{"version":1,"max_window":4096,"patterns":[{"id":"synthetic","tier":"B","value":"SYNTHETIC-EXAMPLE-ONLY","sensitivity_percent":100}]}
+{"version":1,"patterns":[{"id":"synthetic","tier":"B","value":"SYNTHETIC-EXAMPLE-ONLY","sensitivity_percent":100}]}
 ```
 
 Explicit global sensitivity example:
 ```json
-{"version":1,"sensitivity_percent":10,"max_window":4096,"patterns":[{"id":"synthetic","tier":"B","value":"SYNTHETIC-EXAMPLE-ONLY","sensitivity_percent":100}]}
+{"version":1,"sensitivity_percent":10,"patterns":[{"id":"synthetic","tier":"B","value":"SYNTHETIC-EXAMPLE-ONLY","sensitivity_percent":100}]}
 ```
 
 This protects represented native text streams and tool arguments, not all possible
@@ -74,5 +69,4 @@ and a separate positive detection check. They do not measure policy construction
 full-process memory, real-model latency, token-cache reuse, provider prefill,
 or total executable/policy-integrity verification costs. The benchmark's
 traced peak measures temporary Python allocations during scanning, excluding
-already-registered values. Retain the current design pending live acceptance;
-do not infer universal throughput from this one runner.
+already-registered values. These are dated isolated benchmark results. PR #184 subsequently qualified automatic quarantine sizing within its recorded scope; do not infer universal throughput from this one runner.

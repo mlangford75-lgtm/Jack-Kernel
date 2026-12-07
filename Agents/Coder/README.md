@@ -1,0 +1,3 @@
+# Coder (experimental)
+
+Architect profiles: Flash (default), Balanced and Thorough. Hybrid is coming soon and cannot be selected. Architect specifies and may inspect with authorized read-only tools; Coder independently implements, verifies and answers. Flash and Balanced use a thinking-off Stage-2 memory inference; Thorough permits thinking in Stage 2. Architect Flash has thinking off, Balanced has thinking on without the X-High instruction prefix, and Thorough has thinking on with that prefix. Coder's implementation stage uses the shared X-High role prompt in all three. See [PR #186](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/186) for the universal prompt refinements. No prompts or reasoning behavior are changed by this organization.

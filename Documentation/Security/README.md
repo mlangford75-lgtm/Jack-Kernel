@@ -2,11 +2,11 @@
 
 Jack Kernel's security documentation is cumulative. Current implementation truth and historical checkpoint evidence are intentionally separated so earlier validation records remain intact while users can still identify the present runtime state immediately.
 
-## Current validated security state
+## Current implementation and frozen checkpoint
 
 Start with [`../../CURRENT_SECURITY_STATUS.md`](../../CURRENT_SECURITY_STATUS.md).
 
-Current checkpoint:
+Last formally frozen security-phase checkpoint:
 
 - **Source Drift Protection**
 - validated tag: `security-layer-phase8-validated-2026-10-06`
@@ -27,7 +27,7 @@ Later merged maintenance includes PR #45 (Agentic tool-resume correction), PR #4
 
 The immutable Phase-8 tag remains pinned to the CI-validated closure commit above. The historical post-freeze publication commit documented above did not move the tag or redefine Phase-8 runtime behavior.
 
-**Phase 9A: RESEARCH CLOSED (not a validated security phase).** Phase 9B enforcement was not implemented or merged. The [separate Phase-9A checkpoint](../../docs/security/SECURITY_LAYER_PHASE9A_RESEARCH_CHECKPOINT_2026-10-14.md) records experiments, limitations, and unresolved differences. Phase 8 remains the last fully validated/frozen phase.
+**Phase 9A: RESEARCH CLOSED (not a validated security phase).** At the October 14 research closure, Phase 9B enforcement was not implemented or merged. Selected Phase 9B enforcement is now implemented and was exercised through the accepted audit and integration campaigns (#183/#184). Selected Policy Integrity and Diagnostic Privacy are also implemented. See the current status for exact qualification limits. The [separate Phase-9A checkpoint](../../docs/security/SECURITY_LAYER_PHASE9A_RESEARCH_CHECKPOINT_2026-10-14.md) records experiments, limitations, and unresolved differences. Phase 8 remains the last fully validated/frozen phase.
 
 ## Governing security architecture
 

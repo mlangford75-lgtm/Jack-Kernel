@@ -1,10 +1,12 @@
 # JACK AGENTIC
+
+> **Historical edition — December 7 reconciliation:** This November 17 paper is preserved as dated research, not the present runtime contract. Current profile scheduling, Coder read-only Architect authority, memory behavior and security/connector scope are described in [Agents](../../../Agents/README.md), [current architecture](../../CURRENT_RUNTIME_ARCHITECTURE.md) and [current security status](../../../CURRENT_SECURITY_STATUS.md). Original wording below is historical evidence.
 ## Technical Runtime Specification
 **Current mainline implementation | 17 November 2026**
 
 **Jonathan Michael Langford | Jack Kernel project**
 
-> **November 27, 2026 — experimental audit reconciliation:** This November 17 edition records its original implementation and validation state. For subsequent candidate behavior, including the tool-free Coder Architect, frozen-A1 preservation after retrospective budget exhaustion, and current Responses caller-instruction scope, see the [independent audit remediation register](../Independent_Audit_Remediation_Register.md). This note does not retroactively change the original evidence or claim a merged release.
+> **November 27, 2026 — experimental audit reconciliation:** This November 17 edition records its original implementation and validation state. For subsequent candidate behavior, including the tool-free Coder Architect, frozen-A1 preservation after retrospective budget exhaustion, and current Responses caller-instruction scope, see the [independent audit remediation register](../../Independent_Audit_Remediation_Register.md). This note does not retroactively change the original evidence or claim a merged release.
 
 **A deterministic host contract for multi-stage agentic cognition, execution evidence, prompt authority and cache continuity.**
 

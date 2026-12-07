@@ -6,20 +6,20 @@ repetition policy, not a mathematical proof that a model can never finish.
 ## Launcher
 
 Run `start.bat` from the repository root. The branded startup screen displays
-**Loop Detector: ON / 32 repetitions** by default.
+**Loop Detector: ON / 12 repetitions** by default.
 
 Choose **L — Loop Detector** on the main screen:
 
 - On / Off (On by default).
-- Consecutive exact repetitions: **16, 32 (default), 48, 64, 128**.
-- Minimum exact repeated cycle: **128 completed whitespace-delimited words**.
+- Consecutive exact repetitions: **4, 6, 8, 12 (default), 16, 24, 32, 48, 64, 128**.
+- Minimum exact repeated cycle: **64 completed whitespace-delimited words**.
 
 The setting is stored in Jack's normal launcher config and passed to the
 server as `JACK_LOOP_DETECTOR` and `JACK_LOOP_REPETITIONS`. Direct server
 launches also accept those environment variables. Detection is performed
 on the new `reasoning_content` or `reasoning` field from the backend only.
 The original user message, conversation history, tool results, visible output,
-and the one-hop Stage-2 Preserve Thinking bridge are not scanned.
+and historical native reasoning are not scanned.
 
 Exact repetition is tested after ignoring whitespace differences; case,
 punctuation, and all other word characters must match. Hashes select candidates
@@ -31,8 +31,7 @@ Detection can be delayed by up to 15 completed words to reduce CPU overhead.
 
 - **No detection:** Normal live streaming, tools, stage completion, cache,
   forensics, and native agent cancellation remain unchanged.
-- **First detection:** Stop that backend inference and retry **only the same
-  inference** once. The aborted inference cannot freeze A1 or Agentic Memory.
+- **First detection:** Stop that backend inference. Retry the same inference once only when the existing recovery rules permit; already-released partial output cannot be retracted. The aborted inference cannot freeze A1 or Agentic Memory.
   Previous tool results are evidence; Jack does not call agent tools again.
 - **Second detection:** Stop and report
   `Jack Kernel interrupt - Repeated Loop Failure`; do not automatically
@@ -61,7 +60,7 @@ behaviors or semantic loops with changing language. Nor can any finite
 text-pattern detector guarantee zero false positives in intentionally
 repetitive reasoning. This remains a selectable policy.
 
-## Validation
+## Validation and repeat checks
 
 Automated:
 ```powershell
@@ -69,11 +68,11 @@ python -m pytest -q tests/test_loop_detector.py tests/test_loop_kernel_integrati
 python -m pytest -q
 ```
 
-Live in **Pi + LM Studio** after cloning this feature branch:
+Suggested repeat qualification in **Pi + LM Studio** on a fresh checkout:
 
-1. Start Jack with Loop Detector ON / 32, and verify the status line.
+1. Start Jack with Loop Detector ON / 12, and verify the status line.
 2. Run a normal two-stage Agentic request and confirm frozen A1, Stage-2
-   distilled memory, and normal later-turn R2 bridge.
+   distilled memory, and normal authenticated later-turn working-memory projection.
 3. Run a multi-tool request and **press Escape during its active model
    generation**, then ask an unrelated new question immediately in the
    same Pi session. Confirm no `ForensicConflict`, no stale tool replay,
@@ -84,4 +83,4 @@ Live in **Pi + LM Studio** after cloning this feature branch:
    normal agent cancellation.
 6. Compare cache TTFT and stage-token accounting against accepted `main`.
 
-**Do not merge** until Windows CI and these live interruption tests pass.
+This is a repeat-test checklist, not an assertion that every model or harness configuration has been freshly qualified.

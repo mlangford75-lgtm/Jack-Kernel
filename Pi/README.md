@@ -7,6 +7,8 @@ This directory contains two separate Pi integrations:
 
 They serve different authority boundaries.
 
+For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the connected portable harness; the manual extension/bridge instructions below remain useful for explicit installations and supervised workers.
+
 ## Provider/context synchronization
 
 Jack exposes the resolved backend context window through its model metadata. Pi custom models can retain stale static context metadata, so `jack-kernel.ts` registers/refreshes the `jack-kernel` provider from Jack's live metadata.
@@ -25,13 +27,9 @@ The authority chain is:
 
 `loaded backend context -> Jack detection -> Jack model metadata -> Pi contextWindow`
 
-### Deep Reasoning numerical verification
+### Native tool execution
 
-The Pi provider extension also registers an optional **`python_repl`** tool when connected to an active Jack runtime. This is a restricted numerical Python evaluator, not a general-purpose interpreter: it supports arithmetic, bounded numeric assignments, `print(...)`, and a small set of mathematical functions. Imports, filesystem/network access, unrestricted execution, and arbitrary Python functions are rejected. It uses a 5-second subprocess timeout and a 64 KiB output buffer.
-
-The installation command above copies both `jack-kernel.ts` and `jack-numeric-verifier.py` into `~/.pi/agent/extensions`. **A fresh Git clone does not update already-installed Pi extensions.** Rerun the installer, then restart Pi or use `/reload` to make the tool visible.
-
-The interpreter defaults to `python` on PATH; set `JACK_PI_PYTHON` to the fully qualified Python executable if needed. Jack's existing quantitative Antithesis gate requires the tool only when the caller's authorized schemas include `python_repl`. The model's proposed calculations still require meaningful evidence checks: successful tool execution alone is not proof.
+The current Pi extension does not ship the historical restricted numerical verifier. The installer copies `jack-kernel.ts` only. Native harness execution remains subject to the applicable harness and Jack authority boundaries. A fresh clone does not update a globally installed extension; rerun the installer and restart Pi or use `/reload` when updating a manual installation.
 
 ## Accepted Orchestration Gateway v2 control bridge
 
@@ -47,13 +45,15 @@ The installer is idempotent with respect to bridge configuration. If `~/.pi/agen
 
 Restart Primary Pi after installation.
 
-Accepted Windows CRLF bridge SHA-256:
+Historical accepted Windows CRLF bridge SHA-256 (not the current installed identity):
 
 `93A6843CDAAEDA637474B584919ED003930296DE281570E3DDC391F54EF65565`
 
-Canonical repository LF SHA-256:
+Historical canonical repository LF SHA-256:
 
 `8FFD33FD33AE15A785E2BF9015F17FC14F1DE27B09515D5E868EC163D54C15F0`
+
+Measure the actual checked-out/installed bridge and confirm its live binding; these older accepted hashes are preserved only as evidence.
 
 ## Multi-endpoint worker bridges
 

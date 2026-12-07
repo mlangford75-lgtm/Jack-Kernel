@@ -16,15 +16,15 @@ Supervisor -> Jack :8001/jack/orchestration -> private worker bridge -> worker
 
 Primary Pi remains the reference local worker. Jack Kernel remains **v0.1.1**; **Orchestration Gateway v2** is the orchestration subsystem/protocol revision.
 
-> **Read first:** `00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx`
+> **Read first:** [README](README.md). The [original plain-English guide](Documentation/Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) is historical.
 >
 > **Current security truth:** `CURRENT_SECURITY_STATUS.md`
 
 For the current orchestration protocol and compatibility contract, read `Documentation/Orchestration/ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md`.
 
-For supervisor operating behavior, including Codex Desktop as a reference cloud supervisor, read `Documentation/Orchestration/ORCHESTRATOR_INSTRUCTIONS.md`.
+For historical supervisor operating patterns (not a qualification of the Codex Desktop connector), read `Documentation/Orchestration/ORCHESTRATOR_INSTRUCTIONS.md`.
 
-Historical acceptance/build evidence is preserved under `Documentation/Orchestration/Historical/` and `Documentation/Historical-Build-Record/`. Historical material is not current runtime identity or security authority merely because it remains available.
+Historical acceptance/build evidence is indexed under `Documentation/Orchestration/Historical/` and `Documentation/Historical-Build-Record/`. Outdated Agentic test runs and experimental operating guides are available through Git history rather than the current checkout. Historical material is not current runtime identity or security authority merely because it remains available.
 
 ## 1. Requirements
 
@@ -32,7 +32,7 @@ Historical acceptance/build evidence is preserved under `Documentation/Orchestra
 - Python 3
 - A supported OpenAI-compatible backend with a model loaded
 
-The current validated development/release baseline is **Python 3.14.6**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
+The pinned qualification baseline is **Python 3.14.6**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
 
 **Recommended fresh-clone setup (PowerShell, from the repository root):**
 
@@ -54,7 +54,7 @@ The runtime requirements pin FastAPI, Uvicorn, and HTTPX; `requirements-test.txt
 .\start.bat
 ```
 
-Default agent-facing endpoint:
+Preferred agent-facing endpoint (verify the actual listener if fallback is enabled):
 
 ```text
 http://127.0.0.1:8001/v1
@@ -74,17 +74,13 @@ http://127.0.0.1:8001/health
 
 Port 8000 remains available for a custom OpenAI-compatible/vLLM backend. Do not globally replace backend port 8000 with Jack's listener port 8001.
 
-## 3. Choose a cognition program
+## 3. Choose an agent and harness
 
-- **Off** — native thinking disabled.
-- **Medium** — direct native Medium reasoning.
-- **X-High** — direct native X-High reasoning.
-- **Deep Reasoning** — Thesis → Antithesis → Synthesis.
-- **Local Agentic (Preserve Thinking)** — the current locally tested implementation of Agentic (Preserve Thinking), replacing the earlier Agentic implementation ([PR #57](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/57)), selected with `JACK_REASONING_LEVEL="Local Agentic (Preserve Thinking)"` (the prior `agentic` spelling is an accepted compatibility alias). Stage 1 has native reasoning and authorized tools and freezes A1; tools-off Stage 2 distills only the current user request, Stage-1 native reasoning, and frozen A1 (not raw tool history or tool schemas); Jack keeps authenticated U/M/A history, does not bridge prior Stage-2 native reasoning to later turns, and retains host-owned tool-result receipts and completed-turn pruning. See the [current technical reference](Documentation/Agentic/AGENTIC_PRESERVE_THINKING_2026-10-21.md); the [October 15 precursor](Documentation/Agentic/AGENTIC_RETROSPECTIVE_MEMORY_RELEASE_2026-10-15.md) is historical, not the current release.
-- **Code Debugging** — five-pass report-only forensic audit at Medium reasoning.
-- **Code Debugging (Deep)** — the same forensic topology at X-High reasoning.
+Select **3 — Agents** in the launcher. Off, Medium and X-High (default) are native reasoning controls; Low is disabled. Agentic offers Flash, Balanced, Thorough and Translated. Flash uses one thinking-off model stage; Balanced uses Stage 1 ON / Stage 2 OFF; Thorough uses both ON; Translated adds a translation continuation. Tools-off Stage 2 retains source-only working knowledge, not a new answer. The host preserves exact canonical request and completed answer separately and does not replay them into the memory pass.
 
-The cognition programs are examples built on Jack Kernel. They are not the Kernel itself.
+Coder is experimental, with Flash, Balanced and Thorough Architect profiles. Architect specifies and may inspect read-only; Coder independently implements, verifies and answers. Coder Flash and Balanced use a thinking-off Stage-2 memory inference; Thorough permits thinking there. Debugger and Debugger (Deep) remain report-only launcher selections but were deferred from the latest agent qualification. Legacy TAS/Deep Reasoning and Ultra are not current launcher selections.
+
+Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. For Codex, read the [integration guide](Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
 
 ## 4. Optional Pi provider/context synchronization
 
@@ -96,7 +92,7 @@ Restart Pi or reload its extensions. The provider extension obtains the effectiv
 
 ## 5. Optional Orchestration Gateway v2 worker bridge
 
-Stop Primary Pi, then install the current validated run-bound control bridge:
+Stop Primary Pi, then install the run-bound control bridge from your checked-out revision:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Pi\install-pi-control-bridge-v2.ps1"
@@ -104,12 +100,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Pi\install-pi-control
 
 Restart Primary Pi afterward. The installer backs up the previously installed bridge and preserves Pi's Jack configuration.
 
-Current validated bridge identities:
-
-```text
-Windows CRLF representation SHA-256: 93A6843CDAAEDA637474B584919ED003930296DE281570E3DDC391F54EF65565
-Canonical repository LF SHA-256:    8FFD33FD33AE15A785E2BF9015F17FC14F1DE27B09515D5E868EC163D54C15F0
-```
+The bridge identity must be verified against the actual installed revision and its owning runtime; historical digest values are not current installation checks.
 
 The bridge creates separate task/run identities, strips its private correlation marker before model-visible prompt processing, binds ownership only from positive run evidence, clears low-level ownership at `agent_end`, and physically closes the control run at `agent_settled`.
 
@@ -164,25 +155,17 @@ The private Primary-Pi bridge remains separately authenticated. Supervisory clie
 
 ## 9. Regression checks
 
-Representative checks include:
+Use the repository-local environment:
 
 ```powershell
-py -3 -m py_compile jack_kernel.py
+.\run-tests.bat
+.\.venv\Scripts\python.exe -m py_compile jack_kernel.py
 node tests\pi_control_bridge_v2_harness.mjs
-py -3 -m pytest -q tests\test_surgical_regressions.py
 ```
 
-Additional project regression tests remain under `tests/`.
+Node is required for the independent Pi bridge harnesses. A successful compile is not runtime qualification.
 
-Historical Phase-6 validation evidence (not the current full-suite baseline):
-
-- Consequence Gate targeted regression: **37/37 PASS**;
-- Authority & Security Ledger targeted regression: **18/18 PASS**;
-- complete Python regression suite: **431/431 PASS**;
-- Pi harnesses: **7/7 PASS**;
-- runtime compilation: **PASS**.
-
-See `CURRENT_SECURITY_STATUS.md` for exact checkpoint identities. The post-PR #46 clean Windows baseline passed **527 Python tests**; that is a later regression result, not a new Phase 8 validation tag.
+For the accepted December 7 baseline, [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184) reported 2,605 passes and 105 inherited failing identities, with no new failing identities relative to its preceding Main. See [Current Security Status](CURRENT_SECURITY_STATUS.md) for the exact qualification scope. Earlier clean Phase-6 and post-PR #46 counts remain historical evidence, not today's full-suite expectations.
 
 ## 10. Multi-endpoint runtime lanes
 
@@ -206,7 +189,7 @@ Example:
 ```powershell
 .\start-lane.ps1 -RuntimeId jack-agentic-01 -Mode "Local Agentic (Preserve Thinking)" -Port 8101
 .\start-lane.ps1 -RuntimeId jack-debug-01 -Mode code-debugging -Port 8102
-.\start-lane.ps1 -RuntimeId jack-research-01 -Mode deep-research -Port 8103
+.\start-lane.ps1 -RuntimeId jack-native-01 -Mode x-high -Port 8103
 ```
 
 Each lane is a separate Jack process. All may point to the same backend and loaded model. The local `JACK_MAX_CONCURRENT` semaphore limits only one Jack process; it is not a cross-process GPU scheduler.
@@ -256,7 +239,7 @@ The gauge uses **backend-reported request usage**, when supplied, and the loaded
 
 ## 11. Current security configuration
 
-The latest validated, frozen security checkpoint is **Phase 8**. The operational controls below describe earlier configuration cumulatively; later phases do not erase earlier configuration. Phase 9A produced experimental research only, with no loaded-code integrity enforcement. For current status see `CURRENT_SECURITY_STATUS.md`.
+The last formally frozen security-phase checkpoint is **Phase 8**. The current secured runtime additionally implements mandatory selected Runtime Code Integrity, Policy Integrity and Diagnostic Privacy. Phase 9A was research only. For present controls and qualification limits see `CURRENT_SECURITY_STATUS.md`.
 
 For exact current claims, checkpoint identities, validation results, and nonclaims, read:
 
@@ -264,7 +247,7 @@ For exact current claims, checkpoint identities, validation results, and nonclai
 
 ### 11.1 Canary protection — Phases 0–3
 
-Static Canary policy is optional and is supplied at startup through `JACK_CANARY_POLICY_JSON`. An absent or blank policy preserves empty-policy behavior. Static startup policy accepts Tier A and Tier B patterns; live Tier C mutation remains deferred.
+Static Canary policy is optional and is supplied at startup through `JACK_CANARY_POLICY_JSON`. An absent or blank policy preserves empty-policy behavior. Static startup policy accepts Tier A and Tier B patterns. Security Center session Canaries are configured before secured startup; see the current [operator guide](docs/security/SECURITY_CENTER_GUIDE.md).
 
 Example:
 
@@ -272,7 +255,7 @@ Example:
 $env:JACK_CANARY_POLICY_JSON='{"version":1,"patterns":[{"id":"operator.marker","tier":"B","value":"LONG_SECRET_MARKER"}]}'
 ```
 
-Current static-policy constraints include schema version 1, a maximum of 128 patterns, a maximum deterministic look-behind window of 256 characters, and a minimum static Canary value length of 8 characters. Explicit malformed policy is a startup configuration error rather than something Jack silently weakens.
+Current static-policy constraints include schema version 1, a maximum of 128 patterns, a minimum static Canary value length of 8 characters and maximum of 16,385 characters. Quarantine is derived from the actual effective match thresholds unless an explicit administrator JSON resource ceiling is supplied; see [StreamingIRQ sensitivity](docs/security/STREAMING_IRQ_SENSITIVITY.md). Explicit malformed policy is a startup configuration error rather than something Jack silently weakens.
 
 A malformed non-DONE SSE `data:` frame is withheld and raises `StreamingIRQProtocolError`. This is ordinary protocol failure, not `HARD_INTERRUPT`; previously proven-safe held cognition is preserved.
 
@@ -348,8 +331,8 @@ Current user-facing documentation:
 
 - `README.md` — project front door and architecture map.
 - `GETTING_STARTED.md` — installation and operation.
-- `CURRENT_SECURITY_STATUS.md` — current validated security state.
-- `00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx` — full plain-English guide.
+- [Current Security Status](CURRENT_SECURITY_STATUS.md) — current implemented controls and scoped qualification evidence.
+- [Original plain-English guide](Documentation/Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) — historical reference, not current operating instructions.
 
 Active orchestration documentation:
 
@@ -364,7 +347,7 @@ Historical evidence:
 
 Historical statements remain preserved as evidence of what was true at their checkpoint. They must not be substituted for current-state documentation when determining present behavior.
 
-## POSIX source entrypoint (experimental branch)
+## POSIX source entrypoint (scoped portability qualification)
 
 Use a repository-local virtual environment from the repository root, rather
 than invoking the unsecured test server:
