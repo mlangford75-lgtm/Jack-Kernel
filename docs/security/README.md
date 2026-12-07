@@ -1,5 +1,7 @@
 # Security Checkpoint Archive
 
+[Security protections explained in plain English](SECURITY_PROTECTIONS.md) · [16-panel infographic](../../assets/security/security-protections.svg)
+
 This directory preserves the detailed validated security checkpoint records for Jack Kernel.
 
 These files are historical engineering evidence. Each checkpoint records what had been implemented, validated, and explicitly unclaimed at that phase boundary.
