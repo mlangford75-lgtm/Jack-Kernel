@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 import jack_agent_connections as connections
-from Codex.qualify_cli import (
+from Harness_Launcher.Codex.qualify_cli import (
     create_output_root, global_config_snapshot, runtime_binding, save_report,
     select_runtime_manifest, selected_token, utc, verify_backend_model,
 )
@@ -82,7 +82,7 @@ def main():
         import psutil  # noqa: F401; required only for native process evidence
     except ImportError:
         parser.error("install psutil in the test environment before starting")
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(__file__).resolve().parents[2]
     root = options.output.resolve()
     if root == repo or repo in root.parents:
         parser.error("evidence directory must be outside the repository")
@@ -131,7 +131,7 @@ def main():
         # One server, no overlapping waves. The established CLI runner
         # includes the native tool wave and three sustained inference rounds.
         check_runtime()
-        if not record([collect("cli-six", "Codex.qualify_cli",
+        if not record([collect("cli-six", "Harness_Launcher.Codex.qualify_cli",
                                ("--concurrency", "6", "--sustained-rounds", "3"))]):
             report["status"] = "cli_incomplete_inspect_before_continuing"
             return 1
@@ -143,7 +143,7 @@ def main():
             # incomplete evidence or suspected residual children.
             with ThreadPoolExecutor(max_workers=6) as pool:
                 futures = [pool.submit(collect, f"{name}-{i+1}",
-                                       "Codex.qualify_lifecycle", extra)
+                                       "Harness_Launcher.Codex.qualify_lifecycle", extra)
                            for i in range(6)]
                 rows = [future.result() for future in futures]
             if not record(rows):

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const bridgeTs = path.join(root, "Pi", "pi-control-bridge.ts");
+const bridgeTs = path.join(root, "Harness_Launcher", "Pi", "pi-control-bridge.ts");
 const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "jack-pi-retry-recovery-"));
 const port = 19000 + (process.pid % 1000);
 const token = "retry-recovery-test-token";

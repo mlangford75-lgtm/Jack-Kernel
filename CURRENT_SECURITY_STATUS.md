@@ -32,7 +32,7 @@ CI remains red due to inherited regression debt. The above records do not establ
 
 ## Harness authority
 
-Pi and Codex CLI are integrated within their respective qualified scopes. For stock Codex CLI, Jack controls inference through the selected Responses provider and applies represented pre-release protections. Codex retains native sandbox, approvals and execution authority. Native executor admission, complete native containment, and operation-level child-process cancellation are not qualified. The child-process survival after interruption was reproduced directly against the backend without Jack. Codex Desktop is unqualified. See [Codex](Codex/README.md) and [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184).
+Pi and Codex CLI are integrated within their respective qualified scopes. For stock Codex CLI, Jack controls inference through the selected Responses provider and applies represented pre-release protections. Codex retains native sandbox, approvals and execution authority. Native executor admission, complete native containment, and operation-level child-process cancellation are not qualified. The child-process survival after interruption was reproduced directly against the backend without Jack. Codex Desktop is unqualified. See [Codex](Harness_Launcher/Codex/README.md) and [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184).
 
 ## Explicit limits and doctrine
 

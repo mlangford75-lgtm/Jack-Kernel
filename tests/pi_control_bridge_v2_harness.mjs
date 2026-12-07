@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const bridgeTs = path.join(root, "Pi", "pi-control-bridge.ts");
+const bridgeTs = path.join(root, "Harness_Launcher", "Pi", "pi-control-bridge.ts");
 const bridgeSource = fs.readFileSync(bridgeTs, "utf8");
 assert.match(
   bridgeSource,

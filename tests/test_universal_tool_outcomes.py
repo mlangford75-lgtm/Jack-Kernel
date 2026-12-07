@@ -128,7 +128,7 @@ def test_shared_resume_preserves_legacy_shape_and_marks_reported_failures():
 
 def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / "Pi" / "jack-kernel.ts").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "Harness_Launcher" / "Pi" / "jack-kernel.ts").read_text(encoding="utf-8")
     assert 'pi.on("tool_execution_end"' in source
     assert 'pi.on("before_provider_request"' in source
     assert 'event?.isError === true' in source

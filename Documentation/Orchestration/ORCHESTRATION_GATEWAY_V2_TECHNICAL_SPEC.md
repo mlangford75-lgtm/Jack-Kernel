@@ -357,7 +357,7 @@ D066FA2F9B8A3735A60F57F028087F314F484B28DBD10640FB3D64A4FA29C664
 
 That acceptance remains valid as historical evidence for the boundary tested at that time. Subsequent validated bridge revisions improved retry/recovery and settlement semantics without making the old acceptance artifact the identity authority for the current runtime.
 
-The current bridge is `Pi/pi-control-bridge.ts` at the actual checked-out revision. Verify its exact bytes and positive runtime/bridge binding; do not treat historical digests as live identity. See the [Pi guide](../../Pi/README.md).
+The current bridge is `Harness_Launcher/Pi/pi-control-bridge.ts` at the actual checked-out revision. Verify its exact bytes and positive runtime/bridge binding; do not treat historical digests as live identity. See the [Pi guide](../../Harness_Launcher/Pi/README.md).
 
 ## 17. Canonical architecture rule
 

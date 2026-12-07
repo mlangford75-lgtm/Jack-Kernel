@@ -11,10 +11,10 @@ REM A fresh Git clone does NOT refresh Pi's installed global extension.
 REM Synchronize the Pi extension when available. Independent clients do not
 REM require a global Pi installation. Never advertise a failed sync as ready.
 REM Pi must be restarted (or /reload used) if it was already running.
-if not exist "%~dp0Pi\install-jack-kernel-extension.ps1" (
+if not exist "%~dp0Harness_Launcher\Pi\install-jack-kernel-extension.ps1" (
     echo WARNING: Pi extension installer is missing. Use an independent client until Pi is repaired.
 ) else (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Pi\install-jack-kernel-extension.ps1"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Harness_Launcher\Pi\install-jack-kernel-extension.ps1"
     if errorlevel 1 (
         echo WARNING: Pi extension synchronization failed. Use an independent client until Pi is repaired.
     )

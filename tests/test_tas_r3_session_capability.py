@@ -96,7 +96,7 @@ def test_async_context_owner_isolated_between_concurrent_tasks():
 
 def test_pi_extension_constructs_private_capability_and_not_plain_session_id():
     from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / 'Pi' / 'jack-kernel.ts').read_text(encoding='utf-8')
+    source = (Path(__file__).resolve().parents[1] / "Harness_Launcher" / "Pi" / 'jack-kernel.ts').read_text(encoding='utf-8')
     assert 'crypto.randomBytes(32).toString("hex")' in source
     assert 'X-Jack-TAS-Session-Capability' in source
     assert 'getSessionId' in source

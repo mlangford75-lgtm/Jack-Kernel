@@ -122,7 +122,7 @@ def test_discovery_reports_only_installed_commands(monkeypatch, tmp_path):
 
 def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
     package = tmp_path / "Jack package"
-    pi_dir = package / "Pi"
+    pi_dir = package / "Harness_Launcher" / "Pi"
     pi_dir.mkdir(parents=True)
     (pi_dir / "jack-kernel.ts").write_text("// provider", encoding="utf-8")
     (pi_dir / "start-pi-portable.ps1").write_text("# launcher", encoding="utf-8")
@@ -575,7 +575,7 @@ def _codex_shell_hook(**overrides):
 
 def test_codex_hook_preserves_full_released_arguments():
     import json
-    from Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call
+    from Harness_Launcher.Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call
     event = parse_shell_hook(_codex_shell_hook())
     arguments = {"cmd": "echo marker", "workdir": "/different",
                  "shell": "pwsh", "sandbox_permissions": "use_default",
@@ -596,7 +596,7 @@ def test_codex_hook_preserves_full_released_arguments():
     {"tool_input": {"command": 1}},
 ])
 def test_codex_hook_rejects_unestablished_projection(override):
-    from Codex.hook_contract import parse_shell_hook, HookContractError
+    from Harness_Launcher.Codex.hook_contract import parse_shell_hook, HookContractError
     with pytest.raises(HookContractError):
         parse_shell_hook(_codex_shell_hook(**override))
 
@@ -608,13 +608,13 @@ def test_codex_hook_rejects_unestablished_projection(override):
     {"id": "call-1", "function": {"name": "exec_command", "arguments": "invalid"}},
 ])
 def test_codex_hook_rejects_mismatched_released_call(call):
-    from Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call, HookContractError
+    from Harness_Launcher.Codex.hook_contract import parse_shell_hook, reconcile_released_shell_call, HookContractError
     with pytest.raises(HookContractError):
         reconcile_released_shell_call(parse_shell_hook(_codex_shell_hook()), call)
 
 
 def test_codex_hook_denial_envelope():
-    from Codex.hook_contract import deny_pre_tool_use
+    from Harness_Launcher.Codex.hook_contract import deny_pre_tool_use
     assert deny_pre_tool_use("Jack policy denied operation") == {
         "hookSpecificOutput": {"hookEventName": "PreToolUse",
                                "permissionDecision": "deny",
@@ -623,7 +623,7 @@ def test_codex_hook_denial_envelope():
 
 
 def test_codex_patch_hook_preserves_exact_freeform_payload():
-    from Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call
+    from Harness_Launcher.Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call
     patch = "*** Begin Patch\r\n*** Add File: café.txt\r\n+  text\r\n*** End Patch\r\n"
     observation = parse_patch_hook(_codex_shell_hook(
         tool_name="apply_patch", tool_input={"command": patch}))
@@ -644,7 +644,7 @@ def test_codex_patch_hook_preserves_exact_freeform_payload():
     {"tool_input": {"command": 1}},
 ])
 def test_codex_patch_hook_rejects_unestablished_projection(overrides):
-    from Codex.hook_contract import parse_patch_hook, HookContractError
+    from Harness_Launcher.Codex.hook_contract import parse_patch_hook, HookContractError
     event = _codex_shell_hook(tool_name="apply_patch")
     event.update(overrides)
     with pytest.raises(HookContractError):
@@ -658,7 +658,7 @@ def test_codex_patch_hook_rejects_unestablished_projection(overrides):
     {"id": "call-1", "function": {"name": "apply_patch", "arguments": "invalid"}},
 ])
 def test_codex_patch_hook_rejects_mismatched_release(call):
-    from Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call, HookContractError
+    from Harness_Launcher.Codex.hook_contract import parse_patch_hook, reconcile_released_patch_call, HookContractError
     observation = parse_patch_hook(_codex_shell_hook(
         tool_name="apply_patch", tool_input={"command": "patch"}))
     with pytest.raises(HookContractError):
@@ -697,7 +697,7 @@ def test_owned_foreground_mode_is_explicit_and_not_forwarded(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_owned_foreground_always_attempts_scope_settlement(monkeypatch, tmp_path, interrupt):
-    from Codex import windows_session_scope
+    from Harness_Launcher.Codex import windows_session_scope
 
     events = []
 

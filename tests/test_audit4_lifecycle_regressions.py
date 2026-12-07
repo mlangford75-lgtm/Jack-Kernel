@@ -95,8 +95,8 @@ def _chunk(delta: Dict[str, Any], finish_reason: str | None = None) -> Dict[str,
 
 
 def test_r1_streamed_completion_matches_authenticated_run(monkeypatch, tmp_path: Path):
-    assert jk.DEBUGGING_INSTRUCTIONS_PATH.is_file(), "Missing Debugging/Instructions.md"
-    assert jk.DEBUGGING_REPORT_TEMPLATE_PATH.is_file(), "Missing Debugging/Debugging_Report.md"
+    assert jk.DEBUGGING_INSTRUCTIONS_PATH.is_file(), "Missing Agents/Debugger/Instructions.md"
+    assert jk.DEBUGGING_REPORT_TEMPLATE_PATH.is_file(), "Missing Agents/Debugger/Debugging_Report.md"
 
     reports_root = tmp_path / "Reports"
     reports_root.mkdir(parents=True, exist_ok=True)

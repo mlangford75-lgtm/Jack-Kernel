@@ -2,7 +2,7 @@
 
 This is a bundled core template/reference file. Jack Code Debugging does **not** overwrite this file at runtime.
 
-Each debugging invocation creates a new durable report under `Debugging/Reports/` using a date/time-based unique filename, for example:
+Each debugging invocation creates a new durable report under `Agents/Debugger/Reports/` using a date/time-based unique filename, for example:
 
 `Debugging_Report_2026-09-09_14-41-02_123456_a1b2c3d4.md`
 

@@ -235,7 +235,7 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
         raise ValueError("The workspace is not a directory.")
     registry = registry.resolve(strict=True)
     package_root = package_root.resolve(strict=True)
-    provider = package_root / "Pi" / "jack-kernel.ts"
+    provider = package_root / "Harness_Launcher" / "Pi" / "jack-kernel.ts"
     if not provider.is_file():
         raise ValueError("Jack's bundled Pi provider is missing.")
     env = _pi_environment(token)
@@ -245,7 +245,7 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
     # a cmd.exe command string around an npm shim and user paths.
     if os.name == "nt":
         shell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
-        script = package_root / "Pi" / "start-pi-portable.ps1"
+        script = package_root / "Harness_Launcher" / "Pi" / "start-pi-portable.ps1"
         if not shell or not script.is_file():
             raise ValueError("The portable Windows Pi launcher is unavailable.")
         args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
@@ -572,7 +572,7 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
 
 def _run_owned_codex_foreground(command, workspace, env):
     """Explicitly opt-in whole-session disposal, not native tool admission."""
-    from Codex.windows_session_scope import WindowsSessionScope
+    from Harness_Launcher.Codex.windows_session_scope import WindowsSessionScope
 
     print("Experimental owned Windows Codex session: exiting or interrupting "
           "the launcher may terminate residual processes in this session only. "

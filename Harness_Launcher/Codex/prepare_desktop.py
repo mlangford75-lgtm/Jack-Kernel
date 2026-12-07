@@ -12,7 +12,7 @@ from pathlib import Path
 import uuid
 
 import jack_agent_connections as connections
-from Codex.qualify_cli import (
+from Harness_Launcher.Codex.qualify_cli import (
     create_output_root, select_runtime_manifest, selected_token,
     verify_backend_model,
 )
@@ -68,7 +68,7 @@ def main():
     if not 1 <= options.port <= 65535:
         parser.error("invalid port")
     output = options.output.resolve()
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(__file__).resolve().parents[2]
     if output == repo or repo in output.parents or output.exists():
         parser.error("select a new private configuration directory outside the repository")
     try:

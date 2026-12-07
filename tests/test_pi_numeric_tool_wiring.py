@@ -6,8 +6,8 @@ Jack only normalizes reported outcomes and validates command-tool admission.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTENSION = ROOT / "Pi" / "jack-kernel.ts"
-INSTALLER = ROOT / "Pi" / "install-jack-kernel-extension.ps1"
+EXTENSION = ROOT / "Harness_Launcher" / "Pi" / "jack-kernel.ts"
+INSTALLER = ROOT / "Harness_Launcher" / "Pi" / "install-jack-kernel-extension.ps1"
 
 
 def test_pi_extension_does_not_replace_python_with_restricted_interpreter():

@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "jack_kernel.py"
-PI_EXTENSION = Path(__file__).resolve().parents[1] / "Pi" / "jack-kernel.ts"
+PI_EXTENSION = Path(__file__).resolve().parents[1] / "Harness_Launcher" / "Pi" / "jack-kernel.ts"
 
 
 def load(mode: str):
