@@ -1,4 +1,6 @@
 # JACK AGENTIC
+
+> **Historical edition — December 7 reconciliation:** This November 17 paper is preserved as dated research, not the present runtime contract. Current profile scheduling, Coder read-only Architect authority, memory behavior and security/connector scope are described in [Agents](../../Agents/README.md), [current architecture](../CURRENT_RUNTIME_ARCHITECTURE.md) and [current security status](../../CURRENT_SECURITY_STATUS.md). Original wording below is historical evidence.
 ## Technical & Product Whitepaper
 **The provenance-safe, source-only memory architecture | 17 November 2026**
 

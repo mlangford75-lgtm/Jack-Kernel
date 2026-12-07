@@ -7,6 +7,8 @@ This directory contains two separate Pi integrations:
 
 They serve different authority boundaries.
 
+For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the connected portable harness; the manual extension/bridge instructions below remain useful for explicit installations and supervised workers.
+
 ## Provider/context synchronization
 
 Jack exposes the resolved backend context window through its model metadata. Pi custom models can retain stale static context metadata, so `jack-kernel.ts` registers/refreshes the `jack-kernel` provider from Jack's live metadata.
@@ -25,7 +27,7 @@ The authority chain is:
 
 `loaded backend context -> Jack detection -> Jack model metadata -> Pi contextWindow`
 
-### Deep Reasoning numerical verification
+### Legacy numerical verifier compatibility
 
 The Pi provider extension also registers an optional **`python_repl`** tool when connected to an active Jack runtime. This is a restricted numerical Python evaluator, not a general-purpose interpreter: it supports arithmetic, bounded numeric assignments, `print(...)`, and a small set of mathematical functions. Imports, filesystem/network access, unrestricted execution, and arbitrary Python functions are rejected. It uses a 5-second subprocess timeout and a 64 KiB output buffer.
 
@@ -47,13 +49,15 @@ The installer is idempotent with respect to bridge configuration. If `~/.pi/agen
 
 Restart Primary Pi after installation.
 
-Accepted Windows CRLF bridge SHA-256:
+Historical accepted Windows CRLF bridge SHA-256 (not the current installed identity):
 
 `93A6843CDAAEDA637474B584919ED003930296DE281570E3DDC391F54EF65565`
 
-Canonical repository LF SHA-256:
+Historical canonical repository LF SHA-256:
 
 `8FFD33FD33AE15A785E2BF9015F17FC14F1DE27B09515D5E868EC163D54C15F0`
+
+Measure the actual checked-out/installed bridge and confirm its live binding; these older accepted hashes are preserved only as evidence.
 
 ## Multi-endpoint worker bridges
 

@@ -78,7 +78,7 @@ Port 8000 remains available for a custom OpenAI-compatible/vLLM backend. Do not 
 
 Select **3 — Agents** in the launcher. Off, Medium and X-High (default) are native reasoning controls; Low is disabled. Agentic offers Flash, Balanced, Thorough and Translated. Flash uses one thinking-off model stage; Balanced uses Stage 1 ON / Stage 2 OFF; Thorough uses both ON; Translated adds a translation continuation. Tools-off Stage 2 retains source-only working knowledge, not a new answer. The host preserves exact canonical request and completed answer separately and does not replay them into the memory pass.
 
-Coder is experimental, with Flash, Balanced and Thorough Architect profiles. Architect specifies and may inspect read-only; Coder independently implements, verifies and answers. Balanced Coder omits Stage-2 inference. Debugger and Debugger (Deep) remain report-only launcher selections but were deferred from the latest agent qualification. Legacy TAS/Deep Reasoning and Ultra are not current launcher selections.
+Coder is experimental, with Flash, Balanced and Thorough Architect profiles. Architect specifies and may inspect read-only; Coder independently implements, verifies and answers. Coder Flash and Balanced use a thinking-off Stage-2 memory inference; Thorough permits thinking there. Debugger and Debugger (Deep) remain report-only launcher selections but were deferred from the latest agent qualification. Legacy TAS/Deep Reasoning and Ultra are not current launcher selections.
 
 Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. For Codex, read the [integration guide](Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
 
@@ -255,7 +255,7 @@ For exact current claims, checkpoint identities, validation results, and nonclai
 
 ### 11.1 Canary protection — Phases 0–3
 
-Static Canary policy is optional and is supplied at startup through `JACK_CANARY_POLICY_JSON`. An absent or blank policy preserves empty-policy behavior. Static startup policy accepts Tier A and Tier B patterns; live Tier C mutation remains deferred.
+Static Canary policy is optional and is supplied at startup through `JACK_CANARY_POLICY_JSON`. An absent or blank policy preserves empty-policy behavior. Static startup policy accepts Tier A and Tier B patterns. Security Center session Canaries are configured before secured startup; see the current [operator guide](docs/security/SECURITY_CENTER_GUIDE.md).
 
 Example:
 
@@ -263,7 +263,7 @@ Example:
 $env:JACK_CANARY_POLICY_JSON='{"version":1,"patterns":[{"id":"operator.marker","tier":"B","value":"LONG_SECRET_MARKER"}]}'
 ```
 
-Current static-policy constraints include schema version 1, a maximum of 128 patterns, a maximum deterministic look-behind window of 256 characters, and a minimum static Canary value length of 8 characters. Explicit malformed policy is a startup configuration error rather than something Jack silently weakens.
+Current static-policy constraints include schema version 1, a maximum of 128 patterns, a minimum static Canary value length of 8 characters and maximum of 16,385 characters. Quarantine is derived from the actual effective match thresholds unless an explicit administrator JSON resource ceiling is supplied; see [StreamingIRQ sensitivity](docs/security/STREAMING_IRQ_SENSITIVITY.md). Explicit malformed policy is a startup configuration error rather than something Jack silently weakens.
 
 A malformed non-DONE SSE `data:` frame is withheld and raises `StreamingIRQProtocolError`. This is ordinary protocol failure, not `HARD_INTERRUPT`; previously proven-safe held cognition is preserved.
 

@@ -9,17 +9,22 @@ For a new user, read in this order:
 3. [Original plain-English guide](Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) — historical reference, not current setup instructions.
 4. [`../CURRENT_SECURITY_STATUS.md`](../CURRENT_SECURITY_STATUS.md) — current implemented controls and qualification evidence.
 
-## Historical runtime specification
+## Current architecture
 
-- [`Jack_Kernel_Runtime_Specification_v0.1.1.docx`](Jack_Kernel_Runtime_Specification_v0.1.1.docx) — original v0.1.1 specification; read subsequent amendments and current status before applying.
+- [Current runtime architecture and documentation status](CURRENT_RUNTIME_ARCHITECTURE.md) — source-aligned December 7 overview.
+- [Agents](../Agents/README.md) and [Harness Launcher](../Harness_Launcher/README.md) — current launcher navigation.
 
-## Overview
+## Historical release documents (September 2026)
 
-- [`Overview/Jack_Kernel_Preview_Programmable_Cognition_Runtime_v0.1.1.docx`](Overview/Jack_Kernel_Preview_Programmable_Cognition_Runtime_v0.1.1.docx) — concise public overview of Jack as a programmable cognition runtime.
+- [`Jack_Kernel_Runtime_Specification_v0.1.1.docx`](Historical-Build-Record/Release-v0.1.1/Jack_Kernel_Runtime_Specification_v0.1.1.docx) — original v0.1.1 specification; read subsequent amendments and current status before applying.
 
-## Research
+### Historical overview
 
-- [`Research/Jack_Kernel_Long_Horizon_Cognition_Technical_Whitepaper_v0.1.1.docx`](Research/Jack_Kernel_Long_Horizon_Cognition_Technical_Whitepaper_v0.1.1.docx) — research and architectural treatment of long-horizon cognition.
+- [`Overview/Jack_Kernel_Preview_Programmable_Cognition_Runtime_v0.1.1.docx`](Historical-Build-Record/Release-v0.1.1/Jack_Kernel_Preview_Programmable_Cognition_Runtime_v0.1.1.docx) — concise public overview of Jack as a programmable cognition runtime.
+
+### Historical research
+
+- [`Research/Jack_Kernel_Long_Horizon_Cognition_Technical_Whitepaper_v0.1.1.docx`](Historical-Build-Record/Release-v0.1.1/Jack_Kernel_Long_Horizon_Cognition_Technical_Whitepaper_v0.1.1.docx) — research and architectural treatment of long-horizon cognition.
 
 ## Local Agentic (Preserve Thinking)
 
@@ -52,4 +57,4 @@ See [Current Security Status](../CURRENT_SECURITY_STATUS.md) for the current val
 
 [`Historical-Build-Record/`](Historical-Build-Record/) preserves demonstrations, generated reports, superseded root checkpoint summaries, and exact pre-cleanup user-facing documents.
 
-Historical evidence is retained for provenance and reproducibility. It does not supersede the active README, Getting Started guide, current security status, or current normative documentation.
+Historical evidence is retained for provenance and reproducibility. It does not supersede the active README, Getting Started guide, current security status, or current source-aligned documentation.

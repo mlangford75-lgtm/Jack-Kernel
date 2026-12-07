@@ -4,9 +4,9 @@
 **Kernel:** Jack Kernel v0.1.1  
 **Subsystem:** Orchestration Gateway v2  
 **Status:** current normative orchestration specification  
-**Current validated Primary-Pi bridge SHA-256 (Windows CRLF representation):** `93A6843CDAAEDA637474B584919ED003930296DE281570E3DDC391F54EF65565`
+**Historical accepted Primary-Pi bridge SHA-256 (Windows CRLF representation):** `93A6843CDAAEDA637474B584919ED003930296DE281570E3DDC391F54EF65565`
 
-**Canonical repository LF SHA-256:** `8FFD33FD33AE15A785E2BF9015F17FC14F1DE27B09515D5E868EC163D54C15F0`
+**Historical canonical repository LF SHA-256:** `8FFD33FD33AE15A785E2BF9015F17FC14F1DE27B09515D5E868EC163D54C15F0`
 
 ## 1. Purpose and authority
 
@@ -341,7 +341,7 @@ A cloud-model supervisor keeps its own cognition on its native cloud provider an
 
 ## 16. Current implementation identity and historical acceptance
 
-The current validated Primary-Pi bridge distributed by this repository is:
+A historical validated Primary-Pi bridge identity is recorded below. The current implementation has changed; measure the installed revision rather than assuming these hashes still apply:
 
 ```text
 Pi/pi-control-bridge.ts
@@ -357,7 +357,7 @@ D066FA2F9B8A3735A60F57F028087F314F484B28DBD10640FB3D64A4FA29C664
 
 That acceptance remains valid as historical evidence for the boundary tested at that time. Subsequent validated bridge revisions improved retry/recovery and settlement semantics without making the old acceptance artifact the identity authority for the current runtime.
 
-Current bridge identity is published in `Pi/README.md` and should be treated as the repository's runtime identity reference.
+The current bridge is `Pi/pi-control-bridge.ts` at the actual checked-out revision. Verify its exact bytes and positive runtime/bridge binding; do not treat historical digests as live identity. See the [Pi guide](../../Pi/README.md).
 
 ## 17. Canonical architecture rule
 
@@ -388,7 +388,7 @@ The Phase 0–3 Kernel security layer is orthogonal to orchestration lifecycle s
 - The supervisor must not bypass Jack, the guarded model-facing release path, or the private-worker boundary because a security or protocol gate denied/withheld material.
 - Security status, runtime observability, task/run lifecycle, and physical settlement remain distinct facts. Each is authoritative only within its owning deterministic mechanism.
 
-The validated Phase 0–3 security checkpoint is documented at `docs/security/SECURITY_LAYER_PHASE0_3_VALIDATED_2026-09-27.md`. Restricted Paths and Workspace Lock are Phase 4 work and are not retroactively claimed by this Gateway v2 specification.
+The validated Phase 0–3 security checkpoint is documented at `docs/security/SECURITY_LAYER_PHASE0_3_VALIDATED_2026-09-27.md`. The Phase 0–3 checkpoint did not include later path controls. For current cumulative protections and scoped qualification, see [current security status](../../CURRENT_SECURITY_STATUS.md).
 
 <!-- PHASE4_ORCHESTRATION_SECURITY_INTERACTION_2026-09-30 -->
 

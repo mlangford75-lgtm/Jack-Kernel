@@ -348,8 +348,7 @@ valid siblings with unique call identities, which must independently pass
 the existing authority gates before release. Deferred correction feedback
 follows their actual results. No missing arguments are invented, no denied
 target is retried, and no completed action should be repeated. An ambiguous
-batch identity requires correction before release. Tool-free Architect and
-positive security interrupts retain their existing authority.
+batch identity requires correction before release. Architect's read-only inspection boundary and positive security interrupts retain their existing authority.
 
 
 ### Codex native command release coverage

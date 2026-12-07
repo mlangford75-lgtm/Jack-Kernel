@@ -7,7 +7,9 @@ Orchestration Gateway v2 is the current supervisor-to-worker control subsystem f
 - [`ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md`](ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md) — canonical protocol, lifecycle, authority, replay, settlement, identity, and supervisor compatibility contract.
 - [`ORCHESTRATOR_INSTRUCTIONS.md`](ORCHESTRATOR_INSTRUCTIONS.md) — operating instructions for supervisory agents, including local and cloud-supervisor use.
 
-## Historical evidence
+## Scope and historical evidence
+
+The [current architecture](../CURRENT_RUNTIME_ARCHITECTURE.md) distinguishes direct harness inference from this optional supervisor-to-Pi control path. The [older diagrams](../../assets/orchestration/README.md) are historical deployment illustrations.
 
 - [`Historical/`](Historical/) — dated acceptance evidence and earlier bridge/runtime identities.
 
@@ -15,7 +17,7 @@ Historical acceptance artifacts are evidence for what was validated at the time.
 
 ## Current security interaction
 
-The latest validated/frozen Kernel security checkpoint is **Phase 8**. Phase 9A research closed without runtime-code-integrity enforcement. For exact current security claims and identities, read [`../../CURRENT_SECURITY_STATUS.md`](../../CURRENT_SECURITY_STATUS.md).
+The last formally frozen security-phase checkpoint is **Phase 8**. Phase 9A was research only; later selected Runtime Code Integrity, Policy Integrity and Diagnostic Privacy are implemented. The Gateway describes optional Pi worker control, not the full current harness architecture. For exact current security claims and identities, read [`../../CURRENT_SECURITY_STATUS.md`](../../CURRENT_SECURITY_STATUS.md).
 
 The orchestration authority model remains separate from the security phase stack:
 

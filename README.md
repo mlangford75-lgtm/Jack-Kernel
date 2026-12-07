@@ -6,10 +6,9 @@
 
 Jack Kernel is a local-first, host-authoritative inference mediation and control runtime. It sits between an agent or harness and an OpenAI-compatible model backend, adding deterministic reasoning, tool, context, evidence, runtime identity and security controls. Jack is neither the agent nor the model.
 
-```text
-Agent / harness -> Jack Kernel -> OpenAI-compatible model backend
-                   :8001/v1      (LM Studio default :1234/v1)
-```
+![Current Jack Kernel architecture](assets/architecture.svg)
+
+The earlier [Pi orchestration diagrams](assets/orchestration/README.md) illustrate a specific historical deployment, not the full product.
 
 ## Start here
 
@@ -18,7 +17,7 @@ Agent / harness -> Jack Kernel -> OpenAI-compatible model backend
 - [Harness Launcher](Harness_Launcher/README.md) — Pi, Codex CLI and future harness integrations.
 - [Agents](Agents/README.md) — Jack's reasoning and cognitive programs, profiles and authority boundaries.
 - [Security Center guide](docs/security/SECURITY_CENTER_GUIDE.md) — configure with **K** in the launcher.
-- [Documentation](Documentation/README.md) — architecture, research and historical records.
+- [Documentation](Documentation/README.md) — current architecture, research and historical records.
 
 ### Run on Windows
 
@@ -56,7 +55,7 @@ The [December 7 Codex CLI merge](https://github.com/mlangford75-lgtm/Jack-Kernel
 
 Agentic Flash uses one thinking-off model stage and a deterministic host commit. Balanced runs thinking-on Stage 1 and thinking-off Stage 2; Thorough permits thinking in both stages. Translated adds a translation-only continuation. Stage 2 has no tool or answer authority: Jack preserves the exact completed answer and projects authenticated working knowledge for future turns. Current source-only memory excludes replay of canonical U/A1 and inherited native R2; old alternative layouts are historical.
 
-Coder separates the non-executing Architect's specification from Coder's independent execution, verification and final response. Architect has authorized read-only inspection (read, ls, find/glob, grep), not shell or mutation authority. Balanced Coder omits the Stage-2 inference. Legacy TAS/Deep Reasoning and Ultra implementations are not current launcher selections; retained compatibility source is not a recommendation to use them.
+Coder separates the non-executing Architect's specification from Coder's independent execution, verification and final response. Architect has authorized read-only inspection (read, ls, find/glob, grep), not shell or mutation authority. Coder Flash and Balanced use a thinking-off, tools-off Stage-2 memory inference; Thorough permits thinking in that memory pass. Only Agentic Flash replaces Stage 2 with a deterministic host result. Legacy TAS/Deep Reasoning and Ultra implementations are not current launcher selections; retained compatibility source is not a recommendation to use them.
 
 ## Security and reliability
 
@@ -70,6 +69,8 @@ The last formally frozen security-phase checkpoint remains [Phase 8](https://git
 
 - [PR #183](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/183): consolidated security remediation, agent reliability, CPU optimization and portable Pi.
 - [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184): stock Codex CLI inference integration, Harness Launcher, multi-instance hardening and automatic Canary quarantine sizing.
+
+[PR #186](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/186) subsequently updated only the shared Architect and Coder prompts. Its quality improvements await operator live testing; both X-High instructions are unchanged.
 
 The final PR #184 Windows CI comparison reported **2,605 passed / 105 inherited failures**, versus **2,333 passed / 105 failed** on the preceding Main. No new failing identities were found; CI is not fully green. The connector and native-path checks passed on Windows/Linux/macOS; live qualification remains scoped to the tested configurations. See [Current Security Status](CURRENT_SECURITY_STATUS.md).
 

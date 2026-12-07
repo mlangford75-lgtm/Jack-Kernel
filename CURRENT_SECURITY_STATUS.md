@@ -4,7 +4,7 @@
 **Reviewed integration baseline:** [`d48be98cb7d3654f339ba2a0449342be1db4018b`](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/d48be98cb7d3654f339ba2a0449342be1db4018b)
 **Integration tag:** [`codex-cli-integration-validated-2026-12-07`](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/codex-cli-integration-validated-2026-12-07)
 
-This is a current implementation and evidence summary, not a new frozen security-phase certification. The [Phase 8 validation checkpoint](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/security-layer-phase8-validated-2026-10-06) remains the last formally frozen full security-phase checkpoint (closure commit `cebe9fd75fe30a9c84a0af08d2105af448fc3d00`). Phase 9A was research only; later enforcement is implemented and scoped by its actual qualification.
+This is a current implementation and evidence summary, not a new frozen security-phase certification. Main subsequently merged prompt-only [PR #186](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/186) at `321b0d0177ac633d7b08d52560282a30a7428509`; its operator model-quality testing remains separate from the integration milestone. The [Phase 8 validation checkpoint](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/security-layer-phase8-validated-2026-10-06) remains the last formally frozen full security-phase checkpoint (closure commit `cebe9fd75fe30a9c84a0af08d2105af448fc3d00`). Phase 9A was research only; later enforcement is implemented and scoped by its actual qualification.
 
 ## Active secured runtime
 
