@@ -16,7 +16,7 @@ Agent / harness -> Jack Kernel -> OpenAI-compatible model backend
 - [Getting Started](GETTING_STARTED.md) — installation, settings and operation.
 - [Current Security Status](CURRENT_SECURITY_STATUS.md) — active controls, release evidence and explicit limits.
 - [Harness Launcher](Harness_Launcher/README.md) — Pi, Codex CLI and future harness integrations.
-- [Agent](Agent/README.md) — Jack's reasoning and cognitive programs, profiles and authority boundaries.
+- [Agents](Agents/README.md) — Jack's reasoning and cognitive programs, profiles and authority boundaries.
 - [Security Center guide](docs/security/SECURITY_CENTER_GUIDE.md) — configure with **K** in the launcher.
 - [Documentation](Documentation/README.md) — architecture, research and historical records.
 
@@ -78,7 +78,7 @@ The final PR #184 Windows CI comparison reported **2,605 passed / 105 inherited 
 - `jack_kernel.py` and `jack_secure_entrypoint.py`: inference runtime and secured startup.
 - `jack_*.py`: runtime services, security enforcement, policy, compatibility and cognition modules.
 - `Harness_Launcher/`: single navigation section for stock harness integrations. During path migration, the existing `Pi/` and `Codex/` implementation directories remain in their qualified locations.
-- `Agent/`: cognitive programs, profile documentation and authority boundaries.
+- `Agents/`: all selections under launcher option 3 — Agents, including native reasoning, Agentic, Coder and both Debugger modes.
 - `tests/`, `.github/workflows/`, `scripts/`: regression and qualification infrastructure.
 - `Documentation/`, `docs/security/`, `experiments/`: technical documentation, historical security checkpoints and experimental evidence.
 
