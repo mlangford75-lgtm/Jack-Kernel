@@ -1385,44 +1385,6 @@ def test_tool_receipt_reports_cwd_only_when_authentically_supplied(monkeypatch, 
     assert "executor_reported_cwd=" not in k._agentic_tool_history_note(h)
 
 
-def test_planner_read_tool_allowlist_and_shell_must_not_mutate(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path)
-    offered = [
-        {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}},
-        {"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}},
-        {"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}},
-        {"type": "function", "function": {"name": "powershell", "parameters": {"type": "object"}}},
-        {"type": "function", "function": {"name": "edit", "parameters": {"type": "object"}}},
-    ]
-    assert [x["function"]["name"] for x in k._coder_planner_tools(offered)] == ["read", "bash"]
-    for command in ("ls -a", "ls -la ./workspace",
-                    'ls -la "C:\\Users\\default.DESKTOP-M8143Q1\\Desktop\\clock\\Agentic_Testing"',
-                    "cat src/main.py",
-                    "head -n 40 ./foo.py", "rg -n 'function' src", "pwd",
-                    "pwd && ls -la", "ls -la ./workspace && pwd",
-                    "pwd && ls -la && cat README.md"):
-        assert k._coder_planner_safe_inspection_command(command), command
-    for command in ("rm -rf .", "ls -a; rm -rf .", "cat x | sh",
-                    "python -c print(1)", "git checkout main",
-                    "rg foo --pre=touch", "find . -exec rm {} \\;",
-                    "ls . > output.txt", "cat $(touch pwned)",
-                    "ls\nrm -rf .", "pwd && rm -rf .",
-                    "pwd && ls -la && touch new.txt",
-                    "pwd && cat x | sh", "ls -la &&", "ls -la && && pwd",
-                    "ls -la & echo bad", "ls -la || pwd"):
-        assert not k._coder_planner_safe_inspection_command(command), command
-    def call(name, args):
-        return {"id": "t", "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args)}}
-    assert not k._coder_planner_tool_errors([call("read", {"path": "a.py"})])
-    assert not k._coder_planner_tool_errors([call("bash", {"command": "ls -la"})])
-    assert k._coder_planner_tool_errors([call("write", {"path": "a.py", "content": "x"})])
-    assert k._coder_planner_tool_errors([call("bash", {"command": "touch a.py"})])
-    assert k._coder_planner_tool_errors([call("describe_image", {
-        "image_path": "screenshot.png", "prompt": "Describe visual layout", "compress": False
-    })])
-
-
 def test_planner_rejection_logs_cause_without_releasing_unsafe_tool(monkeypatch, tmp_path, caplog):
     k = load(monkeypatch, tmp_path, planner="flash")
     import logging

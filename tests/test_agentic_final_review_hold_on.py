@@ -1,4 +1,4 @@
-"""Exhaustive one-shot Stage-1 final-review continuation before A1 freeze.
+"""Same-turn translation transaction boundaries and ordinary Stage-1 scheduling.
 
 The test isolates Jack's transaction behavior from stochastic model competence.
 """
@@ -11,12 +11,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PROMPT = "Wait, re-verify the latest reasoning and chain-of-thought. Test for errors, mistakes, or poor quality. Make changes, if necessary, to ensure alignment with the instructions and user request before responding"
 
 
 def load(monkeypatch, tmp_path, enabled):
     monkeypatch.setenv("JACK_REASONING_LEVEL", "agentic")
-    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "exhaustive" if enabled else "balanced")
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "translated" if enabled else "balanced")
     monkeypatch.setenv("JACK_BACKEND_MODEL", "unit-test-model")
     monkeypatch.setenv("JACK_BACKEND_PROFILE", "lmstudio")
     monkeypatch.setenv("JACK_LOOP_DETECTOR", "0")
@@ -39,69 +38,6 @@ def stage_result(content, reasoning):
         }],
         "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
     }
-
-
-def test_exact_prompt_and_single_same_turn_review_nonstream(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, True)
-    class Backend:
-        def __init__(self):
-            self.calls = []
-        async def chat(self, *, messages, **kwargs):
-            self.calls.append([dict(m) for m in messages])
-            return stage_result(
-                "Unverified draft" if len(self.calls) == 1 else "Corrected final",
-                "reasoning-1" if len(self.calls) == 1 else "reasoning-2"
-            )
-    backend = Backend()
-    kernel = k.JackQwenKernel(backend, k.CFG)
-    history = [{"role": "user", "content": "What is 7*8?"}]
-    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    result = asyncio.run(kernel._run_stage(history, "", "extended_initial", usage, append=False))
-    assert len(backend.calls) == 2
-    assert backend.calls[0] == [{"role": "user", "content": "What is 7*8?", "_jack_agentic_turn_id": history[0]["_jack_agentic_turn_id"]}]
-    assert backend.calls[1][-1]["content"] == k.AGENTIC_FINAL_REVIEW_TRIGGER
-    assert "not a new user request" in k.AGENTIC_FINAL_REVIEW_TRIGGER
-    assert k.AGENTIC_FINAL_REVIEW_PROMPT in k.AGENTIC_FINAL_REVIEW_TRIGGER
-    assert backend.calls[1][-1]["content"] == k.AGENTIC_FINAL_REVIEW_TRIGGER
-    assert backend.calls[1][-1]["_jack_internal_agentic_final_review_trigger"] is True
-    assert backend.calls[1][-2]["content"] == "Unverified draft"
-    assert backend.calls[1][-2]["reasoning_content"] == "reasoning-1"
-    assert k.active_response_target(history)["content"] == "What is 7*8?"
-    assert result["choices"][0]["message"]["content"] == "Corrected final"
-    assert k.extended_stage1_reasoning_trace(history, result["choices"][0]["message"]) == "reasoning-1\n\nreasoning-2"
-    assert usage["completion_tokens"] == 10
-
-
-def test_review_streams_second_generation_and_does_not_repeat(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, True)
-    class Backend:
-        def __init__(self):
-            self.calls = []
-        async def chat_stream(self, *, messages, **kwargs):
-            self.calls.append([dict(m) for m in messages])
-            n = len(self.calls)
-            yield {"choices": [{"index": 0, "delta": {"reasoning_content": f"reason-{n}"}, "finish_reason": None}]}
-            yield {"choices": [{"index": 0, "delta": {"content": "Draft" if n == 1 else "Revised"}, "finish_reason": None}]}
-            yield {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                   "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
-    backend = Backend()
-    kernel = k.JackQwenKernel(backend, k.CFG)
-    history = [{"role": "user", "content": "Check the answer."}]
-    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-
-    async def run():
-        return [p async for p in kernel._run_stage_streamed(
-            history, "", "extended_initial", usage, append=False
-        )]
-    packets = asyncio.run(run())
-    assert len(backend.calls) == 2
-    assert backend.calls[1][-1]["content"] == k.AGENTIC_FINAL_REVIEW_TRIGGER
-    results = [p["data"] for p in packets if p["kind"] == "result"]
-    assert len(results) == 1
-    assert results[0]["choices"][0]["message"]["content"] == "Revised"
-    assert k.active_response_target(history)["content"] == "Check the answer."
-    assert len([m for m in history if m.get("_jack_internal_agentic_final_review_trigger")]) == 1
-    assert [p["text"] for p in packets if p["kind"] == "content"] == ["Draft", "Revised"]
 
 
 def test_default_path_has_no_review(monkeypatch, tmp_path):

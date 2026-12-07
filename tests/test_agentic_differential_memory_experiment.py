@@ -1,4 +1,4 @@
-"""Retired differential-memory switch cannot change the sole isolated Stage-2 payload."""
+"""Retired Agentic memory flags cannot change the current isolated Stage-2 payload."""
 import asyncio
 import importlib.util
 import json
@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load(monkeypatch, tmp_path, *, differential):
+def load(monkeypatch, tmp_path, *, differential=False, final_paper=False):
     monkeypatch.setenv("JACK_REASONING_LEVEL", "agentic")
     monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
     monkeypatch.setenv("JACK_BACKEND_PROFILE", "lmstudio")
@@ -20,7 +20,7 @@ def load(monkeypatch, tmp_path, *, differential):
     monkeypatch.setenv("JACK_AGENTIC_TRANSACTION_LINKS", "1")
     monkeypatch.setenv("JACK_AGENTIC_TASK_ANCHOR", "0")
     monkeypatch.setenv("JACK_AGENTIC_STAGE2_CACHE_EXPERIMENT", "1")
-    monkeypatch.setenv("JACK_AGENTIC_STAGE2_FINAL_PAPER", "0")
+    monkeypatch.setenv("JACK_AGENTIC_STAGE2_FINAL_PAPER", "1" if final_paper else "0")
     monkeypatch.setenv("JACK_AGENTIC_DIFFERENTIAL_MEMORY", "1" if differential else "0")
     monkeypatch.setenv("JACK_AGENTIC_STAGE2_RETENTION_TEST", "baseline")
     monkeypatch.setenv("JACK_FORENSIC_ARCHIVE_MODE", "off")
@@ -76,12 +76,13 @@ async def capture(k, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_differential_flag_cannot_change_isolated_stage2(monkeypatch, tmp_path, stream):
+def test_retired_memory_flags_cannot_change_isolated_stage2(monkeypatch, tmp_path, stream):
     control = load(monkeypatch, tmp_path, differential=False)
     a = asyncio.run(capture(control, stream))
-    alternate = load(monkeypatch, tmp_path, differential=True)
-    b = asyncio.run(capture(alternate, stream))
-    assert a == b
+    for differential, final_paper in ((True, False), (False, True)):
+        alternate = load(monkeypatch, tmp_path, differential=differential, final_paper=final_paper)
+        assert asyncio.run(capture(alternate, stream)) == a
+        assert alternate._stage_continuation(alternate.STAGES["extended_reflection"]) == alternate.AGENTIC_36_STAGE2_PROMPT
     messages = a["messages"]
     assert [m["role"] for m in messages] == ["system", "user"]
     assert messages[0]["content"] == control.AGENTIC_36_STAGE2_PROMPT + "\n\n" + control.AGENTIC_STAGE2_MEMORY_TRIGGER
@@ -95,4 +96,3 @@ def test_differential_flag_cannot_change_isolated_stage2(monkeypatch, tmp_path, 
     for forbidden in ("Make the clock gold.", "Edited clock.html; rendering unverified.", "Prior memory"):
         assert forbidden not in json.dumps(messages)
     assert "tools" not in a and "tool_choice" not in a
-    assert alternate._stage_continuation(alternate.STAGES["extended_reflection"]) == alternate.AGENTIC_36_STAGE2_PROMPT

@@ -1,85 +1,50 @@
-"""Regression checks for Coder Planner read-only tool admission.
+"""Architect inspection authority at its actual host-owned release gate.
 
-The model may propose varied valid inspection syntax; Jack must admit those
-without weakening the authority boundary or executing shell mutations.
+Do not test the unused historical shell-command parser as a security boundary.
+Architect may inspect via supported structured tools; shell execution belongs
+to Coder. The real executor and registered capability tests remain independent.
 """
-import ast
 import json
-from pathlib import Path
 
 import pytest
 
-
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "jack_kernel.py"
+from test_agentic_coder_planner_executor import load
 
 
-def _guard():
-    # Compile only the validator, avoiding live-server import side effects.
-    source = SOURCE.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    node = next(n for n in tree.body
-                if isinstance(n, ast.FunctionDef)
-                and n.name == "_coder_planner_safe_inspection_command")
-    module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
-    import re
-    from typing import Any
-    scope = {
-        "Any": Any,
-        "re": re,
-        "_CODER_PLANNER_SHELL_BAD": frozenset(";" + chr(10) + chr(13) + "|&><$(){}!" + chr(96)),
+def _tool(name):
+    return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+
+
+def _call(name, arguments):
+    return {"id": "inspection", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)}}
+
+
+@pytest.mark.parametrize("planner", ("flash", "balanced", "thorough"))
+def test_architect_structured_inspection_boundary(monkeypatch, tmp_path, planner):
+    k = load(monkeypatch, tmp_path, planner=planner)
+    allowed = {
+        "read": {"path": "a.py"},
+        "ls": {"path": "."},
+        "find": {"pattern": "*.py"},
+        "glob": {"pattern": "*.py"},
+        "grep": {"pattern": "TODO"},
     }
-    exec(compile(module, str(SOURCE), "exec"), scope)
-    return scope[node.name]
-
-
-@pytest.mark.parametrize("command", [
-    "pwd",
-    "ls -la",
-    'ls -la "C:/Users/example/Desktop/clock/Agentic_Testing"',
-    "pwd && ls -la",
-    'find "C:/Users/example/Desktop/clock/Agentic_Testing" -mindepth 1 | wc -l',
-    'find . -type f -name "*.py" -print',
-    'find . -maxdepth 2 -type d',
-    "rg --files",
-    'rg -n "class Planner" .',
-    'grep -R -n "TODO" .',
-    "ls -la | wc -l",
-    "git --no-optional-locks status --short",
-    "git diff --stat",
-    "git log --oneline -5",
-    "git rev-parse --show-toplevel",
-    "git ls-files",
-    "command -v python",
-    "stat -c %s file.txt",
-])
-def test_read_only_inspections_admitted(command):
-    assert _guard()(command), command
-
-
-@pytest.mark.parametrize("command", [
-    "touch changed.txt",
-    "rm -rf .",
-    "mkdir new",
-    "git add .",
-    "git checkout main",
-    "git reset --hard",
-    "git config core.hooksPath .",
-    "python -c 'open(\"file\",\"w\").write(\"bad\")'",
-    'find . -exec touch pwned \\;',
-    'find . -delete',
-    'find . -fprint output.txt',
-    "ls -la > output.txt",
-    "ls -la | tee output.txt",
-    "ls -la || touch bad",
-    "ls -la && rm -rf .",
-    "ls -la; echo bad",
-    "ls -la $(touch bad)",
-    "ls -la `touch bad`",
-    "git -c core.pager=sh status",
-    "git diff --ext-diff",
-    "git status --untracked-files=all",
-    "command -v python && python -c 'print(1)'",
-])
-def test_mutating_or_ambiguous_commands_denied(command):
-    assert not _guard()(command), command
+    denied = {
+        "write": {"path": "a.py", "content": "x"},
+        "edit": {"path": "a.py", "oldText": "a", "newText": "b"},
+        "bash": {"command": "ls -la"},
+        "powershell": {"command": "Get-ChildItem"},
+        "describe_image": {"image_path": "screenshot.png"},
+    }
+    offered = [_tool(n) for n in (*allowed, *denied)]
+    assert [t["function"]["name"] for t in k._coder_planner_tools(offered)] == list(allowed)
+    for name, args in allowed.items():
+        assert not k._coder_planner_tool_errors([_call(name, args)]), name
+    for name, args in denied.items():
+        assert k._coder_planner_tool_errors([_call(name, args)]), name
+    for command in ("touch changed.txt", "git checkout main", "pwd && ls -la"):
+        assert k._coder_planner_tool_errors([_call("bash", {"command": command})])
+    assert k.STAGES["coder_planner"].allow_tools
+    assert k.STAGES["extended_initial"].allow_tools
+    assert not k.STAGES["extended_reflection"].allow_tools
