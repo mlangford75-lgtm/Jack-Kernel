@@ -36,6 +36,10 @@ OpenAI-compatible model backend
 
 ![Jack Kernel architecture](assets/architecture.svg)
 
+![Linux Kernel and Jack Kernel — shared architectural principle](assets/kernel-comparison.svg)
+
+The comparison is about mediation and host authority, not equivalent OS privilege. Jack's deterministic controls do not make model-generated cognition deterministic.
+
 Jack mediates inference through its OpenAI-compatible API, including Responses compatibility. It can also mediate an optional supervisory control plane through Orchestration Gateway v2:
 
 ```text
@@ -84,6 +88,10 @@ Agentic separates substantive reasoning and execution from long-horizon working-
 | Translated | On, plus translation extension | Thinking-on memory inference |
 
 The current retrospective receives a source-only projection of Stage-1 reasoning and authenticated tool evidence. Canonical user request and frozen answer ownership remain host-controlled; neither is replayed as a new task into the memory request. Stage 2 uses its own dedicated instructions, cannot execute tools or revise the completed answer, and does not inherit prior native Stage-2 reasoning. The host projects authenticated working knowledge into later turns, preserving consequential evidence and retiring redundant cognition.
+
+![Simple FIFO versus Jack-managed Agentic context](assets/agentic-context.svg)
+
+Historical native reasoning is retired from the active projection. Caller-replayed tool calls and results are preserved in original order, without a Jack-imposed count, character or token cap in this compaction path. The backend still has finite context, and model-authored memory is not a guarantee of perfect recall.
 
 Tool-result continuations use host-owned checkpoints rather than caller-selected stage identifiers. Recovery preserves valid completed work, subject to the active evidence and authority boundaries. A tool result is evidence of a reported outcome, not independent proof of an external effect.
 
