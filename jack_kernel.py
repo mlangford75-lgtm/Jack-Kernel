@@ -483,18 +483,6 @@ def _bind_runtime_path_policy() -> Any:
     if policy.lane_id != LANE_ID:
         raise RuntimeError("Path policy lane ownership mismatch")
 
-    # OpenCode's native glob is a structured directory search, just like find.
-    # Bind its represented path contract only for Inspector; the other agents'
-    # existing authority and the operator's explicit contracts remain unchanged.
-    if _inspector_enabled() and not any(
-        contract.tool_name.casefold() == "glob" for contract in policy.custom_tool_contracts
-    ):
-        policy = replace(policy, custom_tool_contracts=policy.custom_tool_contracts + (
-            jack_path_policy.StructuredToolPathContract(
-                "glob", ("path",), default_to_executor_cwd=True, operation="inspect"
-            ),
-        ))
-
     _RUNTIME_PATH_POLICY = policy
     return policy
 
@@ -3853,212 +3841,106 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
     ]
 
 
-def _inspector_argument_contract(name: Any, fields: Any = None) -> Any:
-    """Exact native structured inspection contracts or operator-registered inspection.
+def _inspector_tool_blocked(name: Any) -> bool:
+    """Withhold known native local mutation/execution tools, not unknown tools.
 
-    Names alone do not authorize tools. Native Pi, Codex, OpenCode and Jan
-    inspection capabilities are bounded by source-reviewed argument surfaces
-    and existing policy gates. Other tools need a host-owned exact contract.
-    Unclassified tools are unavailable, not presumed malicious.
+    This is a tool filter, not an OS sandbox. Existing Jack security still
+    governs every retained capability, including MCP and web.
     """
-    if type(name) is not str or _RUNTIME_PATH_POLICY is None:
-        return None
-    native = {
-        "read": ({"path": "string", "offset": "number", "limit": "number"}, {"path"}),
-        "ls": ({"path": "string", "limit": "number"}, set()),
-        "find": ({"pattern": "string", "path": "string", "limit": "number"}, {"pattern"}),
-        "glob": ({"pattern": "string", "path": "string", "hidden": "boolean",
-                  "limit": "number"}, {"pattern"}),
-        # Pi, Jan (snake_case), and OpenCode (include/caseSensitive) expose
-        # distinct native schemas. Do not combine them into an invented tool.
-        "grep": ({"pattern": "string", "path": "string", "limit": "number",
-                  "literal": "boolean"}, {"pattern"}),
-        # Source-reviewed retrieval, not a generic HTTP request/execute tool.
-        "webfetch": ({"url": "string", "format": "string", "timeout": "number"}, {"url"}),
-        "web_fetch": ({"url": "string"}, {"url"}),
-        "web_search": ({"query": "string", "count": "integer"}, {"query"}),
-        # Codex native local image inspection already has a Phase-4 path gate.
-        # A non-primary environment is not qualified by that gate.
-        "view_image": ({"path": "string", "detail": "string",
-                        "environment_id": "string"}, {"path"}),
-    }
-    if name in native:
-        registered = tuple(c for c in _runtime_path_policy().custom_tool_contracts
-                           if c.tool_name.casefold() == name)
-        if name == "glob":
-            # Use only the startup-owned structured path contract; never
-            # shadow an incompatible operator registration.
-            if len(registered) != 1 or not (
-                registered[0].tool_name == "glob" and
-                registered[0].path_fields == ("path",) and
-                registered[0].default_to_executor_cwd and
-                registered[0].operation == "inspect" and
-                not registered[0].argument_types
-            ):
-                return None
-        elif registered:
-            return None
-        schema, required = native[name]
-        if name == "grep":
-            variants = (
-                {**schema, "glob": "string", "ignoreCase": "boolean", "context": "number"},
-                {**schema, "glob": "string", "ignore_case": "boolean", "context": "number"},
-                {**schema, "include": "string", "caseSensitive": "boolean"},
-            )
-            selected = next((v for v in variants
-                             if fields is None or set(fields).issubset(v)), None)
-            if selected is None:
-                return None
-            schema = selected
-        return schema, required, False
-    # Explicitly known execution/mutation identities cannot be reclassified
-    # as inspection by an accidental operator contract. Other registered
-    # capabilities retain the trusted host contract as their source of authority.
-    if name.casefold() in {
-        "read", "ls", "find", "grep", "glob", "view_image",
-        "webfetch", "web_fetch", "web_search",
-        # These known capabilities are mixed-purpose or lack an established
-        # read scope. A registry entry must not relabel them as inspection.
-        "memory", "memory_write", "memory_edit", "memory_delete", "memory_move",
-        "skill_write", "skill_list", "skill_read", "screenshot", "websearch",
-        "task", "subagent", "todowrite", "todo", "browser", "ask",
-        "write", "edit", "apply_patch", "patch", "delete", "rename",
-        "move", "copy", "create",
+    if not isinstance(name, str) or not name.strip():
+        return True
+    exact = name.strip()
+    if _RUNTIME_PATH_POLICY is not None:
+        for contract in _runtime_path_policy().custom_tool_contracts:
+            if exact == contract.tool_name and contract.operation == "mutate":
+                return True
+
+    # A remote MCP operation's name is not a native filesystem contract.
+    if exact.casefold().startswith(("mcp__", "mcp_", "mcp:")):
+        return False
+
+    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", exact)
+    separated = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", separated)
+    normalized = "_".join(re.findall(r"[a-z0-9]+", separated.casefold()))
+    if normalized in {
+        "write", "edit", "patch", "apply_patch", "delete", "remove",
+        "rename", "move", "copy", "create", "append", "replace",
+        "touch", "mkdir", "rmdir", "truncate", "chmod", "chown",
+        "memory_write", "memory_edit", "memory_delete", "memory_move",
+        "memory_create", "memory_update", "skill_write", "skill_edit",
+        "skill_delete", "skill_create", "skill_update", "skill_move",
         "bash", "powershell", "pwsh", "shell", "terminal", "command",
-        "exec", "cmd", "exec_command", "write_stdin", "python",
-        "execute", "run_code", "codemode", "delegate", "multi_agent_v1",
-        "spawn_agent", "send_input", "close_agent", "update_plan",
-        "request_user_input", "request_plugin_install", "create_goal", "update_goal",
+        "exec", "cmd", "exec_command", "run_command", "execute_command",
+        "shell_command", "terminal_command", "run_shell", "write_stdin",
+        "python", "javascript", "execute", "run_code", "execute_code",
+        "code_execution", "codemode", "code_mode", "spawn_process",
+        "start_process", "kill_process", "stop_process", "restart_process",
+        "task", "subagent", "delegate", "spawn_agent", "send_input",
+        "close_agent", "multi_agent_v1",
+        "install", "uninstall", "install_package", "uninstall_package",
+        "update_package", "install_plugin", "request_plugin_install",
+        "set_config", "update_config", "write_config", "edit_config",
+        "set_setting", "update_settings", "set_env", "set_environment",
+        "git_commit", "git_checkout", "git_switch", "git_reset",
+        "git_merge", "git_rebase", "git_apply", "git_add", "git_stash",
+        "git_clean", "git_pull", "git_clone",
     }:
-        return None
-    contract = _coder_registered_inspection_contract(name)
-    if contract is None:
-        return None
-    return dict(contract.argument_types), set(contract.required_fields), True
+        return True
+
+    # Recognize explicit local mutation aliases, not arbitrary substrings.
+    words = normalized.split("_")
+    mutation = {"write", "edit", "patch", "delete", "remove", "rename",
+                "move", "copy", "create", "append", "replace", "save",
+                "truncate", "modify", "update", "overwrite", "mkdir", "rmdir"}
+    local_objects = {"file", "files", "directory", "directories", "folder",
+                     "folders", "filesystem", "memory", "skill", "skills",
+                     "config", "configuration", "settings"}
+    return bool(words and words[0] in mutation and
+                any(word in local_objects for word in words[1:]))
 
 
-def _inspector_call_allowed(call: Any, parameters: Any = None) -> bool:
+def _inspector_call_allowed(call: Any) -> bool:
+    """Apply the same native-tool restriction at every release boundary."""
     if not isinstance(call, dict) or call.get("type", "function") != "function":
         return False
     function = call.get("function")
     if not isinstance(function, dict):
         return False
-    try:
-        def unique_object(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("ambiguous inspection arguments")
-                result[key] = value
-            return result
+    name = function.get("name")
+    if _inspector_tool_blocked(name):
+        return False
 
-        raw = function.get("arguments")
-        args = json.loads(raw, object_pairs_hook=unique_object) if isinstance(raw, str) else raw
-    except (TypeError, ValueError, RecursionError):
-        return False
-    if type(args) is not dict:
-        return False
-    contract = _inspector_argument_contract(function.get("name"), args)
-    if contract is None:
-        return False
-    schema, required, _ = contract
-    if not required.issubset(args) or not set(args).issubset(schema):
-        return False
-    types = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,)}
-    # The proposed call must also conform to the exact offered variant.
-    # In particular, do not accept Jan flags in an OpenCode grep invocation.
-    if parameters is not None:
-        props = parameters.get("properties")
-        if not isinstance(props, dict) or not set(args).issubset(props):
-            return False
-        for key, value in args.items():
-            spec = props[key]
-            if not isinstance(spec, dict) or type(value) not in types.get(spec.get("type"), ()):
-                return False
-    import math
-    if any(type(value) not in types[schema[key]] or
-           (type(value) is float and not math.isfinite(value))
-           for key, value in args.items()):
-        return False
-    if function["name"] in {"web_fetch", "webfetch"}:
-        # Retrieval schemas have no method, body, headers or executable input.
-        # Egress remains subject to existing Canary/credential release checks;
-        # this is not a claim that remote HTTP servers cannot have side effects.
-        from urllib.parse import urlsplit
+    # Jan memory is mixed-purpose. Keep its native read operations.
+    if name.strip().casefold() == "memory":
         try:
-            url = args["url"]
-            if any(ord(char) <= 32 or ord(char) == 127 for char in url):
-                return False
-            target = urlsplit(url)
-            if (target.scheme not in {"http", "https"} or not target.hostname
-                    or target.username is not None or target.password is not None):
-                return False
-            _ = target.port
-        except ValueError:
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("ambiguous memory operation")
+                    result[key] = value
+                return result
+
+            raw = function.get("arguments")
+            args = json.loads(raw, object_pairs_hook=unique_object) if isinstance(raw, str) else raw
+        except (TypeError, ValueError, RecursionError):
             return False
-        return ("format" not in args or args["format"] in {"text", "markdown", "html"}) and (
-            "timeout" not in args or 0 < args["timeout"] <= 120
-        )
-    if function["name"] == "web_search":
-        return bool(args["query"].strip()) and ("count" not in args or 1 <= args["count"] <= 20)
-    if function["name"] == "view_image":
-        # The existing native-image gate establishes represented path coverage
-        # at release/admission. Never infer a remote executor environment.
-        return bool(args["path"].strip()) and "environment_id" not in args
-    import jack_path_policy
-    active = _runtime_path_policy()
-    extraction = jack_path_policy.extract_structured_tool_paths(
-        function["name"], args, path_style=active.path_style,
-        custom_contracts=active.custom_tool_contracts,
-    )
-    return bool(extraction.applicable and not extraction.error)
+        return isinstance(args, dict) and args.get("op") in ("view", "search")
+
+    # No extra schema, path, web, MCP or retrieval restrictions.
+    return True
 
 
 def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, Any]], Any]:
-    """Preserve offered read-only schemas; never grant a forced forbidden choice."""
+    """Preserve every nonblocked native definition without rewriting it."""
     if choice == "none" or not isinstance(tools, list):
         return [], "none"
-    projected = []
-    # Ambiguous duplicate names cannot be bound to a single executor contract.
-    counts: Dict[str, int] = {}
-    for tool in tools:
-        function = tool.get("function") if isinstance(tool, dict) else None
-        name = function.get("name") if isinstance(function, dict) else None
-        if isinstance(name, str):
-            counts[name] = counts.get(name, 0) + 1
-    for tool in tools:
-        if not isinstance(tool, dict) or tool.get("type") != "function":
-            continue
-        function = tool.get("function")
-        if not isinstance(function, dict):
-            continue
-        name = function.get("name")
-        params = function.get("parameters")
-        if not isinstance(params, dict) or params.get("type") != "object":
-            continue
-        props, actual_required = params.get("properties"), params.get("required", [])
-        if not isinstance(props, dict):
-            continue
-        contract = _inspector_argument_contract(name, props)
-        if contract is None or counts.get(name) != 1:
-            continue
-        expected, required, registered = contract
-        if (not isinstance(props, dict) or not isinstance(actual_required, list)
-                or any(type(key) is not str for key in actual_required)
-                or not required.issubset(actual_required)
-                or not set(actual_required).issubset(props)
-                or not set(props).issubset(expected)):
-            continue
-        if registered and (set(props) != set(expected) or set(actual_required) != required):
-            continue
-        if name == "view_image" and "environment_id" in actual_required:
-            continue
-        if any(not isinstance(spec, dict) or
-               (spec.get("type") != expected[key] and
-                not (not registered and expected[key] == "number" and spec.get("type") == "integer"))
-               for key, spec in props.items()):
-            continue
-        projected.append(tool)
+    projected = [
+        tool for tool in tools
+        if isinstance(tool, dict) and tool.get("type") == "function"
+        and isinstance(tool.get("function"), dict)
+        and not _inspector_tool_blocked(tool["function"].get("name"))
+    ]
     if not projected:
         return [], "none"
     if isinstance(choice, dict):
@@ -5849,8 +5731,8 @@ def _tool_call_validation_errors(
             continue
         schema = schemas.get(name)
         if schema is None:
-            if _inspector_enabled():
-                errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
+            if _inspector_enabled() and _inspector_tool_blocked(name):
+                errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
             else:
                 errors.append(f"tool call {index} names unavailable tool {name!r}")
             continue
@@ -5874,8 +5756,8 @@ def _tool_call_validation_errors(
         missing = [str(key) for key in required if str(key) not in args]
         if missing:
             errors.append(f"tool call {index} ({name}): missing required propert{'y' if len(missing)==1 else 'ies'} " + ", ".join(missing))
-        elif _inspector_enabled() and not _inspector_call_allowed(call, parameters):
-            errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
+        elif _inspector_enabled() and not _inspector_call_allowed(call):
+            errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
     return errors
 
 
@@ -5930,14 +5812,15 @@ def _phase4_partition_structured_tool_calls(
         return [], []
 
     if _RUNTIME_PATH_POLICY is None:
-        if _inspector_enabled():
-            return [], [f"tool call {index}: Inspector inspection authority unavailable"
-                        for index in range(len(calls))]
-        return [
-            copy.deepcopy(call)
-            for call in calls
-            if isinstance(call, dict)
-        ], []
+        allowed, errors = [], []
+        for index, call in enumerate(calls):
+            if not isinstance(call, dict):
+                continue
+            if _inspector_enabled() and not _inspector_call_allowed(call):
+                errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
+            else:
+                allowed.append(copy.deepcopy(call))
+        return allowed, errors
 
     import jack_path_policy
 
@@ -5960,7 +5843,7 @@ def _phase4_partition_structured_tool_calls(
 
     for index, call in enumerate(calls):
         if _inspector_enabled() and not _inspector_call_allowed(call):
-            errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
+            errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
             continue
         if not isinstance(call, dict):
             continue
@@ -6026,12 +5909,6 @@ def _phase4_partition_structured_tool_calls(
         # An unavailable command contract is not a forbidden target. Do not
         # claim coverage or block the tool merely for an unfamiliar dialect.
         if not contract_applied:
-            if _inspector_enabled() and function_name == "view_image":
-                errors.append(
-                    f"tool call {index}: Inspector could not establish image inspection path authority. "
-                    "Use the known authorized absolute local image path; do not guess or select another environment."
-                )
-                continue
             allowed.append(candidate)
             continue
 
@@ -6314,14 +6191,6 @@ def _phase4_executor_admission_decision(
         at_executor_admission=True,
     )
 
-    if _inspector_enabled() and tool_name == "view_image" and not contract_applied:
-        return {
-            "protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
-            "runtime_id": RUNTIME_ID, "lane_id": LANE_ID,
-            "tool_call_id": tool_call_id, "outcome": "DENY_AND_CONTINUE",
-            "contract_applied": False, "reason_code": "INSPECTOR_PATH_AUTHORITY_UNAVAILABLE",
-        }
-
     result = {
         "protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
         "runtime_id": RUNTIME_ID,
@@ -6400,8 +6269,8 @@ def _tool_rejection_notice(
     if _inspector_enabled() and any("Inspector " in item for item in items):
         guidance = (
             "Inspector is read-only. The rejected action was not executed. "
-            "Use only advertised inspection tools or answer directly from the available evidence. "
-            "Describe proposed changes as text; do not attempt to execute them. Preserve completed work."
+            "Continue the task using read-only actions and the available evidence. "
+            "Describe proposed local changes rather than performing them. Preserve completed work."
         )
     elif is_planner and (rejected_planner_mutation or any(
             "shell command is outside the inspection-only grammar" in item for item in items)):
@@ -10826,8 +10695,8 @@ class OpenAICompatibleBackend:
         if _inspector_enabled() and not reasoning_primary:
             instruction = (
                 "You are Inspector, a read-only investigative agent. "
-                "Use the supplied inspection tools when appropriate. "
-                "You may describe or recommend changes, but must not perform them."
+                "Use the supplied tools for read-only actions. "
+                "Do not change the local machine. Describe or recommend local changes rather than performing them."
             )
             if not tools:
                 instruction += " Direct tool inspection is unavailable for this request; disclose this when relevant."

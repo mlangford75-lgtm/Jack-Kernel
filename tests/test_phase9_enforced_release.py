@@ -215,7 +215,7 @@ def _integrated_host(tmp_path: Path):
         _coder_planner_tools=lambda tools: tools,
         _coder_planner_tool_errors=lambda _calls: [],
         _inspector_enabled=lambda: False,
-        _inspector_argument_contract=lambda _name: None,
+        _inspector_tool_blocked=lambda _name: False,
         _inspector_call_allowed=lambda _call: False,
         _inspector_project_tools=lambda _tools, _choice: ([], "none"),
         _proxy_pi_control_request=pi,

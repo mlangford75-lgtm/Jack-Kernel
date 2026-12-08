@@ -523,7 +523,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         ("planner-inspection-surface", jk, "_coder_planner_tools", "model"),
         ("planner-inspection-validation", jk, "_coder_planner_tool_errors", "model"),
         ("inspector-startup-selection", jk, "_inspector_enabled", "shared"),
-        ("inspector-inspection-contract", jk, "_inspector_argument_contract", "shared"),
+        ("inspector-local-tool-blocklist", jk, "_inspector_tool_blocked", "shared"),
         ("inspector-inspection-validation", jk, "_inspector_call_allowed", "shared"),
         ("inspector-inspection-surface", jk, "_inspector_project_tools", "model"),
         ("consequence", consequence, "evaluate_consequence", "shared"),

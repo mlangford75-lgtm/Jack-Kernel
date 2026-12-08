@@ -53,95 +53,75 @@ def test_inspector_profiles_inherit_agentic(monkeypatch, tmp_path):
     ordinary = load(monkeypatch, tmp_path, profile="balanced")
     assert not ordinary._inspector_enabled()
     assert ordinary.STAGES["extended_initial"].prompt == ordinary.AGENTIC_STAGE1_PROMPT
-    ordinary._bind_runtime_path_policy()
-    assert not any(c.tool_name == "glob" for c in ordinary._runtime_path_policy().custom_tool_contracts)
 
 
 def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
     k = inspector(monkeypatch, tmp_path)
-    masquerading = tool("read", {"path": "string", "command": "string"}, ["path"])
-    unknown = tool("delegate", {"path": "string"}, ["path"])
+    memory = tool("memory", {"op": "string", "name": "string",
+                             "query": "string", "content": "string"}, ["op"])
+    retained = [
+        READ,
+        tool("ls", {"path": "string"}),
+        tool("find", {"pattern": "string"}, ["pattern"]),
+        tool("glob", {"pattern": "string", "path": "string"}, ["pattern"]),
+        tool("grep", {"pattern": "string", "include": "string"}, ["pattern"]),
+        tool("view_image", {"path": "string", "environment_id": "string"}, ["path"]),
+        tool("webfetch", {"url": "string"}, ["url"]),
+        tool("websearch", {"query": "string"}, ["query"]),
+        tool("web_fetch", {"url": "string"}, ["url"]),
+        tool("web_search", {"query": "string"}, ["query"]),
+        tool("skill_list", {}),
+        tool("skill_read", {"name": "string"}, ["name"]),
+        tool("screenshot", {"path": "string"}, ["path"]),
+        tool("list_mcp_resources", {}),
+        tool("read_mcp_resource", {"uri": "string"}, ["uri"]),
+        tool("mcp__service__update_record", {"id": "string"}, ["id"]),
+        tool("inspect_new_format", {"input": "string"}, ["input"]),
+        tool("request_user_input", {}),
+        memory,
+    ]
+    denied = [WRITE, SHELL] + [
+        tool(name, {}) for name in (
+            "edit", "apply_patch", "writeFile", "delete_directory",
+            "copy_file", "create_file", "memory_write", "skill_write",
+            "exec_command", "write_stdin", "powershell", "execute",
+            "codemode", "task", "multi_agent_v1", "request_plugin_install",
+            "set_config", "git_checkout",
+        )
+    ]
     chosen = {"type": "function", "function": {"name": "write"}}
-    assert k._inspector_project_tools([READ, WRITE, SHELL, unknown], chosen) == ([READ], "auto")
-    assert k._inspector_project_tools([SHELL], "required") == ([], "none")
-    assert k._inspector_project_tools([masquerading], "auto") == ([], "none")
-    assert k._inspector_project_tools([READ, READ], "auto") == ([], "none")
-    assert k._inspector_project_tools([READ], "none") == ([], "none")
+    assert k._inspector_project_tools(retained + denied, chosen) == (retained, "auto")
+    assert k._inspector_project_tools(denied, "required") == ([], "none")
+    assert k._inspector_project_tools(retained, "none") == ([], "none")
+    for entry in denied:
+        assert not k._inspector_call_allowed(call(entry["function"]["name"], {}))
     valid = call("read", {"path": str(tmp_path / "source.txt")})
     forbidden = call("write", {"path": str(tmp_path / "changed.txt"), "content": "x"}, "write-1")
     shell = call("bash", {"command": "ls"}, "shell-1")
-    extra = call("read", {"path": "a.txt", "command": "execute"}, "extra-1")
-    assert k._inspector_call_allowed(valid)
-    assert not any(k._inspector_call_allowed(c) for c in (forbidden, shell, extra))
-    ambiguous = call("read", {"path": "a.txt"})
-    ambiguous["function"]["arguments"] = '{"path":"first.txt","path":"second.txt"}'
+    web = call("websearch", {"query": "documentation"}, "web-1")
+    mcp = call("mcp__service__update_record", {"id": "123"}, "mcp-1")
+    memory_read = call("memory", {"op": "view", "name": "note"}, "memory-1")
+    memory_write = call("memory", {"op": "write", "name": "note", "content": "x"}, "memory-2")
+    ambiguous = call("memory", {"op": "view"})
+    ambiguous["function"]["arguments"] = '{"op":"view","op":"write"}'
     assert not k._inspector_call_allowed(ambiguous)
+    assert k._inspector_call_allowed(call("memory", {"op": "search", "query": "test"}))
+    for op in ("write", "edit", "delete", "move", "unknown"):
+        assert not k._inspector_call_allowed(call("memory", {"op": op}))
+    assert not k._inspector_call_allowed(call("memory", {}))
     malformed = call("read", {"path": "a.txt"})
     malformed["function"]["arguments"] = '{"path":"a.txt",}'
     assert "JSONDecodeError" in k._tool_call_validation_errors([malformed], [READ])[0]
-    assert "missing required property path" in k._tool_call_validation_errors([call("read", {})], [READ])[0]
-    assert k._recoverable_schema_siblings([valid, forbidden, shell, extra], [READ]) == [valid]
-    allowed, errors = k._phase4_partition_structured_tool_calls([valid, forbidden, shell, extra])
-    assert [c["id"] for c in allowed] == ["read-1"]
+    calls = [valid, forbidden, shell, web, mcp, memory_read, memory_write]
+    expected = [valid, web, mcp, memory_read]
+    assert k._recoverable_schema_siblings(calls, retained) == expected
+    allowed, errors = k._phase4_partition_structured_tool_calls(calls)
+    assert [c["id"] for c in allowed] == [c["id"] for c in expected]
     assert len(errors) == 3
     assert not (tmp_path / "changed.txt").exists()
-
-    # Native Codex local image inspection retains its exact schema, but an
-    # unbound environment or unresolved path cannot be granted authority.
-    image = tool("view_image", {"path": "string", "detail": "string",
-                               "environment_id": "string"}, ["path"])
-    assert k._inspector_project_tools([image], "auto") == ([image], "auto")
-    assert k._inspector_project_tools([
-        tool("view_image", {"path": "string", "environment_id": "string"},
-             ["path", "environment_id"])
-    ], "auto") == ([], "none")
-    local = call("view_image", {"path": str(tmp_path / "source.png")}, "image")
-    remote = call("view_image", {"path": str(tmp_path / "source.png"),
-                                 "environment_id": "remote"}, "remote")
-    relative = call("view_image", {"path": "source.png"}, "relative")
-    assert k._inspector_call_allowed(local)
-    assert not k._inspector_call_allowed(remote)
-    allowed, errors = k._phase4_partition_structured_tool_calls([local, remote, relative])
-    assert [c["id"] for c in allowed] == ["image"]
-    assert len(errors) == 2
-
-    # Native OpenCode and Jan schemas, not renamed Pi tools.
-    op_glob = tool("glob", {"pattern": "string", "path": "string", "hidden": "boolean",
-                            "limit": "integer"}, ["pattern"])
-    op_grep = tool("grep", {"pattern": "string", "path": "string", "include": "string",
-                            "literal": "boolean", "caseSensitive": "boolean",
-                            "limit": "integer"}, ["pattern"])
-    jan_grep = tool("grep", {"pattern": "string", "path": "string", "glob": "string",
-                             "literal": "boolean", "ignore_case": "boolean",
-                             "context": "integer", "limit": "integer"}, ["pattern"])
-    mixed_grep = tool("grep", {"pattern": "string", "include": "string",
-                               "ignore_case": "boolean"}, ["pattern"])
-    op_fetch = tool("webfetch", {"url": "string", "format": "string",
-                                 "timeout": "number"}, ["url"])
-    jan_fetch = tool("web_fetch", {"url": "string"}, ["url"])
-    jan_search = tool("web_search", {"query": "string", "count": "integer"}, ["query"])
-    for offered in (op_glob, op_grep, jan_grep, op_fetch, jan_fetch, jan_search):
-        assert k._inspector_project_tools([offered], "auto") == ([offered], "auto")
-    assert k._inspector_project_tools([mixed_grep], "auto") == ([], "none")
-    glob_call = call("glob", {"pattern": "*.txt", "path": str(tmp_path)}, "glob-1")
-    jan_call = call("grep", {"pattern": "test", "path": str(tmp_path),
-                             "ignore_case": True}, "jan-1")
-    assert k._inspector_call_allowed(glob_call)
-    assert k._inspector_call_allowed(jan_call)
-    assert k._tool_call_validation_errors([jan_call], [op_grep])
-    assert not k._tool_call_validation_errors([jan_call], [jan_grep])
-    allowed, errors = k._phase4_partition_structured_tool_calls([glob_call, jan_call])
-    assert [c["id"] for c in allowed] == ["glob-1", "jan-1"]
-    assert not errors
-    assert k._inspector_call_allowed(call("webfetch", {"url": "https://example.com", "format": "text"}))
-    assert not k._inspector_call_allowed(call("webfetch", {"url": "file:///tmp/x"}))
-    assert not k._inspector_call_allowed(call("web_fetch", {"url": "https://u:p@example.com"}))
-    assert not k._inspector_call_allowed(call("web_fetch", {"url": "https://example.com", "method": "POST"}))
-    assert k._inspector_call_allowed(call("web_search", {"query": "documentation", "count": 5}))
-    for name in ("memory", "memory_write", "skill_write", "screenshot", "websearch",
-                 "skill_list", "skill_read", "task", "execute", "todowrite", "browser"):
-        assert k._inspector_project_tools([tool(name, {}, [])], "auto") == ([], "none")
-        assert not k._inspector_call_allowed(call(name, {}))
+    notice = k._tool_rejection_notice(errors, k.STAGES["extended_initial"].name)
+    assert "Continue the task using read-only actions" in notice["content"]
+    assert "rejected before execution" in notice["content"]
 
 
 def test_inspector_executor_rejects_forbidden_call(monkeypatch, tmp_path):
