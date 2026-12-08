@@ -1,7 +1,8 @@
-"""Independent generated-text budgets: streaming, cancellation, configuration and display."""
+"""Dynamic Reasoning policy, cumulative meter and configuration dependencies."""
 from __future__ import annotations
 
-import asyncio
+from dataclasses import replace
+from types import SimpleNamespace
 import importlib.util
 from pathlib import Path
 import sys
@@ -12,15 +13,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load(monkeypatch, tmp_path, reasoning=100000, output=100000):
+@pytest.fixture
+def k(monkeypatch, tmp_path):
     monkeypatch.setenv("JACK_REASONING_LEVEL", "off")
-    monkeypatch.setenv("JACK_LOOP_DETECTOR", "0")
-    monkeypatch.setenv("JACK_REASONING_BUDGET_TOKENS", str(reasoning))
-    monkeypatch.setenv("JACK_OUTPUT_BUDGET_TOKENS", str(output))
-    monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
     monkeypatch.setenv("JACK_FORENSIC_ARCHIVE_MODE", "off")
-    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / (uuid.uuid4().hex + ".sqlite3")))
-    name = "jack_budgets_" + uuid.uuid4().hex
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "test.sqlite3"))
+    name = "jack_dynamic_reasoning_" + uuid.uuid4().hex
     spec = importlib.util.spec_from_file_location(name, ROOT / "jack_kernel.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -29,91 +27,63 @@ def load(monkeypatch, tmp_path, reasoning=100000, output=100000):
     return module
 
 
-class StreamingBackend:
-    def __init__(self, chunks):
-        self.chunks = chunks
-        self.calls = 0
-        self.closed = 0
-
-    async def chat_stream(self, **kwargs):
-        self.calls += 1
-        try:
-            for delta in self.chunks:
-                yield {"choices": [{"delta": delta, "finish_reason": None}]}
-            yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
-        finally:
-            self.closed += 1
-
-    async def chat(self, **kwargs):
-        raise AssertionError("No nonstream fallback or second generation permitted")
-
-
-def generate(k, backend, *, reasoning=100000, output=100000):
-    from dataclasses import replace
-    cfg = replace(k.CFG, reasoning_budget_tokens=reasoning, output_budget_tokens=output)
-    kernel = k.JackQwenKernel(backend, cfg)
-    async def collect():
-        return [packet async for packet in kernel._run_stage_streamed(
-            [{"role": "user", "content": "Test"}], "", "thesis", {}, append=False
-        )]
-    return asyncio.run(collect())
+def test_defaults_custom_disabled_and_environment(k):
+    cfg = dict(k.CLI_DEFAULTS)
+    backend = SimpleNamespace(context_length=64000)
+    assert k._dynamic_reasoning_policy(cfg) == (True, 85, 128000, 175)
+    assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+    cfg["backend_rolling_confirmed"] = True
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert (status["reasoning_limit"], status["combined_limit"]) == (54400, 112000)
+    assert k._dynamic_reasoning_status(cfg, SimpleNamespace(context_length=256000))["reasoning_limit"] == 128000
+    cfg.update(dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=False,
+               dynamic_reasoning_percent=90)
+    assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+    cfg["dynamic_reasoning_rolling"] = True
+    assert k._dynamic_reasoning_policy(cfg) == (True, 90, 128000, 175)
+    cfg["dynamic_reasoning_defaults"] = True
+    assert k._dynamic_reasoning_policy(cfg) == (True, 85, 128000, 175)
+    assert cfg["dynamic_reasoning_percent"] == 90
+    env = k._config_to_env(cfg)
+    assert env["JACK_DYNAMIC_REASONING_PERCENT"] == "90"
+    assert "JACK_OUTPUT_BUDGET_TOKENS" not in env
 
 
-def test_defaults_and_splash_and_environment(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path)
-    assert k.CFG.reasoning_budget_tokens == 100000
-    assert k.CFG.output_budget_tokens == 100000
-    assert k.CLI_DEFAULTS["reasoning_budget_tokens"] == 100000
-    assert k.CLI_DEFAULTS["output_budget_tokens"] == 100000
-    env = k._config_to_env(k.CLI_DEFAULTS)
-    assert env["JACK_REASONING_BUDGET_TOKENS"] == "100000"
-    assert env["JACK_OUTPUT_BUDGET_TOKENS"] == "100000"
+def test_turn_meter_shared_across_inferences_and_combined_ceiling(k):
+    cfg = replace(k.CFG, backend_rolling_confirmed=True, dynamic_reasoning_defaults=True)
+    backend = SimpleNamespace(context_length=20)
+    meter = k.GenerationBudgetMonitor()
+    token = k._DYNAMIC_REASONING_TURN.set(meter)
+    try:
+        m = k._dynamic_reasoning_meter(cfg, backend)
+        m.begin()
+        m.observe("reasoning", "abcd" * 10)
+        m.observe("output", "abcd" * 5)
+        assert k._dynamic_reasoning_meter(cfg, backend) is m
+        m.begin()
+        m.observe("reasoning", "abcd" * 7)
+        m.observe("output", "abcd" * 13)
+        assert m.remaining_total() == 0
+        with pytest.raises(k.GenerationBudgetExceeded, match="combined"):
+            m.observe("output", "x")
+        with pytest.raises(RuntimeError, match="changed"):
+            m.configure(cfg, SimpleNamespace(context_length=21))
+    finally:
+        k._DYNAMIC_REASONING_TURN.reset(token)
+    assert k._dynamic_reasoning_meter(cfg, backend).used("reasoning") == 0
 
 
-@pytest.mark.parametrize("kind,delta,label", [("reasoning", {"reasoning_content": "abcd" * 5}, "Jack Failure: Reasoning Budget"), ("output", {"tool_calls": [{"index": 0, "function": {"name": "bash", "arguments": "abcd" * 5}}]}, "Jack Failure: Output Budget")])
-def test_limit_is_terminal_closes_backend_no_retry(monkeypatch, tmp_path, kind, delta, label):
-    k = load(monkeypatch, tmp_path, reasoning=5, output=5)
-    backend = StreamingBackend([delta])
-    with pytest.raises(k.GenerationBudgetExceeded, match=label):
-        generate(k, backend, reasoning=5, output=5)
-    assert backend.calls == 1
-    assert backend.closed == 1
-
-
-def test_stream_chunk_splitting_cannot_evade_budget(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, reasoning=5)
-    backend = StreamingBackend([{"reasoning_content": "ab"}, {"reasoning_content": "cd"},
-                                {"reasoning_content": "efghijklmnop"}, {"reasoning_content": "qrst"}])
-    with pytest.raises(k.GenerationBudgetExceeded, match="Reasoning Budget"):
-        generate(k, backend, reasoning=5)
-    assert backend.closed == 1
-
-
-def test_independent_budgets_do_not_include_prompt_or_each_other(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, reasoning=5, output=5)
-    backend = StreamingBackend([{"reasoning_content": "abcd" * 4}, {"content": "abcd" * 4}])
-    packets = generate(k, backend, reasoning=5, output=5)
-    assert packets[-1]["kind"] == "result"
-    assert backend.closed == 1
-
-
-def test_zero_disables_individual_budget(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, reasoning=0, output=0)
-    backend = StreamingBackend([{"reasoning_content": "abcd" * 100}, {"content": "efgh" * 100}])
-    assert generate(k, backend, reasoning=0, output=0)[-1]["kind"] == "result"
-
-
-def test_nonstream_budget_rejects_before_tool_authorization(monkeypatch, tmp_path):
-    k = load(monkeypatch, tmp_path, reasoning=5, output=5)
-    class NonstreamBackend:
-        async def chat(self, **kwargs):
-            return {"choices": [{"message": {"role": "assistant", "reasoning_content": "abcd" * 5,
-                            "content": "", "tool_calls": [{"id": "forbidden",
-                            "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
-                            "finish_reason": "tool_calls"}], "usage": {}}
-    kernel = k.JackQwenKernel(NonstreamBackend(), k.CFG)
-    async def exercise():
-        with pytest.raises(k.GenerationBudgetExceeded, match="Reasoning Budget"):
-            await kernel._run_stage([{"role": "user", "content": "test"}], "", "thesis", {})
-        assert not kernel._pending_tool_resumes
-    asyncio.run(exercise())
+def test_meter_usage_reconciliation_and_reasoning_ceiling(k):
+    cfg = replace(k.CFG, backend_rolling_confirmed=True, dynamic_reasoning_defaults=True)
+    m = k.GenerationBudgetMonitor()
+    m.configure(cfg, SimpleNamespace(context_length=20))
+    m.begin()
+    m.observe("reasoning", "abcd" * 4)
+    m.observe("output", "abcd" * 3)
+    m.reconcile({"completion_tokens": 10, "completion_tokens_details": {"reasoning_tokens": 6}})
+    assert (m.used("reasoning"), m.used("output")) == (6, 4)
+    m.begin()
+    m.observe("reasoning", "abcd" * 11)
+    assert m.remaining_reasoning() == 0
+    with pytest.raises(k.GenerationBudgetExceeded, match="reasoning"):
+        m.observe("reasoning", "x")

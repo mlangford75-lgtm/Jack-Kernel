@@ -359,10 +359,15 @@ class KernelConfig:
     backend_timeout_seconds: float = float(
         os.getenv("JACK_BACKEND_TIMEOUT_SECONDS", "1800")
     )
-    # Independent generated-text budgets, approximate tokens per model inference.
-    # Set either to 0 to disable that particular limit.
-    reasoning_budget_tokens: int = max(0, int(os.getenv("JACK_REASONING_BUDGET_TOKENS", "100000")))
-    output_budget_tokens: int = max(0, int(os.getenv("JACK_OUTPUT_BUDGET_TOKENS", "100000")))
+    # Dynamic Reasoning is a user preference, not execution authority.
+    dynamic_reasoning_defaults: bool = os.getenv("JACK_DYNAMIC_REASONING_DEFAULTS", "1") == "1"
+    dynamic_reasoning_rolling: bool = os.getenv("JACK_DYNAMIC_REASONING_ROLLING", "1") == "1"
+    dynamic_reasoning_percent: int = int(os.getenv("JACK_DYNAMIC_REASONING_PERCENT", "85"))
+    dynamic_reasoning_cap: int = int(os.getenv("JACK_DYNAMIC_REASONING_CAP", "128000"))
+    dynamic_generation_percent: int = int(os.getenv("JACK_DYNAMIC_GENERATION_PERCENT", "175"))
+    # External backend qualification, not a guessed wire parameter. Set only after
+    # demonstrating native context shifting on the selected backend/model.
+    backend_rolling_confirmed: bool = os.getenv("JACK_BACKEND_ROLLING_CONFIRMED", "0") == "1"
 
     # Optional observability-only context metadata. Zero/empty means unknown.
     # Jack never changes the backend overflow policy from these fields.
@@ -10771,9 +10776,26 @@ class OpenAICompatibleBackend:
             **({"stream_options": {"include_usage": True}} if streamed else {}),
             **sampling,
         }
-        self._apply_qwen_controls(payload, profile)
+        meter = _DYNAMIC_REASONING_TURN.get()
+        effective_profile = profile
+        if meter is not None:
+            meter.configure(self.cfg, self, model)
+            if meter.remaining_total() == 0:
+                raise GenerationBudgetExceeded("combined")
+            if profile.thinking and meter.remaining_reasoning() == 0:
+                effective_profile = replace(profile, thinking=False, reasoning_effort=None)
+        self._apply_qwen_controls(payload, effective_profile)
         if profile.max_tokens is not None:
             payload["max_tokens"] = int(profile.max_tokens)
+        if meter is not None and meter.remaining_total() is not None:
+            remaining = meter.remaining_total()
+            existing = payload.get("max_tokens")
+            payload["max_tokens"] = min(existing, remaining) if isinstance(existing, int) and existing > 0 else remaining
+            # Clamp only a native thinking_budget field already selected by the
+            # model-specific adapter. Do not invent generic backend parameters.
+            kwargs = payload.get("chat_template_kwargs")
+            if effective_profile.thinking and isinstance(kwargs, dict) and type(kwargs.get("thinking_budget")) is int:
+                kwargs["thinking_budget"] = min(kwargs["thinking_budget"], meter.remaining_reasoning())
 
         stage_seed = self._seed_for_stage(profile, messages)
         if stage_seed is not None:
@@ -11075,36 +11097,139 @@ class PreparedCommit:
 
 
 class GenerationBudgetExceeded(RuntimeError):
-    """A model generation exceeded one of Jack's independent token budgets."""
+    """Dynamic Reasoning exhausted a generation allowance, not a security violation."""
 
     def __init__(self, kind: str):
         self.kind = kind
-        label = "Reasoning" if kind == "reasoning" else "Output"
-        super().__init__(f"Jack Failure: {label} Budget")
+        label = "reasoning" if kind == "reasoning" else "combined generation"
+        super().__init__(f"Jack Dynamic Reasoning: {label} budget reached; task may be incomplete.")
+
+
+def _dynamic_reasoning_policy(cfg: Any) -> Tuple[bool, int, int, int]:
+    def value(name: str, default: Any) -> Any:
+        return cfg.get(name, default) if isinstance(cfg, dict) else getattr(cfg, name, default)
+    defaults = value("dynamic_reasoning_defaults", True)
+    rolling = value("dynamic_reasoning_rolling", True)
+    if type(defaults) is not bool or type(rolling) is not bool:
+        raise ValueError("Dynamic Reasoning switches must be booleans")
+    if defaults:
+        return True, 85, 128000, 175
+    if not rolling:
+        return False, 85, 128000, 175
+    values = (value("dynamic_reasoning_percent", 85),
+              value("dynamic_reasoning_cap", 128000),
+              value("dynamic_generation_percent", 175))
+    if any(type(v) is not int or v <= 0 for v in values):
+        raise ValueError("Dynamic Reasoning budgets must be positive integers")
+    return True, *values
+
+
+def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
+    rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
+    defaults = cfg.get("dynamic_reasoning_defaults", True) if isinstance(cfg, dict) else getattr(cfg, "dynamic_reasoning_defaults", True)
+    confirmed = cfg.get("backend_rolling_confirmed", False) if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_confirmed", False)
+    context = int(getattr(backend, "context_length", 0) or 0) if backend is not None else 0
+    active = rolling and confirmed and context > 0
+    status = ("disabled" if not rolling else "awaiting_backend_confirmation" if not confirmed
+              else "awaiting_loaded_context" if not context else "operator_confirmed")
+    combined = context * total // 100 if active else None
+    reasoning = min(context * percent // 100, cap, combined) if active else None
+    return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
+            "rolling_status": status, "active": active, "loaded_context": context or None,
+            "reasoning_percent": percent if rolling else None, "reasoning_cap": cap if rolling else None,
+            "combined_percent": total if rolling else None, "reasoning_limit": reasoning,
+            "combined_limit": combined, "accounting": "estimated; backend usage reconciled when supplied",
+            "scope": "kernel request and authenticated tool-checkpoint continuations"}
 
 
 class GenerationBudgetMonitor:
-    """Streaming generated-text meter (UTF-8 bytes/4, approximate tokens).
+    """One host-owned turn meter; retained across authenticated tool checkpoints.
 
-    Chat Completions streams don't provide a model-token count per delta.
-    Accumulate bytes across chunks instead of rounding each chunk separately:
-    chunk size must not change the budget. Prompt/history tokens are excluded.
+    The streaming fallback counts UTF-8 bytes cumulatively. Per-inference backend
+    usage replaces (rather than adds to) the corresponding estimated charge.
     """
 
-    def __init__(self, reasoning_limit: int, output_limit: int):
-        self.limits = {
-            "reasoning": max(0, int(reasoning_limit)),
-            "output": max(0, int(output_limit)),
-        }
+    def __init__(self):
+        self.context = None
+        self.model = None
+        self.reasoning_limit = None
+        self.combined_limit = None
         self.bytes = {"reasoning": 0, "output": 0}
+        self._adjustment = {"reasoning": 0, "output": 0}
+        self._start = dict(self.bytes)
+
+    def configure(self, cfg: Any, backend: Any, model: Any = None) -> None:
+        status = _dynamic_reasoning_status(cfg, backend)
+        if not status["active"]:
+            if self.context is not None:
+                raise RuntimeError("Dynamic Reasoning backend capacity/capability changed during a turn")
+            return
+        identity = str(model or getattr(backend, "_resolved_model", "") or "")
+        if self.context is not None:
+            if self.context != status["loaded_context"] or (self.model and identity and self.model != identity):
+                raise RuntimeError("Dynamic Reasoning model/context changed during a turn")
+            if identity and not self.model:
+                self.model = identity
+            return
+        self.context = status["loaded_context"]
+        self.model = identity
+        self.reasoning_limit = status["reasoning_limit"]
+        self.combined_limit = status["combined_limit"]
+
+    def begin(self) -> None:
+        self._start = dict(self.bytes)
+
+    def used(self, kind: str) -> int:
+        return max(0, (self.bytes[kind] + 3) // 4 + self._adjustment[kind])
+
+    def remaining_total(self) -> Optional[int]:
+        if self.combined_limit is None:
+            return None
+        return max(0, self.combined_limit - self.used("reasoning") - self.used("output"))
+
+    def remaining_reasoning(self) -> Optional[int]:
+        if self.reasoning_limit is None:
+            return None
+        return max(0, min(self.reasoning_limit - self.used("reasoning"), self.remaining_total()))
+
+    def check(self) -> None:
+        if self.combined_limit is not None and self.used("reasoning") + self.used("output") > self.combined_limit:
+            raise GenerationBudgetExceeded("combined")
+        if self.reasoning_limit is not None and self.used("reasoning") > self.reasoning_limit:
+            raise GenerationBudgetExceeded("reasoning")
 
     def observe(self, kind: str, text: str) -> None:
-        if kind not in self.limits or not text:
+        if kind not in self.bytes or not text:
             return
         self.bytes[kind] += len(str(text).encode("utf-8"))
-        limit = self.limits[kind]
-        if limit > 0 and (self.bytes[kind] + 3) // 4 >= limit:
-            raise GenerationBudgetExceeded(kind)
+        self.check()
+
+    def reconcile(self, usage: Any) -> None:
+        if not isinstance(usage, dict) or self.combined_limit is None:
+            return
+        completion = usage.get("completion_tokens")
+        if type(completion) is not int or completion <= 0:
+            return
+        details = usage.get("completion_tokens_details")
+        reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+        estimates = {k: (self.bytes[k] + 3) // 4 - (self._start[k] + 3) // 4 for k in self.bytes}
+        if type(reasoning) is not int or not 0 <= reasoning <= completion:
+            reasoning = min(estimates["reasoning"], completion)
+        self._adjustment["reasoning"] += reasoning - estimates["reasoning"]
+        self._adjustment["output"] += completion - reasoning - estimates["output"]
+        self.check()
+
+
+_DYNAMIC_REASONING_TURN: contextvars.ContextVar[Optional[GenerationBudgetMonitor]] = contextvars.ContextVar(
+    "jack_dynamic_reasoning_turn", default=None)
+
+
+def _dynamic_reasoning_meter(cfg: Any, backend: Any) -> GenerationBudgetMonitor:
+    meter = _DYNAMIC_REASONING_TURN.get()
+    if meter is None:
+        meter = GenerationBudgetMonitor()
+    meter.configure(cfg, backend)
+    return meter
 
 
 @dataclass
@@ -11162,6 +11287,7 @@ class PendingToolResume:
     frozen_stage1_answer: Optional[str] = None
     tool_recovery: Optional[ToolRecoveryState] = None
     deferred_tool_policy_keys: Tuple[str, ...] = ()
+    generation_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
 
 
 class RuntimeActivityTracker:
@@ -11511,6 +11637,8 @@ class JackQwenKernel:
             stage_number=_runtime_activity_stage_number(stage_key),
             backend_request_active=True,
         )
+        nonstream_budget = _dynamic_reasoning_meter(self.cfg, self.backend)
+        nonstream_budget.begin()
         try:
             data = await self.backend.chat(
                 messages=_tool_retry_request_view(history, rejected_tool_payload),
@@ -11528,10 +11656,6 @@ class JackQwenKernel:
             choice["finish_reason"] = "stop"
         # Nonstream entrypoints cannot interrupt mid-generation; reject an
         # over-budget result before it can commit or release tool calls.
-        nonstream_budget = GenerationBudgetMonitor(
-            getattr(self.cfg, "reasoning_budget_tokens", 100000),
-            getattr(self.cfg, "output_budget_tokens", 100000),
-        )
         nonstream_budget.observe(
             "reasoning",
             msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking") or "",
@@ -11543,6 +11667,7 @@ class JackQwenKernel:
                 if isinstance(function, dict):
                     nonstream_budget.observe("output", str(function.get("name") or ""))
                     nonstream_budget.observe("output", str(function.get("arguments") or ""))
+        nonstream_budget.reconcile(data.get("usage"))
         if isinstance(msg.get("tool_calls"), list):
             msg["tool_calls"] = normalize_tool_calls_for_distribution(msg.get("tool_calls"))
         screened_proposal = _screen_private_tool_recovery(msg["tool_calls"]) if msg.get("tool_calls") else False
@@ -11950,10 +12075,8 @@ class JackQwenKernel:
                 shadow = None
             return None
 
-        budget = GenerationBudgetMonitor(
-            getattr(self.cfg, "reasoning_budget_tokens", 100000),
-            getattr(self.cfg, "output_budget_tokens", 100000),
-        )
+        budget = _dynamic_reasoning_meter(self.cfg, self.backend)
+        budget.begin()
         content_parts: List[str] = []
         reasoning_content_parts: List[str] = []
         reasoning_parts: List[str] = []
@@ -12175,6 +12298,7 @@ class JackQwenKernel:
                     await aclose()
             await self._activity_update(backend_request_active=False)
 
+        budget.reconcile(stage_usage)
         if retry_loop:
             # Diagnostic only; no assistant answer, tool or memory is committed.
             yield {"kind": "reasoning", "text": "\n[Failure - Loop Detected - Reasoning; retrying once]\n"}
@@ -13434,6 +13558,7 @@ class JackQwenKernel:
         state = PendingToolResume(
             resume_id=f"jack-resume-{uuid.uuid4().hex}",
             tool_recovery=copy.deepcopy(_TOOL_RECOVERY_STATE.get()),
+            generation_budget=_DYNAMIC_REASONING_TURN.get(),
             stage_key=stage_key,
             history=copy.deepcopy(resume_history),
             secondary_system=secondary_system,
@@ -15011,6 +15136,7 @@ class JackQwenKernel:
         token = _PHASE4_EXECUTOR_REQUEST_CONTEXT.set(executor_context)
         recovery_token = _TOOL_RECOVERY_STATE.set(ToolRecoveryState())
         pending_recovery_token = _TOOL_RECOVERY_PENDING.set(None)
+        generation_token = _DYNAMIC_REASONING_TURN.set(GenerationBudgetMonitor())
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -15039,6 +15165,7 @@ class JackQwenKernel:
                 if scope_token is not None:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
+                _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
                 _TOOL_RECOVERY_STATE.reset(recovery_token)
                 _PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
@@ -15084,6 +15211,8 @@ class JackQwenKernel:
                 prepared = await self._resume_debugging_user_stage_nonstream(state, user_message)
             elif pending is not None:
                 state, tool_messages = pending
+                if state.generation_budget is not None:
+                    _DYNAMIC_REASONING_TURN.set(state.generation_budget)
                 response_usage_baseline = normalize_usage(dict(state.usage))
                 if CODE_DEBUGGING_MODE and state.debugging_run_id:
                     _debugging_get_run(
@@ -15127,6 +15256,7 @@ class JackQwenKernel:
         token = _PHASE4_EXECUTOR_REQUEST_CONTEXT.set(executor_context)
         recovery_token = _TOOL_RECOVERY_STATE.set(ToolRecoveryState())
         pending_recovery_token = _TOOL_RECOVERY_PENDING.set(None)
+        generation_token = _DYNAMIC_REASONING_TURN.set(GenerationBudgetMonitor())
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -15174,6 +15304,7 @@ class JackQwenKernel:
                 if scope_token is not None:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
+                _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
                 _TOOL_RECOVERY_STATE.reset(recovery_token)
                 _PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
@@ -15279,6 +15410,8 @@ class JackQwenKernel:
                 usage = dict(state.usage)
             elif pending is not None:
                 state, tool_messages = pending
+                if state.generation_budget is not None:
+                    _DYNAMIC_REASONING_TURN.set(state.generation_budget)
                 pending_state = state
                 scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
                 if scope is not None:
@@ -17764,6 +17897,7 @@ async def health(request: Request) -> Dict[str, Any]:
         "virtual_model": CFG.virtual_model,
         "context_length": BACKEND.context_length,
         "context_length_source": BACKEND.context_length_source,
+        "dynamic_reasoning": _dynamic_reasoning_status(CFG, BACKEND),
         "agent_base_url": _runtime_agent_base_url(),
         "orchestration_base_url": _orchestration_public_base_from_agent_url(_runtime_agent_base_url()),
         "orchestration_protocol_version": 2,
@@ -18432,8 +18566,13 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "translated_language": "en",
     "preserve_thinking": True,
     "backend_timeout_seconds": 1800.0,
-    "reasoning_budget_tokens": 100000,
-    "output_budget_tokens": 100000,
+    "dynamic_reasoning_defaults": True,
+    "dynamic_reasoning_rolling": True,
+    "dynamic_reasoning_percent": 85,
+    "dynamic_reasoning_cap": 128000,
+    "dynamic_generation_percent": 175,
+    "backend_rolling_confirmed": False,
+    "legacy_generation_budgets": None,
     "backend_context_length": 0,
     "context_monitor_enabled": True,
     "harness_name": "",
@@ -18516,6 +18655,12 @@ def _load_cli_config() -> Dict[str, Any]:
             for key in cfg:
                 if key in loaded:
                     cfg[key] = loaded[key]
+            if "dynamic_reasoning_defaults" not in loaded:
+                old = {key: loaded.get(key, 100000) for key in ("reasoning_budget_tokens", "output_budget_tokens")}
+                if any(value != 100000 for value in old.values()):
+                    cfg["legacy_generation_budgets"] = old
+                    print("Legacy custom per-inference budgets preserved for reference; select Dynamic Reasoning custom settings to replace them.")
+            _dynamic_reasoning_policy(cfg)
             # Migrate the retired Exhaustive profile to Translated.
             if str(cfg.get("agentic_profile", "")).lower() == "exhaustive":
                 cfg["agentic_profile"] = "translated"
@@ -19243,8 +19388,7 @@ def _print_header(
     print(_status_value("Loop Detector", f"ON / {loop_n} repetitions" if cfg.get("loop_detector_enabled", True) else "OFF"))
     active_mode = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
     print(_status_value("Live stage streaming", "BUFFERED  [stream=true; Pi-compatible]" if active_mode == "deep-reasoning" else "ON  [stream=true]"))
-    print(_status_value("Reasoning budget", f"{int(cfg.get('reasoning_budget_tokens', 100000)):,} estimated tokens" if cfg.get("reasoning_budget_tokens", 100000) else "OFF"))
-    print(_status_value("Output budget", f"{int(cfg.get('output_budget_tokens', 100000)):,} estimated tokens" if cfg.get("output_budget_tokens", 100000) else "OFF"))
+    print(_status_value("Dynamic Reasoning", _dynamic_reasoning_display(cfg)))
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
     level_profile = REASONING_PROFILES.get(level_key, REASONING_PROFILES["x-high"])
     print(_status_value("Reasoning level", "Coder (Qwen 3.6-4.0) (Experimental)" if level_key == "Local Agentic (Preserve Thinking)" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
@@ -19452,26 +19596,53 @@ def _edit_loop_detector(cfg: Dict[str, Any]) -> None:
             cfg["loop_detector_repetitions"] = parsed
 
 
-def _edit_generation_budgets(cfg: Dict[str, Any]) -> None:
+def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
+    rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
+    if not rolling:
+        return "OFF"
+    label = "JACK DEFAULTS" if cfg.get("dynamic_reasoning_defaults", True) else "CUSTOM"
+    confirmed = "backend confirmed by operator" if cfg.get("backend_rolling_confirmed") else "backend rolling unverified"
+    return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / {confirmed}"
+
+
+def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
     _print_back_hint()
-    print("Jack generation budgets (approximate generated tokens per inference)")
-    print("Set 0 to disable a budget. Defaults are 100,000 each.")
-    print("Reasoning and visible/tool output are counted independently.")
-    for name, key in (("Reasoning", "reasoning_budget_tokens"), ("Output", "output_budget_tokens")):
-        current = int(cfg.get(key, 100000))
-        raw = _cli_input(f"{name} budget [{current}]: ").strip().replace(",", "")
-        if not raw:
-            continue
-        try:
-            value = int(raw)
-        except ValueError:
-            print("Invalid integer; keeping current setting.")
-            continue
-        if not 0 <= value <= 10000000:
-            print("Allowed range: 0 to 10,000,000; keeping current setting.")
-            continue
-        cfg[key] = value
-    print("Budget changes take effect when the kernel is restarted.")
+    while True:
+        rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
+        defaults = cfg.get("dynamic_reasoning_defaults", True)
+        print("\nDynamic Reasoning (cumulative per user turn; estimated tokens)")
+        print("1) Jack Defaults: " + ("ON" if defaults else "OFF"))
+        print("2) Rolling window: " + ("ON" if rolling else "OFF") + (" [locked]" if defaults else ""))
+        locked = defaults or not rolling
+        for number, label, value in ((3, "Reasoning percent", percent),
+                                     (4, "Maximum reasoning tokens", cap),
+                                     (5, "Combined generation percent", total)):
+            print(f"{number}) {label}: " + (f"{value:,}" if rolling else "N/A") + (" [locked]" if locked else ""))
+        print("Backend rolling support must be established separately. Settings apply on restart.")
+        print("Enter to finish; Esc/back cancels.")
+        choice = _cli_input("Select: ").strip()
+        if not choice:
+            return
+        if choice == "1":
+            cfg["dynamic_reasoning_defaults"] = not defaults
+        elif choice == "2" and not defaults:
+            cfg["dynamic_reasoning_rolling"] = not rolling
+        elif choice in {"3", "4", "5"} and not locked:
+            key = {"3": "dynamic_reasoning_percent", "4": "dynamic_reasoning_cap",
+                   "5": "dynamic_generation_percent"}[choice]
+            raw = _cli_input(f"New value [{cfg[key]}]: ").strip().replace(",", "")
+            if not raw:
+                continue
+            try:
+                value = int(raw)
+                if value <= 0:
+                    raise ValueError()
+            except ValueError:
+                print("Enter a positive integer; prior value retained.")
+                continue
+            cfg[key] = value
+        else:
+            print("Setting unavailable or invalid; prior values retained.")
 
 
 def _edit_forensic_archive(cfg: Dict[str, Any]) -> None:
@@ -19701,6 +19872,10 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
         int(cfg.get("backend_context_length", 0) or 0),
         int,
     ))
+    if _dynamic_reasoning_policy(cfg)[0]:
+        confirmed = _cli_input("Native rolling verified on this backend/model? [y/N] (only after live qualification): ").strip().lower()
+        if confirmed in {"y", "yes", "n", "no"}:
+            cfg["backend_rolling_confirmed"] = confirmed in {"y", "yes"}
     cfg["max_concurrent_requests"] = _prompt_value(
         "Maximum concurrent Kernel requests",
         cfg["max_concurrent_requests"],
@@ -19958,8 +20133,12 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_TRANSLATED_LANGUAGE": cfg.get("translated_language", "en"),
         "JACK_PRESERVE_THINKING": "1" if cfg.get("preserve_thinking", True) else "0",
         "JACK_BACKEND_TIMEOUT_SECONDS": cfg["backend_timeout_seconds"],
-        "JACK_REASONING_BUDGET_TOKENS": cfg.get("reasoning_budget_tokens", 100000),
-        "JACK_OUTPUT_BUDGET_TOKENS": cfg.get("output_budget_tokens", 100000),
+        "JACK_DYNAMIC_REASONING_DEFAULTS": "1" if cfg.get("dynamic_reasoning_defaults", True) else "0",
+        "JACK_DYNAMIC_REASONING_ROLLING": "1" if cfg.get("dynamic_reasoning_rolling", True) else "0",
+        "JACK_DYNAMIC_REASONING_PERCENT": cfg.get("dynamic_reasoning_percent", 85),
+        "JACK_DYNAMIC_REASONING_CAP": cfg.get("dynamic_reasoning_cap", 128000),
+        "JACK_DYNAMIC_GENERATION_PERCENT": cfg.get("dynamic_generation_percent", 175),
+        "JACK_BACKEND_ROLLING_CONFIRMED": "1" if cfg.get("backend_rolling_confirmed", False) else "0",
         "JACK_BACKEND_CONTEXT_LENGTH": cfg.get("backend_context_length", 0),
         "JACK_CONTEXT_MONITOR": "1" if cfg.get("context_monitor_enabled", True) else "0",
         "JACK_MAX_CONCURRENT": cfg["max_concurrent_requests"],
@@ -20067,8 +20246,7 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
     print(f"Preserve thinking: {'ON' if cfg.get('preserve_thinking', True) else 'OFF'}")
     print(f"Forensic archive : {str(cfg.get('forensic_archive_mode', 'stage')).upper()}")
     print(f"Loop Detector    : {'ON' if cfg.get('loop_detector_enabled', True) else 'OFF'} / {cfg.get('loop_detector_repetitions', 12)} repetitions")
-    print(f"Reasoning budget : {cfg.get('reasoning_budget_tokens', 100000):,} estimated tokens" if cfg.get("reasoning_budget_tokens", 100000) else "Reasoning budget : OFF")
-    print(f"Output budget    : {cfg.get('output_budget_tokens', 100000):,} estimated tokens" if cfg.get("output_budget_tokens", 100000) else "Output budget    : OFF")
+    print("Dynamic Reasoning: " + _dynamic_reasoning_display(cfg))
     if installation is not None:
         print(f"Harness        : {installation.name}")
         print(f"Workspace      : {workspace}")
@@ -20157,7 +20335,7 @@ def _print_main_menu_options() -> None:
     print(_ansi_rgb("  P", _JACK_STEEL, bold=True) + "  Preserve thinking")
     print(_ansi_rgb("  F", _JACK_STEEL, bold=True) + "  Forensic archive")
     print(_ansi_rgb("  L", _JACK_STEEL, bold=True) + "  Loop Detector")
-    print(_ansi_rgb("  B", _JACK_STEEL, bold=True) + "  Generation budgets")
+    print(_ansi_rgb("  B", _JACK_STEEL, bold=True) + "  Dynamic Reasoning")
     print(_ansi_rgb("  C", _JACK_STEEL, bold=True) + "  Context monitor (separate window)")
     print(_ansi_rgb("  K", _JACK_STEEL, bold=True) + "  Security Center")
     print(_ansi_rgb("  S", _JACK_STEEL, bold=True) + "  Save settings")
@@ -20236,7 +20414,7 @@ def run_cli() -> None:
             elif choice == "l":
                 _run_transactional_editor(_edit_loop_detector, cfg)
             elif choice == "b":
-                _run_transactional_editor(_edit_generation_budgets, cfg)
+                _run_transactional_editor(_edit_dynamic_reasoning, cfg)
             elif choice == "c":
                 cfg["context_monitor_enabled"] = not bool(cfg.get("context_monitor_enabled", True))
                 print("Context monitor: " + ("ON (next kernel start)" if cfg["context_monitor_enabled"] else "OFF (next kernel start)"))
@@ -20352,8 +20530,7 @@ def run_server() -> None:
     LOG.info("Loop Detector: %s, threshold=%s, min-cycle=%s words",
              "ON" if CFG.loop_detector_enabled else "OFF", CFG.loop_detector_repetitions, MIN_CYCLE_WORDS)
     LOG.info("Live stage streaming: ON for OpenAI stream=true requests")
-    LOG.info("Generation budgets (estimated tokens): reasoning=%s output=%s",
-             CFG.reasoning_budget_tokens, CFG.output_budget_tokens)
+    LOG.info("Dynamic Reasoning: %s", _dynamic_reasoning_status(CFG, BACKEND))
 
     config = uvicorn.Config(
         APP,
