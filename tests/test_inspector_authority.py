@@ -60,6 +60,13 @@ def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
     extra = call("read", {"path": "a.txt", "command": "execute"}, "extra-1")
     assert k._inspector_call_allowed(valid)
     assert not any(k._inspector_call_allowed(c) for c in (forbidden, shell, extra))
+    ambiguous = call("read", {"path": "a.txt"})
+    ambiguous["function"]["arguments"] = '{"path":"first.txt","path":"second.txt"}'
+    assert not k._inspector_call_allowed(ambiguous)
+    malformed = call("read", {"path": "a.txt"})
+    malformed["function"]["arguments"] = '{"path":"a.txt",}'
+    assert "JSONDecodeError" in k._tool_call_validation_errors([malformed], [READ])[0]
+    assert "missing required property path" in k._tool_call_validation_errors([call("read", {})], [READ])[0]
     assert k._recoverable_schema_siblings([valid, forbidden, shell, extra], [READ]) == [valid]
     allowed, errors = k._phase4_partition_structured_tool_calls([valid, forbidden, shell, extra])
     assert [c["id"] for c in allowed] == ["read-1"]
@@ -76,6 +83,12 @@ def test_inspector_executor_rejects_forbidden_call(monkeypatch, tmp_path):
     decision = k._phase4_executor_admission_decision(payload, expected_call=call("write", args, "write-1"))
     assert decision["outcome"] == "DENY_AND_CONTINUE"
     assert decision["reason_code"] == "INSPECTOR_READ_ONLY"
+    # A stale or unbound call cannot receive fresh authority merely because
+    # its operation would otherwise be eligible for inspection.
+    payload.update(tool_call_id="read-1", tool_name="read",
+                   arguments={"path": str(tmp_path / "source.txt")})
+    decision = k._phase4_executor_admission_decision(payload)
+    assert decision["outcome"] == "DENY_AND_CONTINUE"
 
 
 @pytest.mark.parametrize("streamed", [False, True])

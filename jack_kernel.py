@@ -3850,6 +3850,17 @@ def _inspector_argument_contract(name: Any) -> Any:
     }
     if name in native:
         return (*native[name], False)
+    # Explicitly known execution/mutation identities cannot be reclassified
+    # as inspection by an accidental operator contract. Other registered
+    # capabilities retain the trusted host contract as their source of authority.
+    if name.casefold() in {
+        "read", "ls", "find", "grep", "write", "edit", "apply_patch",
+        "patch", "delete", "rename", "move", "copy", "create",
+        "bash", "powershell", "pwsh", "shell", "terminal", "command",
+        "exec", "cmd", "exec_command", "write_stdin", "python",
+        "execute", "run_code", "delegate", "multi_agent_v1",
+    }:
+        return None
     contract = _coder_registered_inspection_contract(name)
     if contract is None:
         return None
@@ -3867,14 +3878,25 @@ def _inspector_call_allowed(call: Any) -> bool:
         return False
     schema, required, _ = contract
     try:
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("ambiguous inspection arguments")
+                result[key] = value
+            return result
+
         raw = function.get("arguments")
-        args = json.loads(raw) if isinstance(raw, str) else raw
+        args = json.loads(raw, object_pairs_hook=unique_object) if isinstance(raw, str) else raw
     except (TypeError, ValueError, RecursionError):
         return False
     if type(args) is not dict or not required.issubset(args) or not set(args).issubset(schema):
         return False
     types = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,)}
-    if any(type(value) not in types[schema[key]] for key, value in args.items()):
+    import math
+    if any(type(value) not in types[schema[key]] or
+           (type(value) is float and not math.isfinite(value))
+           for key, value in args.items()):
         return False
     import jack_path_policy
     active = _runtime_path_policy()
@@ -5712,12 +5734,12 @@ def _tool_call_validation_errors(
         if not name:
             errors.append(f"tool call {index} has no function name")
             continue
-        if _inspector_enabled() and not _inspector_call_allowed(call):
-            errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
-            continue
         schema = schemas.get(name)
         if schema is None:
-            errors.append(f"tool call {index} names unavailable tool {name!r}")
+            if _inspector_enabled():
+                errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
+            else:
+                errors.append(f"tool call {index} names unavailable tool {name!r}")
             continue
         raw_args = function.get("arguments")
         try:
@@ -5739,6 +5761,8 @@ def _tool_call_validation_errors(
         missing = [str(key) for key in required if str(key) not in args]
         if missing:
             errors.append(f"tool call {index} ({name}): missing required propert{'y' if len(missing)==1 else 'ies'} " + ", ".join(missing))
+        elif _inspector_enabled() and not _inspector_call_allowed(call):
+            errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
     return errors
 
 
