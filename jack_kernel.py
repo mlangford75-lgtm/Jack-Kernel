@@ -483,6 +483,18 @@ def _bind_runtime_path_policy() -> Any:
     if policy.lane_id != LANE_ID:
         raise RuntimeError("Path policy lane ownership mismatch")
 
+    # OpenCode's native glob is a structured directory search, just like find.
+    # Bind its represented path contract only for Inspector; the other agents'
+    # existing authority and the operator's explicit contracts remain unchanged.
+    if _inspector_enabled() and not any(
+        contract.tool_name.casefold() == "glob" for contract in policy.custom_tool_contracts
+    ):
+        policy = replace(policy, custom_tool_contracts=policy.custom_tool_contracts + (
+            jack_path_policy.StructuredToolPathContract(
+                "glob", ("path",), default_to_executor_cwd=True, operation="inspect"
+            ),
+        ))
+
     _RUNTIME_PATH_POLICY = policy
     return policy
 
@@ -3841,12 +3853,12 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
     ]
 
 
-def _inspector_argument_contract(name: Any) -> Any:
+def _inspector_argument_contract(name: Any, fields: Any = None) -> Any:
     """Exact native structured inspection contracts or operator-registered inspection.
 
-    Names alone do not authorize tools. Native Pi and Codex capabilities are
-    bounded by their existing path contracts and known argument surfaces.
-    Other tools require an exact host-owned registered inspection contract.
+    Names alone do not authorize tools. Native Pi, Codex, OpenCode and Jan
+    inspection capabilities are bounded by source-reviewed argument surfaces
+    and existing policy gates. Other tools need a host-owned exact contract.
     Unclassified tools are unavailable, not presumed malicious.
     """
     if type(name) is not str or _RUNTIME_PATH_POLICY is None:
@@ -3855,26 +3867,61 @@ def _inspector_argument_contract(name: Any) -> Any:
         "read": ({"path": "string", "offset": "number", "limit": "number"}, {"path"}),
         "ls": ({"path": "string", "limit": "number"}, set()),
         "find": ({"pattern": "string", "path": "string", "limit": "number"}, {"pattern"}),
-        "grep": ({"pattern": "string", "path": "string", "glob": "string",
-                  "ignoreCase": "boolean", "literal": "boolean",
-                  "context": "number", "limit": "number"}, {"pattern"}),
+        "glob": ({"pattern": "string", "path": "string", "hidden": "boolean",
+                  "limit": "number"}, {"pattern"}),
+        # Pi, Jan (snake_case), and OpenCode (include/caseSensitive) expose
+        # distinct native schemas. Do not combine them into an invented tool.
+        "grep": ({"pattern": "string", "path": "string", "limit": "number",
+                  "literal": "boolean"}, {"pattern"}),
+        # Source-reviewed retrieval, not a generic HTTP request/execute tool.
+        "webfetch": ({"url": "string", "format": "string", "timeout": "number"}, {"url"}),
+        "web_fetch": ({"url": "string"}, {"url"}),
+        "web_search": ({"query": "string", "count": "integer"}, {"query"}),
         # Codex native local image inspection already has a Phase-4 path gate.
         # A non-primary environment is not qualified by that gate.
         "view_image": ({"path": "string", "detail": "string",
                         "environment_id": "string"}, {"path"}),
     }
     if name in native:
-        if name == "view_image" and any(
-            contract.tool_name == name for contract in _runtime_path_policy().custom_tool_contracts
-        ):
-            # Do not allow a custom contract to shadow the native image gate.
+        registered = tuple(c for c in _runtime_path_policy().custom_tool_contracts
+                           if c.tool_name.casefold() == name)
+        if name == "glob":
+            # Use only the startup-owned structured path contract; never
+            # shadow an incompatible operator registration.
+            if len(registered) != 1 or not (
+                registered[0].tool_name == "glob" and
+                registered[0].path_fields == ("path",) and
+                registered[0].default_to_executor_cwd and
+                registered[0].operation == "inspect" and
+                not registered[0].argument_types
+            ):
+                return None
+        elif registered:
             return None
-        return (*native[name], False)
+        schema, required = native[name]
+        if name == "grep":
+            variants = (
+                {**schema, "glob": "string", "ignoreCase": "boolean", "context": "number"},
+                {**schema, "glob": "string", "ignore_case": "boolean", "context": "number"},
+                {**schema, "include": "string", "caseSensitive": "boolean"},
+            )
+            selected = next((v for v in variants
+                             if fields is None or set(fields).issubset(v)), None)
+            if selected is None:
+                return None
+            schema = selected
+        return schema, required, False
     # Explicitly known execution/mutation identities cannot be reclassified
     # as inspection by an accidental operator contract. Other registered
     # capabilities retain the trusted host contract as their source of authority.
     if name.casefold() in {
-        "read", "ls", "find", "grep", "view_image",
+        "read", "ls", "find", "grep", "glob", "view_image",
+        "webfetch", "web_fetch", "web_search",
+        # These known capabilities are mixed-purpose or lack an established
+        # read scope. A registry entry must not relabel them as inspection.
+        "memory", "memory_write", "memory_edit", "memory_delete", "memory_move",
+        "skill_write", "skill_list", "skill_read", "screenshot", "websearch",
+        "task", "subagent", "todowrite", "todo", "browser", "ask",
         "write", "edit", "apply_patch", "patch", "delete", "rename",
         "move", "copy", "create",
         "bash", "powershell", "pwsh", "shell", "terminal", "command",
@@ -3890,16 +3937,12 @@ def _inspector_argument_contract(name: Any) -> Any:
     return dict(contract.argument_types), set(contract.required_fields), True
 
 
-def _inspector_call_allowed(call: Any) -> bool:
+def _inspector_call_allowed(call: Any, parameters: Any = None) -> bool:
     if not isinstance(call, dict) or call.get("type", "function") != "function":
         return False
     function = call.get("function")
     if not isinstance(function, dict):
         return False
-    contract = _inspector_argument_contract(function.get("name"))
-    if contract is None:
-        return False
-    schema, required, _ = contract
     try:
         def unique_object(pairs):
             result = {}
@@ -3913,14 +3956,51 @@ def _inspector_call_allowed(call: Any) -> bool:
         args = json.loads(raw, object_pairs_hook=unique_object) if isinstance(raw, str) else raw
     except (TypeError, ValueError, RecursionError):
         return False
-    if type(args) is not dict or not required.issubset(args) or not set(args).issubset(schema):
+    if type(args) is not dict:
+        return False
+    contract = _inspector_argument_contract(function.get("name"), args)
+    if contract is None:
+        return False
+    schema, required, _ = contract
+    if not required.issubset(args) or not set(args).issubset(schema):
         return False
     types = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,)}
+    # The proposed call must also conform to the exact offered variant.
+    # In particular, do not accept Jan flags in an OpenCode grep invocation.
+    if parameters is not None:
+        props = parameters.get("properties")
+        if not isinstance(props, dict) or not set(args).issubset(props):
+            return False
+        for key, value in args.items():
+            spec = props[key]
+            if not isinstance(spec, dict) or type(value) not in types.get(spec.get("type"), ()):
+                return False
     import math
     if any(type(value) not in types[schema[key]] or
            (type(value) is float and not math.isfinite(value))
            for key, value in args.items()):
         return False
+    if function["name"] in {"web_fetch", "webfetch"}:
+        # Retrieval schemas have no method, body, headers or executable input.
+        # Egress remains subject to existing Canary/credential release checks;
+        # this is not a claim that remote HTTP servers cannot have side effects.
+        from urllib.parse import urlsplit
+        try:
+            url = args["url"]
+            if any(ord(char) <= 32 or ord(char) == 127 for char in url):
+                return False
+            target = urlsplit(url)
+            if (target.scheme not in {"http", "https"} or not target.hostname
+                    or target.username is not None or target.password is not None):
+                return False
+            _ = target.port
+        except ValueError:
+            return False
+        return ("format" not in args or args["format"] in {"text", "markdown", "html"}) and (
+            "timeout" not in args or 0 < args["timeout"] <= 120
+        )
+    if function["name"] == "web_search":
+        return bool(args["query"].strip()) and ("count" not in args or 1 <= args["count"] <= 20)
     if function["name"] == "view_image":
         # The existing native-image gate establishes represented path coverage
         # at release/admission. Never infer a remote executor environment.
@@ -3953,14 +4033,16 @@ def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, An
         if not isinstance(function, dict):
             continue
         name = function.get("name")
-        contract = _inspector_argument_contract(name)
-        if contract is None or counts.get(name) != 1:
-            continue
-        expected, required, registered = contract
         params = function.get("parameters")
         if not isinstance(params, dict) or params.get("type") != "object":
             continue
         props, actual_required = params.get("properties"), params.get("required", [])
+        if not isinstance(props, dict):
+            continue
+        contract = _inspector_argument_contract(name, props)
+        if contract is None or counts.get(name) != 1:
+            continue
+        expected, required, registered = contract
         if (not isinstance(props, dict) or not isinstance(actual_required, list)
                 or any(type(key) is not str for key in actual_required)
                 or not required.issubset(actual_required)
@@ -5792,7 +5874,7 @@ def _tool_call_validation_errors(
         missing = [str(key) for key in required if str(key) not in args]
         if missing:
             errors.append(f"tool call {index} ({name}): missing required propert{'y' if len(missing)==1 else 'ies'} " + ", ".join(missing))
-        elif _inspector_enabled() and not _inspector_call_allowed(call):
+        elif _inspector_enabled() and not _inspector_call_allowed(call, parameters):
             errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
     return errors
 

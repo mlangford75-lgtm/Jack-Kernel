@@ -53,6 +53,8 @@ def test_inspector_profiles_inherit_agentic(monkeypatch, tmp_path):
     ordinary = load(monkeypatch, tmp_path, profile="balanced")
     assert not ordinary._inspector_enabled()
     assert ordinary.STAGES["extended_initial"].prompt == ordinary.AGENTIC_STAGE1_PROMPT
+    ordinary._bind_runtime_path_policy()
+    assert not any(c.tool_name == "glob" for c in ordinary._runtime_path_policy().custom_tool_contracts)
 
 
 def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
@@ -102,6 +104,44 @@ def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
     allowed, errors = k._phase4_partition_structured_tool_calls([local, remote, relative])
     assert [c["id"] for c in allowed] == ["image"]
     assert len(errors) == 2
+
+    # Native OpenCode and Jan schemas, not renamed Pi tools.
+    op_glob = tool("glob", {"pattern": "string", "path": "string", "hidden": "boolean",
+                            "limit": "integer"}, ["pattern"])
+    op_grep = tool("grep", {"pattern": "string", "path": "string", "include": "string",
+                            "literal": "boolean", "caseSensitive": "boolean",
+                            "limit": "integer"}, ["pattern"])
+    jan_grep = tool("grep", {"pattern": "string", "path": "string", "glob": "string",
+                             "literal": "boolean", "ignore_case": "boolean",
+                             "context": "integer", "limit": "integer"}, ["pattern"])
+    mixed_grep = tool("grep", {"pattern": "string", "include": "string",
+                               "ignore_case": "boolean"}, ["pattern"])
+    op_fetch = tool("webfetch", {"url": "string", "format": "string",
+                                 "timeout": "number"}, ["url"])
+    jan_fetch = tool("web_fetch", {"url": "string"}, ["url"])
+    jan_search = tool("web_search", {"query": "string", "count": "integer"}, ["query"])
+    for offered in (op_glob, op_grep, jan_grep, op_fetch, jan_fetch, jan_search):
+        assert k._inspector_project_tools([offered], "auto") == ([offered], "auto")
+    assert k._inspector_project_tools([mixed_grep], "auto") == ([], "none")
+    glob_call = call("glob", {"pattern": "*.txt", "path": str(tmp_path)}, "glob-1")
+    jan_call = call("grep", {"pattern": "test", "path": str(tmp_path),
+                             "ignore_case": True}, "jan-1")
+    assert k._inspector_call_allowed(glob_call)
+    assert k._inspector_call_allowed(jan_call)
+    assert k._tool_call_validation_errors([jan_call], [op_grep])
+    assert not k._tool_call_validation_errors([jan_call], [jan_grep])
+    allowed, errors = k._phase4_partition_structured_tool_calls([glob_call, jan_call])
+    assert [c["id"] for c in allowed] == ["glob-1", "jan-1"]
+    assert not errors
+    assert k._inspector_call_allowed(call("webfetch", {"url": "https://example.com", "format": "text"}))
+    assert not k._inspector_call_allowed(call("webfetch", {"url": "file:///tmp/x"}))
+    assert not k._inspector_call_allowed(call("web_fetch", {"url": "https://u:p@example.com"}))
+    assert not k._inspector_call_allowed(call("web_fetch", {"url": "https://example.com", "method": "POST"}))
+    assert k._inspector_call_allowed(call("web_search", {"query": "documentation", "count": 5}))
+    for name in ("memory", "memory_write", "skill_write", "screenshot", "websearch",
+                 "skill_list", "skill_read", "task", "execute", "todowrite", "browser"):
+        assert k._inspector_project_tools([tool(name, {}, [])], "auto") == ([], "none")
+        assert not k._inspector_call_allowed(call(name, {}))
 
 
 def test_inspector_executor_rejects_forbidden_call(monkeypatch, tmp_path):
