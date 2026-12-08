@@ -1024,6 +1024,14 @@ REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
         "pass2": "xhigh",
         "disabled": False,
     },
+    "inspector": {
+        "label": "Inspector",
+        "mode": "agentic",
+        "answer": "xhigh",
+        "pass1": "xhigh",
+        "pass2": "xhigh",
+        "disabled": False,
+    },
     "translator": {
         "label": "Translator (Coming Soon)",
         "mode": "translator",
@@ -1086,11 +1094,20 @@ _REASONING_LEVEL_ALIASES = {
 }
 _reasoning_level = _REASONING_LEVEL_ALIASES.get(CFG.reasoning_level, CFG.reasoning_level)
 if _reasoning_level not in REASONING_PROFILES:
-    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), code-debugging, or code-debugging-deep; low and Translator are unavailable")
+    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, or code-debugging-deep; low and Translator are unavailable")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
     raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon; Low: Disabled).")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
+
+
+def _inspector_enabled(_selected: bool = (_reasoning_level == "inspector")) -> bool:
+    """Startup-owned selection; never a request, history or mutable launcher flag."""
+    return _selected
+
+
+if _inspector_enabled() and CFG.agentic_profile not in {"flash", "balanced", "thorough"}:
+    raise RuntimeError("Inspector requires JACK_AGENTIC_PROFILE flash, balanced, or thorough")
 TRANSLATOR_MODE = ACTIVE_REASONING_PROFILE["mode"] == "translator"
 TRANSLATOR_LANGUAGE = _TRANSLATOR_LANGUAGE_ALIASES.get(CFG.translator_language.lower())
 if TRANSLATOR_MODE and TRANSLATOR_LANGUAGE is None:
@@ -3814,6 +3831,111 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
     ]
 
 
+def _inspector_argument_contract(name: Any) -> Any:
+    """Exact native structured inspection contracts or operator-registered inspection.
+
+    Names alone do not authorize tools. Native Pi capabilities are bounded by
+    their existing path contract and the known argument surface. Other tools
+    require an exact host-owned registered inspection contract.
+    """
+    if type(name) is not str or _RUNTIME_PATH_POLICY is None:
+        return None
+    native = {
+        "read": ({"path": "string", "offset": "number", "limit": "number"}, {"path"}),
+        "ls": ({"path": "string", "limit": "number"}, set()),
+        "find": ({"pattern": "string", "path": "string", "limit": "number"}, {"pattern"}),
+        "grep": ({"pattern": "string", "path": "string", "glob": "string",
+                  "ignoreCase": "boolean", "literal": "boolean",
+                  "context": "number", "limit": "number"}, {"pattern"}),
+    }
+    if name in native:
+        return (*native[name], False)
+    contract = _coder_registered_inspection_contract(name)
+    if contract is None:
+        return None
+    return dict(contract.argument_types), set(contract.required_fields), True
+
+
+def _inspector_call_allowed(call: Any) -> bool:
+    if not isinstance(call, dict) or call.get("type", "function") != "function":
+        return False
+    function = call.get("function")
+    if not isinstance(function, dict):
+        return False
+    contract = _inspector_argument_contract(function.get("name"))
+    if contract is None:
+        return False
+    schema, required, _ = contract
+    try:
+        raw = function.get("arguments")
+        args = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError, RecursionError):
+        return False
+    if type(args) is not dict or not required.issubset(args) or not set(args).issubset(schema):
+        return False
+    types = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,)}
+    if any(type(value) not in types[schema[key]] for key, value in args.items()):
+        return False
+    import jack_path_policy
+    active = _runtime_path_policy()
+    extraction = jack_path_policy.extract_structured_tool_paths(
+        function["name"], args, path_style=active.path_style,
+        custom_contracts=active.custom_tool_contracts,
+    )
+    return bool(extraction.applicable and not extraction.error)
+
+
+def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, Any]], Any]:
+    """Preserve offered read-only schemas; never grant a forced forbidden choice."""
+    if choice == "none" or not isinstance(tools, list):
+        return [], "none"
+    projected = []
+    # Ambiguous duplicate names cannot be bound to a single executor contract.
+    counts: Dict[str, int] = {}
+    for tool in tools:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        if isinstance(name, str):
+            counts[name] = counts.get(name, 0) + 1
+    for tool in tools:
+        if not isinstance(tool, dict) or tool.get("type") != "function":
+            continue
+        function = tool.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = function.get("name")
+        contract = _inspector_argument_contract(name)
+        if contract is None or counts.get(name) != 1:
+            continue
+        expected, required, registered = contract
+        params = function.get("parameters")
+        if not isinstance(params, dict) or params.get("type") != "object":
+            continue
+        props, actual_required = params.get("properties"), params.get("required", [])
+        if (not isinstance(props, dict) or not isinstance(actual_required, list)
+                or any(type(key) is not str for key in actual_required)
+                or not required.issubset(actual_required)
+                or not set(actual_required).issubset(props)
+                or not set(props).issubset(expected)):
+            continue
+        if registered and (set(props) != set(expected) or set(actual_required) != required):
+            continue
+        if any(not isinstance(spec, dict) or
+               (spec.get("type") != expected[key] and
+                not (not registered and expected[key] == "number" and spec.get("type") == "integer"))
+               for key, spec in props.items()):
+            continue
+        projected.append(tool)
+    if not projected:
+        return [], "none"
+    if isinstance(choice, dict):
+        forced = choice.get("function")
+        name = forced.get("name") if isinstance(forced, dict) else None
+        if name not in {tool["function"]["name"] for tool in projected}:
+            choice = "auto"
+    return projected, choice
+
+
 def _coder_planner_rejection_count(history: List[Dict[str, Any]]) -> int:
     """Host-owned Planner denials in the active authentic turn, including bash."""
     target = active_response_target(history)
@@ -5590,6 +5712,9 @@ def _tool_call_validation_errors(
         if not name:
             errors.append(f"tool call {index} has no function name")
             continue
+        if _inspector_enabled() and not _inspector_call_allowed(call):
+            errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
+            continue
         schema = schemas.get(name)
         if schema is None:
             errors.append(f"tool call {index} names unavailable tool {name!r}")
@@ -5668,6 +5793,9 @@ def _phase4_partition_structured_tool_calls(
         return [], []
 
     if _RUNTIME_PATH_POLICY is None:
+        if _inspector_enabled():
+            return [], [f"tool call {index}: Inspector inspection authority unavailable"
+                        for index in range(len(calls))]
         return [
             copy.deepcopy(call)
             for call in calls
@@ -5694,6 +5822,9 @@ def _phase4_partition_structured_tool_calls(
     errors: List[str] = []
 
     for index, call in enumerate(calls):
+        if _inspector_enabled() and not _inspector_call_allowed(call):
+            errors.append(f"tool call {index}: Inspector tool is not authorized read-only inspection")
+            continue
         if not isinstance(call, dict):
             continue
 
@@ -6023,6 +6154,14 @@ def _phase4_executor_admission_decision(
         },
     }
 
+    if _inspector_enabled() and (expected_call is None or not _inspector_call_allowed(call)):
+        return {
+            "protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
+            "runtime_id": RUNTIME_ID, "lane_id": LANE_ID,
+            "tool_call_id": tool_call_id, "outcome": "DENY_AND_CONTINUE",
+            "contract_applied": False, "reason_code": "INSPECTOR_READ_ONLY",
+        }
+
     decision, contract_applied = jack_path_policy.authorize_executor_tool_call(
         _runtime_path_policy(),
         call,
@@ -6107,7 +6246,13 @@ def _tool_rejection_notice(
     rejected_planner_mutation = is_planner and any(
         "tool is not read-only" in item for item in items
     )
-    if is_planner and (rejected_planner_mutation or any(
+    if _inspector_enabled() and any("Inspector " in item for item in items):
+        guidance = (
+            "Inspector is read-only. The rejected action was not executed. "
+            "Use only advertised inspection tools or answer directly from the available evidence. "
+            "Describe proposed changes as text; do not attempt to execute them. Preserve completed work."
+        )
+    elif is_planner and (rejected_planner_mutation or any(
             "shell command is outside the inspection-only grammar" in item for item in items)):
         if any("shell command is outside the inspection-only grammar" in item for item in items):
             guidance = (
@@ -10502,6 +10647,10 @@ class OpenAICompatibleBackend:
         streamed: bool,
     ) -> tuple[Dict[str, Any], CacheDecision]:
         """Build the shared model-facing request; transport owns dispatch and retries."""
+        if _inspector_enabled():
+            tools, tool_choice = _inspector_project_tools(
+                tools if profile.allow_tools else None, tool_choice,
+            )
         source_view = _agentic_stage2_test_history(messages, profile)
         reasoning_primary = AGENTIC_MODE and profile.name == "Agentic native pass 2"
         projected_artifacts = {} if AGENTIC_MODE and AGENTIC_CONTEXT_ACCOUNTING_ENABLED else None
@@ -10523,6 +10672,17 @@ class OpenAICompatibleBackend:
                 prepared_messages,
             )
         )
+        if _inspector_enabled() and not reasoning_primary:
+            instruction = (
+                "You are Inspector, a read-only investigative agent. Investigate using "
+                "authorized inspection tools when useful. Evaluate evidence, distinguish "
+                "established facts from uncertainty, and answer the user directly. "
+                "You may describe or recommend changes, but must not perform them. "
+                "Do not request or invoke mutation, execution, or unauthorized tools."
+            )
+            if not tools:
+                instruction += " Direct tool inspection is unavailable for this request; disclose this when relevant."
+            stage_system = instruction + ("\n\n" + stage_system if stage_system else "")
         stage_messages = (
             [{"role": "system", "content": stage_system}] if stage_system else []
         ) + prepared_messages
@@ -11301,6 +11461,10 @@ class JackQwenKernel:
         cache_append = _agentic_cache_append_enabled(profile, tool_choice)
         effective_tools = tools if (profile.allow_tools or cache_append) else None
         effective_tool_choice = tool_choice if (profile.allow_tools or cache_append) else None
+        if _inspector_enabled():
+            effective_tools, effective_tool_choice = _inspector_project_tools(
+                effective_tools if profile.allow_tools else None, effective_tool_choice,
+            )
         if AGENTIC_CODER_MODE and stage_key == "coder_planner":
             effective_tools = _coder_planner_tools_for_attempt(history, tools) if tool_choice != "none" else []
             effective_tool_choice = "auto" if effective_tools else "none"
@@ -11368,7 +11532,7 @@ class JackQwenKernel:
         # feature. Native and Deep Reasoning tool calls require the same schema
         # checks as Agentic, Deep Research, and Code Debugging.
         governed_stage = bool(
-            profile.allow_tools or SELF_ADVERSARIAL_MODE
+            _inspector_enabled() or profile.allow_tools or SELF_ADVERSARIAL_MODE
             or (CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(stage_key) is not None)
         )
         schema_siblings = None
@@ -11672,6 +11836,10 @@ class JackQwenKernel:
         cache_append = _agentic_cache_append_enabled(profile, tool_choice)
         effective_tools = tools if (profile.allow_tools or cache_append) else None
         effective_tool_choice = tool_choice if (profile.allow_tools or cache_append) else None
+        if _inspector_enabled():
+            effective_tools, effective_tool_choice = _inspector_project_tools(
+                effective_tools if profile.allow_tools else None, effective_tool_choice,
+            )
         if AGENTIC_CODER_MODE and stage_key == "coder_planner":
             effective_tools = _coder_planner_tools_for_attempt(history, tools) if tool_choice != "none" else []
             effective_tool_choice = "auto" if effective_tools else "none"
@@ -12145,7 +12313,7 @@ class JackQwenKernel:
         # feature. Native and Deep Reasoning tool calls require the same schema
         # checks as Agentic, Deep Research, and Code Debugging.
         governed_stage = bool(
-            profile.allow_tools or SELF_ADVERSARIAL_MODE
+            _inspector_enabled() or profile.allow_tools or SELF_ADVERSARIAL_MODE
             or (CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(stage_key) is not None)
         )
         schema_siblings = None
@@ -13130,6 +13298,10 @@ class JackQwenKernel:
         if not calls or not call_ids:
             raise HTTPException(status_code=500, detail=f"Attempted to checkpoint {stage_key} without a tool call")
 
+        if _inspector_enabled():
+            projected, _ = _inspector_project_tools(tools, tool_choice)
+            if _tool_call_validation_errors(calls, projected):
+                raise HTTPException(status_code=500, detail="Inspector attempted to checkpoint a call outside its read-only authority")
         if AGENTIC_CODER_MODE and stage_key == "coder_planner":
             errors = _coder_planner_tool_errors(calls) + _tool_call_validation_errors(calls, _coder_planner_tools(tools))
             if errors or tool_choice == "none":
@@ -19057,12 +19229,12 @@ def _print_header(
     print(_status_value("Output budget", f"{int(cfg.get('output_budget_tokens', 100000)):,} estimated tokens" if cfg.get("output_budget_tokens", 100000) else "OFF"))
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
     level_profile = REASONING_PROFILES.get(level_key, REASONING_PROFILES["x-high"])
-    print(_status_value("Reasoning level", "Coder (Qwen 3.6-4.0) (Experimental)" if level_profile["mode"] == "agentic" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
+    print(_status_value("Reasoning level", "Coder (Qwen 3.6-4.0) (Experimental)" if level_key == "Local Agentic (Preserve Thinking)" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
     if level_profile["mode"] == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() == "coder":
             print(_status_value("Architect profile", str(cfg.get("coder_planner_profile", "flash")).capitalize()))
         else:
-            print(_status_value("Agentic profile", str(cfg.get("agentic_profile", "balanced")).capitalize()))
+            print(_status_value("Inspector profile" if level_key == "inspector" else "Agentic profile", str(cfg.get("agentic_profile", "balanced")).capitalize()))
         if str(cfg.get("agentic_profile", "balanced")).lower() == "translated":
             language = _TRANSLATOR_LANGUAGE_ALIASES.get(str(cfg.get("translated_language", "en")).lower(), "en")
             print(_status_value("Translated target", TRANSLATOR_LANGUAGES[language]))
@@ -19088,6 +19260,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print("  6) Coder (Qwen 3.6-4.0) (Experimental)")
     print("  7) Debugger")
     print("  8) Debugger (Deep)")
+    print("  9) Inspector (Read-only)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -19100,7 +19273,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-8] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-9] [{current_label}]: ").strip().lower()
     if not choice:
         return
     if choice in {"2", "low"}:
@@ -19115,6 +19288,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         "7": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
         "8": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
+    mapping.update({"9": "inspector", "inspector": "inspector"})
     selected = mapping.get(choice)
     if selected is None:
         print("Invalid selection; keeping current reasoning level.")
@@ -19149,6 +19323,22 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         cfg["agentic_profile"] = "coder"
         cfg["reasoning_level"] = "Local Agentic (Preserve Thinking)"
         print(f"Coder (Qwen 3.6-4.0) (Experimental) selected; Architect: {planner_profile.capitalize()}.")
+        return
+    if selected == "inspector":
+        print()
+        print("Inspector profile (read-only)")
+        print("  1) Flash      - single model stage, thinking OFF")
+        print("  2) Balanced   - Stage 1 ON, Stage 2 OFF (Default)")
+        print("  3) Thorough   - Stage 1 ON, Stage 2 ON")
+        profile_choice = _cli_input("Select Inspector profile [1-3] [2]: ").strip().lower() or "2"
+        inspector_profile = {"1": "flash", "flash": "flash", "2": "balanced",
+                             "balanced": "balanced", "3": "thorough", "thorough": "thorough"}.get(profile_choice)
+        if inspector_profile is None:
+            print("Invalid Inspector profile; keeping current selection.")
+            return
+        cfg["agentic_profile"] = inspector_profile
+        cfg["reasoning_level"] = "inspector"
+        print(f"Inspector selected; profile: {inspector_profile.capitalize()}.")
         return
     if selected == "Local Agentic (Preserve Thinking)":
         print()

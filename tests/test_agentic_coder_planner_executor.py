@@ -15,8 +15,8 @@ PREFIX = ("Reasoning effort is set to xhigh. Please think carefully through the 
           "correctness, consistency, and clarity in the final answer.")
 
 
-def load(monkeypatch, tmp_path, profile="coder", planner="thorough"):
-    monkeypatch.setenv("JACK_REASONING_LEVEL", "Local Agentic (Preserve Thinking)")
+def load(monkeypatch, tmp_path, profile="coder", planner="thorough", reasoning_level="Local Agentic (Preserve Thinking)"):
+    monkeypatch.setenv("JACK_REASONING_LEVEL", reasoning_level)
     monkeypatch.setenv("JACK_AGENTIC_PROFILE", profile)
     monkeypatch.setenv("JACK_CODER_PLANNER_PROFILE", planner)
     monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
