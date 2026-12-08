@@ -38,10 +38,21 @@ def test_inspector_profiles_inherit_agentic(monkeypatch, tmp_path):
         assert k.STAGES["extended_initial"].thinking is (profile != "flash")
         assert not k.STAGES["extended_reflection"].allow_tools
         assert k.STAGES["extended_reflection"].thinking is (profile == "thorough")
+        # Only the three mutation/execution references change in the inherited prompt.
+        original = k.AGENTIC_STAGE1_PROMPT
+        expected = original.replace("searching, running tests, inspecting results",
+                                    "searching, inspecting results")
+        expected = "\n".join(line for line in expected.split("\n") if not line.startswith(
+            ("- For state-changing actions", "- Whenever you use a write or edit tool")
+        ))
+        assert k.STAGES["extended_initial"].prompt == expected
+        assert "running tests" in original
+        assert k.STAGES["extended_reflection"].prompt == k.AGENTIC_36_STAGE2_PROMPT
     with pytest.raises(RuntimeError, match="Inspector requires"):
         load(monkeypatch, tmp_path, profile="translated", reasoning_level="inspector")
     ordinary = load(monkeypatch, tmp_path, profile="balanced")
     assert not ordinary._inspector_enabled()
+    assert ordinary.STAGES["extended_initial"].prompt == ordinary.AGENTIC_STAGE1_PROMPT
 
 
 def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
@@ -72,6 +83,25 @@ def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
     assert [c["id"] for c in allowed] == ["read-1"]
     assert len(errors) == 3
     assert not (tmp_path / "changed.txt").exists()
+
+    # Native Codex local image inspection retains its exact schema, but an
+    # unbound environment or unresolved path cannot be granted authority.
+    image = tool("view_image", {"path": "string", "detail": "string",
+                               "environment_id": "string"}, ["path"])
+    assert k._inspector_project_tools([image], "auto") == ([image], "auto")
+    assert k._inspector_project_tools([
+        tool("view_image", {"path": "string", "environment_id": "string"},
+             ["path", "environment_id"])
+    ], "auto") == ([], "none")
+    local = call("view_image", {"path": str(tmp_path / "source.png")}, "image")
+    remote = call("view_image", {"path": str(tmp_path / "source.png"),
+                                 "environment_id": "remote"}, "remote")
+    relative = call("view_image", {"path": "source.png"}, "relative")
+    assert k._inspector_call_allowed(local)
+    assert not k._inspector_call_allowed(remote)
+    allowed, errors = k._phase4_partition_structured_tool_calls([local, remote, relative])
+    assert [c["id"] for c in allowed] == ["image"]
+    assert len(errors) == 2
 
 
 def test_inspector_executor_rejects_forbidden_call(monkeypatch, tmp_path):

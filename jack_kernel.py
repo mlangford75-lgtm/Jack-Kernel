@@ -2505,6 +2505,16 @@ if AGENTIC_BALANCED_MODE:
         "Reasoning effort is set to xhigh. "
     )
 
+# Inspector changes only the Agentic Stage-1 task contract, never its cognition,
+# memory directive, stage controls, or the Agentic prompt itself.
+INSPECTOR_STAGE1_PROMPT = (
+    AGENTIC_STAGE1_PROMPT
+    .replace("reading files, searching, running tests, inspecting results",
+             "reading files, searching, inspecting results", 1)
+    .replace("- For state-changing actions like writing files, treat the tool as a commit after you have a clear picture of the correct final state.\n", "", 1)
+    .replace("- Whenever you use a write or edit tool, read back the saved file or changed range to verify the requested changes were persisted. A tool success message by itself does not establish the file's contents. Never claim a file was created or modified without both an executed tool action and a confirming read-back; report failure or unverified status if verification is unavailable.\n", "", 1)
+)
+
 ULTRA_STAGE1_THESIS_PROMPT = """You are Thesis.
 
 Reason exceptionally thoroughly from First Principles and produce a concentrated plan for Synthesis to fulfill the exact user request.
@@ -3834,9 +3844,10 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
 def _inspector_argument_contract(name: Any) -> Any:
     """Exact native structured inspection contracts or operator-registered inspection.
 
-    Names alone do not authorize tools. Native Pi capabilities are bounded by
-    their existing path contract and the known argument surface. Other tools
-    require an exact host-owned registered inspection contract.
+    Names alone do not authorize tools. Native Pi and Codex capabilities are
+    bounded by their existing path contracts and known argument surfaces.
+    Other tools require an exact host-owned registered inspection contract.
+    Unclassified tools are unavailable, not presumed malicious.
     """
     if type(name) is not str or _RUNTIME_PATH_POLICY is None:
         return None
@@ -3847,18 +3858,30 @@ def _inspector_argument_contract(name: Any) -> Any:
         "grep": ({"pattern": "string", "path": "string", "glob": "string",
                   "ignoreCase": "boolean", "literal": "boolean",
                   "context": "number", "limit": "number"}, {"pattern"}),
+        # Codex native local image inspection already has a Phase-4 path gate.
+        # A non-primary environment is not qualified by that gate.
+        "view_image": ({"path": "string", "detail": "string",
+                        "environment_id": "string"}, {"path"}),
     }
     if name in native:
+        if name == "view_image" and any(
+            contract.tool_name == name for contract in _runtime_path_policy().custom_tool_contracts
+        ):
+            # Do not allow a custom contract to shadow the native image gate.
+            return None
         return (*native[name], False)
     # Explicitly known execution/mutation identities cannot be reclassified
     # as inspection by an accidental operator contract. Other registered
     # capabilities retain the trusted host contract as their source of authority.
     if name.casefold() in {
-        "read", "ls", "find", "grep", "write", "edit", "apply_patch",
-        "patch", "delete", "rename", "move", "copy", "create",
+        "read", "ls", "find", "grep", "view_image",
+        "write", "edit", "apply_patch", "patch", "delete", "rename",
+        "move", "copy", "create",
         "bash", "powershell", "pwsh", "shell", "terminal", "command",
         "exec", "cmd", "exec_command", "write_stdin", "python",
-        "execute", "run_code", "delegate", "multi_agent_v1",
+        "execute", "run_code", "codemode", "delegate", "multi_agent_v1",
+        "spawn_agent", "send_input", "close_agent", "update_plan",
+        "request_user_input", "request_plugin_install", "create_goal", "update_goal",
     }:
         return None
     contract = _coder_registered_inspection_contract(name)
@@ -3898,6 +3921,10 @@ def _inspector_call_allowed(call: Any) -> bool:
            (type(value) is float and not math.isfinite(value))
            for key, value in args.items()):
         return False
+    if function["name"] == "view_image":
+        # The existing native-image gate establishes represented path coverage
+        # at release/admission. Never infer a remote executor environment.
+        return bool(args["path"].strip()) and "environment_id" not in args
     import jack_path_policy
     active = _runtime_path_policy()
     extraction = jack_path_policy.extract_structured_tool_paths(
@@ -3941,6 +3968,8 @@ def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, An
                 or not set(props).issubset(expected)):
             continue
         if registered and (set(props) != set(expected) or set(actual_required) != required):
+            continue
+        if name == "view_image" and "environment_id" in actual_required:
             continue
         if any(not isinstance(spec, dict) or
                (spec.get("type") != expected[key] and
@@ -4672,7 +4701,9 @@ STAGES: Dict[str, StageProfile] = {
     ),
     "extended_initial": StageProfile(
         "Agentic native pass 1" if AGENTIC_MODE else "Deep Research Thesis pass 1",
-        (CODER_EXECUTOR_PROMPT if AGENTIC_CODER_MODE else AGENTIC_STAGE1_PROMPT) if AGENTIC_MODE else ULTRA_STAGE1_THESIS_PROMPT,
+        (CODER_EXECUTOR_PROMPT if AGENTIC_CODER_MODE else
+         INSPECTOR_STAGE1_PROMPT if _inspector_enabled() else AGENTIC_STAGE1_PROMPT)
+        if AGENTIC_MODE else ULTRA_STAGE1_THESIS_PROMPT,
         not AGENTIC_FLASH_MODE,
         ACTIVE_REASONING_PROFILE.get("pass1", "xhigh"),
         True if AGENTIC_MODE else False,
@@ -5913,6 +5944,12 @@ def _phase4_partition_structured_tool_calls(
         # An unavailable command contract is not a forbidden target. Do not
         # claim coverage or block the tool merely for an unfamiliar dialect.
         if not contract_applied:
+            if _inspector_enabled() and function_name == "view_image":
+                errors.append(
+                    f"tool call {index}: Inspector could not establish image inspection path authority. "
+                    "Use the known authorized absolute local image path; do not guess or select another environment."
+                )
+                continue
             allowed.append(candidate)
             continue
 
@@ -6194,6 +6231,14 @@ def _phase4_executor_admission_decision(
         executor_platform=executor_platform,
         at_executor_admission=True,
     )
+
+    if _inspector_enabled() and tool_name == "view_image" and not contract_applied:
+        return {
+            "protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
+            "runtime_id": RUNTIME_ID, "lane_id": LANE_ID,
+            "tool_call_id": tool_call_id, "outcome": "DENY_AND_CONTINUE",
+            "contract_applied": False, "reason_code": "INSPECTOR_PATH_AUTHORITY_UNAVAILABLE",
+        }
 
     result = {
         "protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
@@ -10698,11 +10743,9 @@ class OpenAICompatibleBackend:
         )
         if _inspector_enabled() and not reasoning_primary:
             instruction = (
-                "You are Inspector, a read-only investigative agent. Investigate using "
-                "authorized inspection tools when useful. Evaluate evidence, distinguish "
-                "established facts from uncertainty, and answer the user directly. "
-                "You may describe or recommend changes, but must not perform them. "
-                "Do not request or invoke mutation, execution, or unauthorized tools."
+                "You are Inspector, a read-only investigative agent. "
+                "Use the supplied inspection tools when appropriate. "
+                "You may describe or recommend changes, but must not perform them."
             )
             if not tools:
                 instruction += " Direct tool inspection is unavailable for this request; disclose this when relevant."
