@@ -7,7 +7,9 @@ This directory contains two separate Pi integrations:
 
 They serve different authority boundaries.
 
-For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the connected portable harness; the manual extension/bridge instructions below remain useful for explicit installations and supervised workers.
+For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the normal configured Pi with its user settings, extensions, MCP and persistent sessions. Only Jack's connection configuration is isolated. The separate `start-pi-portable.ps1` remains available for clean tests and controlled workers.
+
+A matching installed Jack provider is reused to avoid duplicate registration. If the selected Pi profile contains a stale Jack provider, refresh that extension explicitly; the launcher does not overwrite it.
 
 ## Provider/context synchronization
 
