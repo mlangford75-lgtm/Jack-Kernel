@@ -91,27 +91,15 @@ async def payload(k, *, stream, profile="extended_initial"):
     return collected[0]
 
 
-@pytest.mark.parametrize("stream", [True, False])
-@pytest.mark.parametrize("model", [
-    "meta/muse-glimmer",
-    "meta-models/Muse-Glimmer-30B-GGUF",
-    "muse_glimmer_30b_q6",
-])
-@pytest.mark.parametrize("stage", ["extended_initial", "extended_reflection"])
+@pytest.mark.parametrize("model,stage,stream", [("meta/muse-glimmer", "extended_initial", True), ("muse_glimmer_30b_q6", "extended_reflection", False)])
 def test_muse_uses_its_template_max_without_generic_effort(monkeypatch, tmp_path, model, stage, stream):
     k = load(monkeypatch, tmp_path, model=model)
     p = asyncio.run(payload(k, stream=stream, profile=stage))
     assert p["stream"] == stream
-    if stage == "extended_initial":
-        assert p["chat_template_kwargs"]["reasoning_strength"] == "xhigh"
-    else:
-        # Thorough Stage 2 now thinks, using the same model-native control.
-        assert p["chat_template_kwargs"]["reasoning_strength"] == "xhigh"
+    assert p["chat_template_kwargs"]["reasoning_strength"] == "xhigh"
     assert "reasoning_effort" not in p["chat_template_kwargs"]
-    if stage == "extended_initial":
-        assert "reasoning_effort" not in p
-    else:
-        assert "reasoning_effort" not in p
+    assert "reasoning_effort" not in p
+    if stage == "extended_reflection":
         assert p["chat_template_kwargs"]["enable_thinking"] is True
     # Only the tool-capable stage gets the host provenance note. The
     # tool-free memory stage keeps its exact isolated Prime Directive.

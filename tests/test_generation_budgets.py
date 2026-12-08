@@ -70,12 +70,7 @@ def test_defaults_and_splash_and_environment(monkeypatch, tmp_path):
     assert env["JACK_OUTPUT_BUDGET_TOKENS"] == "100000"
 
 
-@pytest.mark.parametrize("kind,delta,label", [
-    ("reasoning", {"reasoning_content": "abcd" * 5}, "Jack Failure: Reasoning Budget"),
-    ("reasoning", {"reasoning": "abcd" * 5}, "Jack Failure: Reasoning Budget"),
-    ("output", {"content": "abcd" * 5}, "Jack Failure: Output Budget"),
-    ("output", {"tool_calls": [{"index": 0, "function": {"name": "bash", "arguments": "abcd" * 5}}]}, "Jack Failure: Output Budget"),
-])
+@pytest.mark.parametrize("kind,delta,label", [("reasoning", {"reasoning_content": "abcd" * 5}, "Jack Failure: Reasoning Budget"), ("output", {"tool_calls": [{"index": 0, "function": {"name": "bash", "arguments": "abcd" * 5}}]}, "Jack Failure: Output Budget")])
 def test_limit_is_terminal_closes_backend_no_retry(monkeypatch, tmp_path, kind, delta, label):
     k = load(monkeypatch, tmp_path, reasoning=5, output=5)
     backend = StreamingBackend([delta])

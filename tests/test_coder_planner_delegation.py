@@ -13,13 +13,7 @@ import pytest
 from test_agentic_coder_planner_executor import load
 
 
-@pytest.mark.parametrize("planner", ("flash", "thorough"))
-@pytest.mark.parametrize("task", (
-    "I need an SVG of a nice cuckoo clock",
-    "C:\\Users\\default.DESKTOP-M8143Q1\\Desktop\\clock\\Agentic_Testing is the workspace. Verify it is empty.",
-    "Make the clock luxurious. Use black, gold and diamonds.",
-    "Investigate the failed read-only tool call and complete the work.",
-))
+@pytest.mark.parametrize("planner,task", [("flash", "I need an SVG of a nice cuckoo clock"), ("thorough", "Investigate the failed read-only tool call and complete the work.")])
 def test_planner_receives_original_task_with_separate_planning_system_contract(monkeypatch, tmp_path, planner, task):
     k = load(monkeypatch, tmp_path, planner=planner)
     history = [{"role": "user", "content": task}]

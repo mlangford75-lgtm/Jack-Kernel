@@ -69,7 +69,7 @@ def test_authenticated_memory_survives_without_executor_examples(monkeypatch, tm
 
 
 @pytest.mark.parametrize("planner", ["flash", "thorough"])
-def test_current_planner_tool_continuation_is_excluded_when_tool_free(monkeypatch, tmp_path, planner):
+def test_current_authenticated_planner_tool_continuation_is_preserved(monkeypatch, tmp_path, planner):
     k = load(monkeypatch, tmp_path, planner=planner)
     h = [
         {"role": "user", "content": "Make the existing clock luxurious"},
@@ -84,10 +84,11 @@ def test_current_planner_tool_continuation_is_excluded_when_tool_free(monkeypatc
     ]
     prepared = k.OpenAICompatibleBackend(k.CFG)._stage_messages_for_profile(h, k.STAGES["coder_planner"])
     wire = k._coder_isolate_planner_request(prepared, k.STAGES["coder_planner"], source_history=h)
-    assert [m["role"] for m in wire] == ["system", "user"]
+    assert [m["role"] for m in wire] == ["system", "user", "assistant", "tool"]
     assert "Make the existing clock luxurious" in wire[1]["content"]
-    assert not any(m.get("tool_calls") or m.get("tool_call_id") for m in wire)
-    assert "<html>old clock</html>" not in json.dumps(wire)
+    assert wire[2]["tool_calls"][0]["id"] == "inspection"
+    assert wire[3]["tool_call_id"] == "inspection"
+    assert wire[3]["content"] == "<html>old clock</html>"
 
 
 @pytest.mark.parametrize("planner", ["flash", "thorough"])

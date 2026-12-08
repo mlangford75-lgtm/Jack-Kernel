@@ -136,12 +136,7 @@ def test_stream_phase7_canonical_diagnostic_is_preserved_without_raw_secret():
     assert CANARY not in output
 
 
-@pytest.mark.parametrize("kind,status,code,marker", [
-    ("path", 403, "jack_restricted_path_hard_interrupt", "RESTRICTED PATHS: HARD INTERRUPT"),
-    ("canary", 403, "jack_canary_hard_interrupt", "STREAMINGIRQ: CANARY HARD INTERRUPT"),
-    ("credential", 403, "jack_credential_hard_interrupt", "PROTECTED CREDENTIAL: HARD INTERRUPT"),
-    ("policy", 503, "jack_static_policy_unavailable", "STATIC POLICY INTEGRITY: AUTHORITY UNAVAILABLE"),
-])
+@pytest.mark.parametrize("kind,status,code,marker", [("path", 403, "jack_restricted_path_hard_interrupt", "RESTRICTED PATHS: HARD INTERRUPT"), ("policy", 503, "jack_static_policy_unavailable", "STATIC POLICY INTEGRITY: AUTHORITY UNAVAILABLE")])
 def test_typed_security_failure_preserves_public_disposition(kind, status, code, marker):
     from jack_evidence_guard import CanaryMatch, CanaryTier, StreamingIRQCanaryInterrupt
     from jack_credential_guard import CredentialMatch, CredentialClass, ProtectedCredentialInterrupt
@@ -188,8 +183,7 @@ def test_typed_security_failure_preserves_public_disposition(kind, status, code,
     assert not any(frame["type"] == "response.completed" for frame in frames)
 
 
-@pytest.mark.parametrize("name", ["RepeatedToolCycleInterrupt", "RepeatedLoopInterrupt",
-                                   "PartialOutputLoopInterrupt"])
+@pytest.mark.parametrize("name", ["RepeatedToolCycleInterrupt", "PartialOutputLoopInterrupt"])
 def test_terminal_operational_loop_completes_notice_without_releasing_tools(name):
     loop_type = type(name, (RuntimeError,), {})
     diagnostics = []

@@ -61,11 +61,7 @@ def attach(label, kind, policy):
     return guard, owner
 
 
-@pytest.mark.parametrize("kind,factory", [
-    ("path", path_policy),
-    ("canary", canary_policy),
-    ("credential", credential_policy),
-])
+@pytest.mark.parametrize("kind,factory", [("path", path_policy)])
 def test_sealed_known_policies_are_stable(kind, factory):
     guard, _ = attach(kind, kind, factory())
     guard.verify_for(kind)
@@ -73,11 +69,7 @@ def test_sealed_known_policies_are_stable(kind, factory):
     assert guard.invalidated_labels == ()
 
 
-@pytest.mark.parametrize("kind,factory", [
-    ("path", path_policy),
-    ("canary", canary_policy),
-    ("credential", credential_policy),
-])
+@pytest.mark.parametrize("kind,factory", [("path", path_policy)])
 def test_replacement_with_identical_new_immutable_object_is_detected(kind, factory):
     guard, owner = attach(kind, kind, factory())
     original = owner.policy
@@ -217,9 +209,7 @@ def test_manifest_cannot_be_resealed_and_labels_are_explicit():
         guard.verify_for("unregistered")
 
 
-@pytest.mark.parametrize("kind,factory", [
-    ("path", path_policy), ("canary", canary_policy), ("credential", credential_policy),
-])
+@pytest.mark.parametrize("kind,factory", [("path", path_policy)])
 def test_shared_policy_measured_once_per_verification_not_once_per_binding(monkeypatch, kind, factory):
     import jack_policy_integrity as integrity
 

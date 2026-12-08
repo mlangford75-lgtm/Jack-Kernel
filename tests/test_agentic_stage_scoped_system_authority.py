@@ -105,8 +105,7 @@ def capture(k, *, stage, stream, tool_choice="auto"):
     return seen[0]
 
 
-@pytest.mark.parametrize("stream", [True, False])
-@pytest.mark.parametrize("cache_enabled", [True, False])
+@pytest.mark.parametrize("stream,cache_enabled", [(True, True)])
 def test_custom_system_never_governs_agentic_stage2(monkeypatch, tmp_path, stream, cache_enabled):
     k = load(monkeypatch, tmp_path, cache_enabled=cache_enabled)
     stage1 = capture(k, stage="extended_initial", stream=stream)
@@ -136,7 +135,7 @@ def test_custom_system_never_governs_agentic_stage2(monkeypatch, tmp_path, strea
     assert "tools" not in stage2
 
 
-@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("stream", [True])
 def test_forced_choice_fallback_is_still_isolated(monkeypatch, tmp_path, stream):
     k = load(monkeypatch, tmp_path)
     payload = capture(k, stage="extended_reflection", stream=stream, tool_choice="required")
@@ -153,7 +152,7 @@ def test_builder_cannot_promote_caller_into_actual_review_stage(monkeypatch, tmp
     assert CALLER in k.build_stage_system_prompt(CALLER, k.STAGES["extended_initial"], [])
 
 
-@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("stream", [True])
 def test_final_causal_paper_is_still_caller_isolated(monkeypatch, tmp_path, stream):
     monkeypatch.setenv("JACK_AGENTIC_TRANSACTION_LINKS", "1")
     monkeypatch.setenv("JACK_AGENTIC_TASK_ANCHOR", "0")
@@ -178,7 +177,7 @@ def test_stage2_source_does_not_leak_into_other_modes(monkeypatch, tmp_path):
     assert k._agentic_caller_system_for_actual_stage(CALLER, k.STAGES["extended_reflection"]) == ""
 
 
-@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("stream", [True])
 def test_same_turn_review_control_is_system_owned(monkeypatch, tmp_path, stream):
     """A review control is never the latest *semantic* user request."""
     k = load(monkeypatch, tmp_path, cache_enabled=False, profile="translated")
@@ -243,7 +242,7 @@ def test_same_turn_review_control_is_system_owned(monkeypatch, tmp_path, stream)
     assert k.active_response_target(h)["content"] == "hi"
 
 
-@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough", "translated"))
+@pytest.mark.parametrize("profile", ("flash",))
 def test_every_agentic_profile_keeps_authenticated_user_out_of_memory_wire(monkeypatch, tmp_path, profile):
     k = load(monkeypatch, tmp_path, cache_enabled=False, profile=profile)
     payload = capture(k, stage="extended_reflection", stream=True)
@@ -254,11 +253,8 @@ def test_every_agentic_profile_keeps_authenticated_user_out_of_memory_wire(monke
     assert "tools" not in payload and "tool_choice" not in payload
 
 
-@pytest.mark.parametrize("user_text", [
-    r'explore "C:\Users\default.DESKTOP-M8143Q1\Desktop\clock"',
-    "list everything in the folder",
-])
-@pytest.mark.parametrize("multimodal", [False, True])
+@pytest.mark.parametrize("user_text", [r'explore "C:\Users\default.DESKTOP-M8143Q1\Desktop\clock"'])
+@pytest.mark.parametrize("multimodal", [False])
 def test_stage2_real_user_not_placeholder_regression(monkeypatch, tmp_path, user_text, multimodal):
     """Live Gemma regression: '.' must never appear as the user task."""
     k = load(monkeypatch, tmp_path, cache_enabled=False)

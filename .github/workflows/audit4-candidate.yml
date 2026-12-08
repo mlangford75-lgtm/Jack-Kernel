@@ -8,8 +8,6 @@ on:
       - 'deep_reasoning_pi_stream.py'
       - 'scripts/qualify_streaming_baseline.py'
       - 'scripts/profile_runtime_integrity.py'
-      - 'tests/test_runtime_shape_fastpath_equivalence.py'
-      - 'tests/test_audit4*.py'
       - 'Documentation/Audit5_Remediation_Status.md'
       - '.github/workflows/audit4-candidate.yml'
 

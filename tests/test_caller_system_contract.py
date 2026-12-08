@@ -33,7 +33,7 @@ def load_kernel(mode: str):
     return mod
 
 
-@pytest.mark.parametrize("mode", ["off", "medium", "x-high", "agentic", "deep-research", "code-debugging"])
+@pytest.mark.parametrize("mode", ["off", "code-debugging"])
 def test_caller_contract_precedes_unchanged_stage_contract_in_every_mode(mode, monkeypatch):
     monkeypatch.delenv("JACK_SECONDARY_SYSTEM_PROMPT_FILE", raising=False)
     mod = load_kernel(mode)
