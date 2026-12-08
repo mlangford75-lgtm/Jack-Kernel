@@ -358,9 +358,14 @@ def test_outer_release_failure_retires_only_owned_checkpoint(monkeypatch, tmp_pa
 @pytest.mark.parametrize("kind", ["reasoning", "output"])
 def test_agentic_stage2_budget_preserves_frozen_answer(monkeypatch, tmp_path, stream, kind):
     k = load(monkeypatch, tmp_path, mode="Local Agentic (Preserve Thinking)", enabled=False)
-    cfg = replace(k.CFG, reasoning_budget_tokens=64, output_budget_tokens=64)
+    cfg = replace(k.CFG, dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=True,
+                  dynamic_reasoning_percent=100, dynamic_reasoning_cap=64,
+                  dynamic_generation_percent=100, backend_rolling_confirmed=True,
+                  backend_rolling_model="test-model", backend_rolling_context=64)
 
     class BudgetBackend:
+        context_length = 64
+        _resolved_model = "test-model"
         calls = 0
         closed = 0
 

@@ -368,6 +368,8 @@ class KernelConfig:
     # External backend qualification, not a guessed wire parameter. Set only after
     # demonstrating native context shifting on the selected backend/model.
     backend_rolling_confirmed: bool = os.getenv("JACK_BACKEND_ROLLING_CONFIRMED", "0") == "1"
+    backend_rolling_model: str = os.getenv("JACK_BACKEND_ROLLING_MODEL", "")
+    backend_rolling_context: int = int(os.getenv("JACK_BACKEND_ROLLING_CONTEXT", "0"))
 
     # Optional observability-only context metadata. Zero/empty means unknown.
     # Jack never changes the backend overflow policy from these fields.
@@ -11129,9 +11131,14 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
     defaults = cfg.get("dynamic_reasoning_defaults", True) if isinstance(cfg, dict) else getattr(cfg, "dynamic_reasoning_defaults", True)
     confirmed = cfg.get("backend_rolling_confirmed", False) if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_confirmed", False)
     context = int(getattr(backend, "context_length", 0) or 0) if backend is not None else 0
-    active = rolling and confirmed and context > 0
+    qualified_model = cfg.get("backend_rolling_model", "") if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_model", "")
+    qualified_context = cfg.get("backend_rolling_context", 0) if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_context", 0)
+    resolved_model = str(getattr(backend, "_resolved_model", "") or "") if backend is not None else ""
+    matches = bool(qualified_model and qualified_model == resolved_model and qualified_context == context)
+    active = rolling and confirmed and context > 0 and matches
     status = ("disabled" if not rolling else "awaiting_backend_confirmation" if not confirmed
-              else "awaiting_loaded_context" if not context else "operator_confirmed")
+              else "awaiting_loaded_context" if not context else "qualification_mismatch" if not matches
+              else "operator_confirmed")
     combined = context * total // 100 if active else None
     reasoning = min(context * percent // 100, cap, combined) if active else None
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
@@ -12084,6 +12091,7 @@ class JackQwenKernel:
         tool_call_fragments_streamed = False
         early_planner_denial: Optional[str] = None
         stage_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        budget_usage = None
         observed_stream_bytes = {"reasoning": 0, "content": 0, "tool_arguments": 0}
         last_telemetry_write = time.monotonic()
         last_stream_phase = "waiting_backend"
@@ -12135,6 +12143,8 @@ class JackQwenKernel:
 
                 chunk_usage = chunk.get("usage")
                 if chunk_usage:
+                    if isinstance(chunk_usage, dict) and type(chunk_usage.get("completion_tokens")) is int:
+                        budget_usage = chunk_usage
                     aggregate_usage(usage, chunk_usage)
                     aggregate_usage(stage_usage, chunk_usage)
                     # These are backend-reported prompt tokens, never Jack's
@@ -12298,7 +12308,7 @@ class JackQwenKernel:
                     await aclose()
             await self._activity_update(backend_request_active=False)
 
-        budget.reconcile(stage_usage)
+        budget.reconcile(budget_usage)
         if retry_loop:
             # Diagnostic only; no assistant answer, tool or memory is committed.
             yield {"kind": "reasoning", "text": "\n[Failure - Loop Detected - Reasoning; retrying once]\n"}
@@ -15059,6 +15069,10 @@ class JackQwenKernel:
         answer = ""
         try:
             profile = replace(STAGES[exc.stage_key], allow_tools=False)
+            meter = _dynamic_reasoning_meter(self.cfg, self.backend)
+            meter.begin()
+            if meter.remaining_total() == 0:
+                raise GenerationBudgetExceeded("combined")
             response = await self.backend.chat(
                 messages=self._tool_recovery_handoff_history(exc),
                 secondary_system=exc.secondary_system,
@@ -15066,6 +15080,14 @@ class JackQwenKernel:
             )
             choice = (response.get("choices") or [{}])[0] or {}
             message = choice.get("message") or {}
+            meter.observe("reasoning", message.get("reasoning_content") or message.get("reasoning") or message.get("thinking") or "")
+            meter.observe("output", _content_to_text(message.get("content")))
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict):
+                    function = call.get("function") or {}
+                    meter.observe("output", str(function.get("name") or ""))
+                    meter.observe("output", str(function.get("arguments") or ""))
+            meter.reconcile(response.get("usage"))
             if not message.get("tool_calls"):
                 answer = _content_to_text(message.get("content")).strip()
         except Exception as error:
@@ -15103,21 +15125,37 @@ class JackQwenKernel:
         emitted = False
         try:
             profile = replace(STAGES[exc.stage_key], allow_tools=False)
-            async for event in self.backend.chat_stream(
+            meter = _dynamic_reasoning_meter(self.cfg, self.backend)
+            meter.begin()
+            if meter.remaining_total() == 0:
+                raise GenerationBudgetExceeded("combined")
+            final_usage = None
+            async with contextlib.aclosing(self.backend.chat_stream(
                 messages=self._tool_recovery_handoff_history(exc),
                 secondary_system=exc.secondary_system, profile=profile,
                 tools=None, tool_choice="none",
-            ):
-                for choice in (event.get("choices") or []):
-                    delta = choice.get("delta") or {}
-                    _, reasoning = native_reasoning_delta(delta)
-                    if isinstance(reasoning, str) and reasoning:
-                        yield chunk({"reasoning_content": reasoning})
-                    content = delta.get("content")
-                    if isinstance(content, str) and content:
-                        emitted = True
-                        yield chunk({"content": content})
-                    # Tool-shaped deltas are discarded, never passed to Pi.
+            )) as recovery_stream:
+                async for event in recovery_stream:
+                    if event.get("usage"):
+                        final_usage = event["usage"]
+                    for choice in (event.get("choices") or []):
+                        delta = choice.get("delta") or {}
+                        _, reasoning = native_reasoning_delta(delta)
+                        if isinstance(reasoning, str) and reasoning:
+                            meter.observe("reasoning", reasoning)
+                            yield chunk({"reasoning_content": reasoning})
+                        content = delta.get("content")
+                        if isinstance(content, str) and content:
+                            meter.observe("output", content)
+                            emitted = True
+                            yield chunk({"content": content})
+                        for call in delta.get("tool_calls") or []:
+                            if isinstance(call, dict):
+                                function = call.get("function") or {}
+                                meter.observe("output", str(function.get("name") or ""))
+                                meter.observe("output", str(function.get("arguments") or ""))
+                        # Tool-shaped deltas are discarded, never passed to Pi.
+            meter.reconcile(final_usage)
         except Exception as error:
             LOG.warning("Tools-off streamed recovery handoff unavailable: %s", type(error).__name__)
         if not emitted:
@@ -18572,6 +18610,8 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "dynamic_reasoning_cap": 128000,
     "dynamic_generation_percent": 175,
     "backend_rolling_confirmed": False,
+    "backend_rolling_model": "",
+    "backend_rolling_context": 0,
     "legacy_generation_budgets": None,
     "backend_context_length": 0,
     "context_monitor_enabled": True,
@@ -19601,7 +19641,7 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
     if not rolling:
         return "OFF"
     label = "JACK DEFAULTS" if cfg.get("dynamic_reasoning_defaults", True) else "CUSTOM"
-    confirmed = "backend confirmed by operator" if cfg.get("backend_rolling_confirmed") else "backend rolling unverified"
+    confirmed = "backend attestation saved; runtime match required" if cfg.get("backend_rolling_confirmed") else "backend rolling unverified"
     return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / {confirmed}"
 
 
@@ -19706,6 +19746,9 @@ def _edit_model_selection(cfg: Dict[str, Any]) -> None:
     _print_back_hint()
     print()
     print("Model Selection")
+    cfg["backend_rolling_confirmed"] = False
+    cfg["backend_rolling_model"] = ""
+    cfg["backend_rolling_context"] = 0
     print()
     print("Inference backend")
     print()
@@ -19873,9 +19916,21 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
         int,
     ))
     if _dynamic_reasoning_policy(cfg)[0]:
-        confirmed = _cli_input("Native rolling verified on this backend/model? [y/N] (only after live qualification): ").strip().lower()
-        if confirmed in {"y", "yes", "n", "no"}:
-            cfg["backend_rolling_confirmed"] = confirmed in {"y", "yes"}
+        confirmed = _cli_input("Record successful native rolling qualification? [y/n/Enter=keep]: ").strip().lower()
+        if confirmed in {"y", "yes"}:
+            model = _cli_input("Qualified exact loaded model ID: ").strip()
+            raw_context = _cli_input("Qualified effective loaded context tokens: ").strip().replace(",", "")
+            try:
+                context = int(raw_context)
+                if not model or context <= 0:
+                    raise ValueError()
+            except ValueError:
+                print("Invalid qualification identity; prior attestation retained.")
+            else:
+                cfg.update(backend_rolling_confirmed=True, backend_rolling_model=model,
+                           backend_rolling_context=context)
+        elif confirmed in {"n", "no"}:
+            cfg.update(backend_rolling_confirmed=False, backend_rolling_model="", backend_rolling_context=0)
     cfg["max_concurrent_requests"] = _prompt_value(
         "Maximum concurrent Kernel requests",
         cfg["max_concurrent_requests"],
@@ -20107,6 +20162,9 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
     # A stale parent-process value from an older Jack launcher must not leak into
     # the server child. The legacy secondary-prompt channel is retired.
     env.pop("JACK_SECONDARY_SYSTEM_PROMPT_FILE", None)
+    env.pop("JACK_REASONING_BUDGET_TOKENS", None)
+    env.pop("JACK_OUTPUT_BUDGET_TOKENS", None)
+    _dynamic_reasoning_policy(cfg)
     values = {
         "JACK_HOST": cfg["host"],
         "JACK_PORT": cfg["port"],
@@ -20139,6 +20197,8 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_DYNAMIC_REASONING_CAP": cfg.get("dynamic_reasoning_cap", 128000),
         "JACK_DYNAMIC_GENERATION_PERCENT": cfg.get("dynamic_generation_percent", 175),
         "JACK_BACKEND_ROLLING_CONFIRMED": "1" if cfg.get("backend_rolling_confirmed", False) else "0",
+        "JACK_BACKEND_ROLLING_MODEL": cfg.get("backend_rolling_model", ""),
+        "JACK_BACKEND_ROLLING_CONTEXT": cfg.get("backend_rolling_context", 0),
         "JACK_BACKEND_CONTEXT_LENGTH": cfg.get("backend_context_length", 0),
         "JACK_CONTEXT_MONITOR": "1" if cfg.get("context_monitor_enabled", True) else "0",
         "JACK_MAX_CONCURRENT": cfg["max_concurrent_requests"],

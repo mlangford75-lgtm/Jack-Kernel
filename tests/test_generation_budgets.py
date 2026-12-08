@@ -29,13 +29,15 @@ def k(monkeypatch, tmp_path):
 
 def test_defaults_custom_disabled_and_environment(k):
     cfg = dict(k.CLI_DEFAULTS)
-    backend = SimpleNamespace(context_length=64000)
+    backend = SimpleNamespace(context_length=64000, _resolved_model="test-model")
     assert k._dynamic_reasoning_policy(cfg) == (True, 85, 128000, 175)
     assert not k._dynamic_reasoning_status(cfg, backend)["active"]
-    cfg["backend_rolling_confirmed"] = True
+    cfg.update(backend_rolling_confirmed=True, backend_rolling_model="test-model", backend_rolling_context=64000)
     status = k._dynamic_reasoning_status(cfg, backend)
     assert (status["reasoning_limit"], status["combined_limit"]) == (54400, 112000)
-    assert k._dynamic_reasoning_status(cfg, SimpleNamespace(context_length=256000))["reasoning_limit"] == 128000
+    assert not k._dynamic_reasoning_status(cfg, SimpleNamespace(context_length=256000, _resolved_model="test-model"))["active"]
+    large = dict(cfg, backend_rolling_context=256000)
+    assert k._dynamic_reasoning_status(large, SimpleNamespace(context_length=256000, _resolved_model="test-model"))["reasoning_limit"] == 128000
     cfg.update(dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=False,
                dynamic_reasoning_percent=90)
     assert not k._dynamic_reasoning_status(cfg, backend)["active"]
@@ -50,8 +52,9 @@ def test_defaults_custom_disabled_and_environment(k):
 
 
 def test_turn_meter_shared_across_inferences_and_combined_ceiling(k):
-    cfg = replace(k.CFG, backend_rolling_confirmed=True, dynamic_reasoning_defaults=True)
-    backend = SimpleNamespace(context_length=20)
+    cfg = replace(k.CFG, backend_rolling_confirmed=True, backend_rolling_model="test-model",
+                  backend_rolling_context=20, dynamic_reasoning_defaults=True)
+    backend = SimpleNamespace(context_length=20, _resolved_model="test-model")
     meter = k.GenerationBudgetMonitor()
     token = k._DYNAMIC_REASONING_TURN.set(meter)
     try:
@@ -74,9 +77,10 @@ def test_turn_meter_shared_across_inferences_and_combined_ceiling(k):
 
 
 def test_meter_usage_reconciliation_and_reasoning_ceiling(k):
-    cfg = replace(k.CFG, backend_rolling_confirmed=True, dynamic_reasoning_defaults=True)
+    cfg = replace(k.CFG, backend_rolling_confirmed=True, backend_rolling_model="test-model",
+                  backend_rolling_context=20, dynamic_reasoning_defaults=True)
     m = k.GenerationBudgetMonitor()
-    m.configure(cfg, SimpleNamespace(context_length=20))
+    m.configure(cfg, SimpleNamespace(context_length=20, _resolved_model="test-model"))
     m.begin()
     m.observe("reasoning", "abcd" * 4)
     m.observe("output", "abcd" * 3)
@@ -87,3 +91,15 @@ def test_meter_usage_reconciliation_and_reasoning_ceiling(k):
     assert m.remaining_reasoning() == 0
     with pytest.raises(k.GenerationBudgetExceeded, match="reasoning"):
         m.observe("reasoning", "x")
+
+
+def test_locked_menu_does_not_prompt_for_disabled_budgets(k, monkeypatch):
+    cfg = dict(k.CLI_DEFAULTS)
+    inputs = iter(["3", "1", "2", "3", "4", "5", "2", "3", "90", ""])
+    monkeypatch.setattr(k, "_cli_input", lambda prompt: next(inputs))
+    k._edit_dynamic_reasoning(cfg)
+    assert cfg["dynamic_reasoning_defaults"] is False
+    assert cfg["dynamic_reasoning_rolling"] is True
+    assert cfg["dynamic_reasoning_percent"] == 90
+    assert cfg["dynamic_reasoning_cap"] == 128000
+    assert cfg["dynamic_generation_percent"] == 175
