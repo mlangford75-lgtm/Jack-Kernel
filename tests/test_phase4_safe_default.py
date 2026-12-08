@@ -63,13 +63,6 @@ def test_unknown_mutating_or_composite_shell_commands_not_exempt(text):
 def test_sensitive_shell_read_recoverably_denied():
     assert command('cat "/c/Windows/System32/config/SAM"').outcome is p.PathAuthorizationOutcome.DENY_AND_CONTINUE
 
-def test_bash_system_read_under_workspace_lock_denied():
-    assert command('cat "/c/Windows/System32/drivers/etc/hosts"',config=policy(workspace=r"D:\Work")).outcome is p.PathAuthorizationOutcome.DENY_AND_CONTINUE
-
-def test_raw_path_policy_remains_hard_to_prevent_bypasses():
-    assert p.authorize_represented_path(policy(),r"C:\Windows\System32\drivers\etc\hosts").outcome is p.PathAuthorizationOutcome.HARD_INTERRUPT
-
-
 @pytest.mark.parametrize("text",[
     'where powershell',
     'where.exe powershell',

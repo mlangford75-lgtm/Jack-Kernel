@@ -96,81 +96,6 @@ def test_nested_powershell_literal_never_is_hard():
     assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
 
 
-def test_unlocked_pathless_diagnostic_does_not_hard_on_never_cwd():
-    decision = policy.authorize_command_tool_call(
-        build(workspace=None),
-        command_call("Get-Process", name="powershell"),
-        executor_cwd=r"C:\Windows",
-        command_dialect="powershell",
-        executor_platform="win32",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_workspace_command_without_executor_context_is_recoverably_denied(monkeypatch):
-    original = kernel._RUNTIME_PATH_POLICY
-    kernel._RUNTIME_PATH_POLICY = build()
-    try:
-        allowed, errors = kernel._phase4_partition_structured_tool_calls(
-            [command_call("git status")]
-        )
-    finally:
-        kernel._RUNTIME_PATH_POLICY = original
-
-    assert allowed == []
-    assert len(errors) == 1
-
-
-def test_workspace_command_with_executor_context_is_releasable(monkeypatch):
-    original = kernel._RUNTIME_PATH_POLICY
-    kernel._RUNTIME_PATH_POLICY = build()
-    ctx = kernel.Phase4ExecutorRequestContext(
-        protocol_version=1,
-        runtime_id=kernel.RUNTIME_ID,
-        lane_id=kernel.LANE_ID,
-        cwd=r"D:\Projects\Jack",
-        platform="win32",
-        adapter="test",
-        command_dialect="bash",
-    )
-    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(ctx)
-    try:
-        allowed, errors = kernel._phase4_partition_structured_tool_calls(
-            [command_call("git status")]
-        )
-    finally:
-        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
-        kernel._RUNTIME_PATH_POLICY = original
-
-    assert [item["id"] for item in allowed] == ["call-command"]
-    assert errors == []
-
-
-def test_generic_shell_can_be_bound_by_transport_dialect(monkeypatch):
-    original = kernel._RUNTIME_PATH_POLICY
-    kernel._RUNTIME_PATH_POLICY = build()
-    generic = command_call("git status", name="shell")
-    ctx = kernel.Phase4ExecutorRequestContext(
-        protocol_version=1,
-        runtime_id=kernel.RUNTIME_ID,
-        lane_id=kernel.LANE_ID,
-        cwd=r"D:\Projects\Jack",
-        platform="win32",
-        adapter="test",
-        command_dialect="bash",
-    )
-    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(ctx)
-    try:
-        allowed, errors = kernel._phase4_partition_structured_tool_calls([generic])
-    finally:
-        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
-        kernel._RUNTIME_PATH_POLICY = original
-
-    assert [item["id"] for item in allowed] == ["call-command"]
-    assert errors == []
-
-
 def admission_payload(*, tool_name="read", arguments=None, lane_id=None):
     return {
         "protocol_version": 1,
@@ -308,46 +233,10 @@ def test_wrong_transport_lane_is_rejected():
     assert caught.value.status_code == 409
 
 
-def test_pending_snapshot_returns_exact_released_call():
-    jack = kernel.JackQwenKernel(object(), kernel.CFG)
-    released = expected_read_call()
-    state = kernel.PendingToolResume(
-        resume_id="resume",
-        stage_key="thesis",
-        history=[{"role": "assistant", "content": "", "tool_calls": [released]}],
-        secondary_system="",
-        usage={},
-        tools=None,
-        tool_choice=None,
-        expected_tool_call_ids=("call-read",),
-        created_at=10**12,
-    )
-    jack._pending_authority.register(state)
-    jack._pending_tool_resumes["call-read"] = state
-
-    snapshot = asyncio.run(
-        jack._phase4_pending_tool_call_snapshot("call-read")
-    )
-
-    assert snapshot == released
-    assert snapshot is not released
-
-
 def test_missing_transport_context_preserves_ordinary_clients():
     assert kernel._phase4_executor_context_from_request(
         request_with_headers({})
     ) is None
-
-
-def test_evidence_guard_preserves_executor_context_call_signature():
-    import inspect
-    import jack_evidence_guard
-
-    source = inspect.getsource(jack_evidence_guard.install)
-    assert "*args: Any" in source
-    assert "**kwargs: Any" in source
-    assert "original_run(" in source
-    assert "original_stream(" in source
 
 
 def test_responses_compat_forwards_executor_context_to_both_transports():

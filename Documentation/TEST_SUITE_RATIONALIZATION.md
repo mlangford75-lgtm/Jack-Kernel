@@ -75,3 +75,29 @@ This batch removes an estimated 49 additional default pytest cases by replacing 
 | `test_agentic_turn_ledger_upgrade.py` | 1 | Same initial/translation chronology and trigger exclusion covered by exact backend-wire frozen-conversation test. |
 
 The stronger Flash-inclusive projection fixture replaces the weaker Flash-only case without reducing profile coverage. Production inspection confirmed that historical label/data-channel selection, exact tool-cycle detection and frontier compaction use common mechanisms. Stage-specific checkpoint admission, explicit provider control, both transports, positive and negative provenance, genuine recovery, and all dedicated security-phase files remain covered. No runtime files or workflow policies are edited. All removed cases remain in the pinned Git history. Full Windows qualification is required before any merge.
+
+## Positive selection — current regression candidate
+
+Parent: `59ecd5666c5850ee043bfa7fe2e544c6c2bbf3ee` (2,351 passed). Select current behavior rather than preserve every historical experiment. This candidate physically deletes the following superseded files and the retired legacy directory; historical copies remain in Git. The current path authority suites retain explicit positive, recoverable denial and hard-denial outcomes, distinct path grammars, executor identity, safe sibling release and uncertainty handling. No production changes. The reduction is not yet qualified and is not a claim of equivalent coverage or an achieved 1,000-case count.
+
+- `tests/test_agentic_balanced_stage2_no_thinking.py`
+- `tests/test_agentic_differential_memory_experiment.py`
+- `tests/test_agentic_final_review_hold_on.py`
+- `tests/test_agentic_historical_memory_presentation_recovery_ab.py`
+- `tests/test_agentic_stage2_current_turn_anchor.py`
+- `tests/test_agentic_stage2_final_review_balanced.py`
+- `tests/test_agentic_stage2_review_evidence_continuity.py`
+- `tests/test_agentic_stage2_tool_evidence_prompt.py`
+- `tests/test_agentic_stage_history_priorities.py`
+- `tests/test_agentic_turn_artifacts_phase3a.py`
+- `tests/test_agentic_universal_cache_prefix.py`
+- `tests/test_audit2_checkpoint_classification.py`
+- `tests/test_audit_shared_stage_request.py`
+- `tests/test_jack_stage1_cache_stability.py`
+- `tests/test_jack_universal_cache_stability.py`
+- `tests/test_phase5_runtime_integration.py`
+- `tests/test_phase7_live_integration.py`
+- `tests/test_phase9_source_measurement_cost.py`
+- `tests/test_retro_phase0_2_validation.py`
+
+Full regression and specialist qualification required before merge.

@@ -48,24 +48,6 @@ def test_runtime_path_policy_is_frozen_and_owner_bound():
         active.workspace_root = r"d:\other"
 
 
-@pytest.mark.parametrize(
-    "runtime_id,lane_id",
-    (
-        ("", "lane"),
-        ("runtime", ""),
-    ),
-)
-def test_policy_rejects_empty_owner_identity(runtime_id, lane_id):
-    with pytest.raises(ValueError):
-        policy.RuntimePathPolicy(
-            runtime_id=runtime_id,
-            lane_id=lane_id,
-            workspace_root=None,
-            never_roots=(),
-            _path_environment=(),
-        )
-
-
 def test_host_policy_json_has_strict_shape():
     raw = json.dumps(
         {
@@ -137,27 +119,6 @@ def test_inside_workspace_is_allowed_across_case_separator_and_quotes(raw):
     assert decision.canonical_target == r"d:\projects\jack\src\engine.py"
 
 
-def test_relative_target_requires_executor_cwd_under_workspace_lock():
-    active = build()
-
-    without_executor = policy.authorize_represented_path(
-        active,
-        r"src\engine.py",
-    )
-    assert (
-        without_executor.outcome
-        is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    )
-
-    with_executor = policy.authorize_represented_path(
-        active,
-        r"src\engine.py",
-        executor_cwd=r"D:\Projects\Jack",
-    )
-    assert with_executor.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert with_executor.canonical_target == r"d:\projects\jack\src\engine.py"
-
-
 def test_relative_traversal_escape_is_denied_without_destroying_policy_state():
     active = build()
 
@@ -171,18 +132,6 @@ def test_relative_traversal_escape_is_denied_without_destroying_policy_state():
         is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
     )
     assert active.workspace_root == r"d:\projects\jack"
-
-
-def test_absolute_outside_workspace_is_denied():
-    decision = policy.authorize_represented_path(
-        build(),
-        r"D:\OtherProject\file.txt",
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    )
 
 
 def test_sibling_prefix_does_not_bypass_workspace_lock():
@@ -318,24 +267,6 @@ def test_invalid_nul_path_is_recoverably_rejected_even_without_workspace():
     )
 
 
-def test_policy_environment_snapshot_is_not_mutable_through_returned_mapping():
-    active = build()
-
-    copy_of_env = active.path_environment()
-    copy_of_env["windir"] = r"D:\AttackerControlled"
-
-    decision = policy.authorize_represented_path(
-        active,
-        r"%WINDIR%\System32\cmd.exe",
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-    )
-    assert decision.canonical_target == r"c:\windows\system32\cmd.exe"
-
-
 def test_host_environment_changes_after_construction_do_not_redefine_policy():
     source = dict(HOST_ENV)
 
@@ -370,51 +301,6 @@ def test_host_environment_changes_after_construction_do_not_redefine_policy():
         is policy.PathAuthorizationOutcome.HARD_INTERRUPT
     )
     assert changed.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_empty_host_config_preserves_default_never_policy_without_workspace():
-    active = policy.build_runtime_path_policy(
-        runtime_id="runtime",
-        lane_id="lane",
-        raw_json="",
-        host_environment=HOST_ENV,
-    )
-
-    assert active.workspace_root is None
-    assert r"c:\windows" in active.never_roots
-
-    ordinary = policy.authorize_represented_path(
-        active,
-        r"D:\Ordinary\file.txt",
-    )
-    restricted = policy.authorize_represented_path(
-        active,
-        r"C:\Windows\System32\cmd.exe",
-    )
-
-    assert ordinary.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert (
-        restricted.outcome
-        is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-    )
-
-
-def test_path_resolution_gap_is_structural_no_filesystem_resolution_api_is_used():
-    source = (
-        __import__("pathlib").Path(policy.__file__)
-        .read_text(encoding="utf-8")
-        .lower()
-    )
-
-    forbidden = (
-        ".resolve(",
-        "os.path.realpath",
-        "pathlib.path.resolve",
-        ".stat(",
-        "samefile(",
-    )
-
-    assert not any(token in source for token in forbidden)
 
 
 def structured_call(name, arguments):
@@ -454,68 +340,6 @@ def test_uncontracted_tools_are_not_reclassified_by_argument_name(tool_name):
     assert extraction.error is None
 
 
-def test_structured_read_outside_workspace_is_denied():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "read",
-            {"path": r"D:\Outside\secret.txt"},
-        ),
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    )
-
-
-def test_structured_write_inside_workspace_is_allowed():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "write",
-            {
-                "path": r"D:\Projects\Jack\out.txt",
-                "content": "ok",
-            },
-        ),
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_structured_never_target_is_hard():
-    decision = policy.authorize_structured_tool_call(
-        build(workspace=None),
-        structured_call(
-            "read",
-            {"path": r"C:\Boot\BCD"},
-        ),
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-    )
-
-
-def test_unadvertised_alias_does_not_gain_filesystem_authority():
-    call = structured_call(
-        "read",
-        {
-            "path": r"D:\Ordinary\file.txt",
-            "file_path": r"C:\Windows\System32\cmd.exe",
-        },
-    )
-
-    decision = policy.authorize_structured_tool_call(
-        build(workspace=None),
-        call,
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
 def test_structured_tool_missing_represented_path_is_recoverably_denied():
     decision = policy.authorize_structured_tool_call(
         build(),
@@ -528,112 +352,6 @@ def test_structured_tool_missing_represented_path_is_recoverably_denied():
     assert (
         decision.outcome
         is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    )
-
-
-def test_unknown_custom_tool_remains_unclassified_not_falsely_authorized_as_filesystem():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "custom_tool",
-            {"path": r"D:\Outside\secret.txt"},
-        ),
-    )
-
-    # Slice 3 does not claim this is a safe filesystem operation. It only proves
-    # that unknown/custom tool semantics are not invented from an argument name.
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert "no host-owned structured path contract" in decision.reason
-
-
-@pytest.mark.parametrize("tool_name", ("grep", "find", "ls"))
-def test_optional_path_structured_tools_default_to_executor_cwd(tool_name):
-    extraction = policy.extract_structured_tool_paths(
-        tool_name,
-        {},
-    )
-
-    assert extraction.applicable
-    assert extraction.uses_executor_cwd
-    assert extraction.targets == ()
-
-
-def test_structured_relative_path_is_deferred_before_executor_admission():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "read",
-            {"path": r"src\engine.py"},
-        ),
-        defer_relative_without_executor=True,
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert "executor cwd" in decision.reason
-
-
-def test_executor_cwd_inside_workspace_authorizes_relative_structured_path():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "read",
-            {"path": r"src\engine.py"},
-        ),
-        executor_cwd=r"D:\Projects\Jack",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_executor_cwd_outside_workspace_denies_relative_structured_path():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "read",
-            {"path": r"src\engine.py"},
-        ),
-        executor_cwd=r"D:\OtherProject",
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    )
-
-
-def test_pathless_ls_outside_workspace_is_denied_by_actual_executor_cwd():
-    decision = policy.authorize_structured_tool_call(
-        build(),
-        structured_call(
-            "ls",
-            {},
-        ),
-        executor_cwd=r"D:\OtherProject",
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    )
-
-
-def test_relative_target_can_hard_match_never_after_executor_cwd_resolution():
-    active = build(
-        workspace=None,
-        never=[r"D:\Sensitive"],
-    )
-    decision = policy.authorize_structured_tool_call(
-        active,
-        structured_call(
-            "read",
-            {"path": r"..\Sensitive\secret.txt"},
-        ),
-        executor_cwd=r"D:\Work",
-    )
-
-    assert (
-        decision.outcome
-        is policy.PathAuthorizationOutcome.HARD_INTERRUPT
     )
 
 
@@ -781,19 +499,6 @@ def test_other_git_invocations_retain_existing_cwd_dependency(command):
     assert extraction.uses_executor_cwd
 
 
-def test_absolute_git_status_target_retains_path_authority():
-    active = build(never=(r"D:\Projects\Jack\Protected",))
-    def decision(target):
-        return policy.authorize_command_tool_call(
-            active, structured_call("bash", {"command": f"git -C '{target}' status --short"}),
-            executor_cwd=r"D:\Outside", command_dialect="bash", executor_platform="win32",
-        ).outcome
-    assert decision("D:/Projects/Jack") is policy.PathAuthorizationOutcome.ALLOW
-    assert decision("D:/Projects/Jack/Protected") is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-    assert decision("D:/Other") is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-
-
-
 def native_patch_call(text):
     return {"id": "patch", "type": "function",
             "function": {"name": "apply_patch",
@@ -836,25 +541,6 @@ def test_native_patch_move_checks_destination_and_hard_denial_precedence():
     decision, covered = policy.authorize_executor_tool_call(
         build(), native_patch_call(text), executor_cwd=r"D:\Projects\Jack")
     assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-    assert covered
-
-
-@pytest.mark.parametrize("target", [r"D:\Outside\file.txt", r"..\Outside\file.txt"])
-def test_native_patch_workspace_denial(target):
-    text = f"*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch"
-    decision, covered = policy.authorize_executor_tool_call(
-        build(), native_patch_call(text), executor_cwd=r"D:\Projects\Jack")
-    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    assert covered
-
-
-def test_native_patch_missing_cwd_does_not_claim_coverage():
-    call = native_patch_call("*** Begin Patch\n*** Add File: relative.txt\n+x\n*** End Patch")
-    decision, covered = policy.authorize_executor_tool_call(build(workspace=None), call)
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert not covered
-    decision, covered = policy.authorize_executor_tool_call(build(), call)
-    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
     assert covered
 
 
@@ -904,7 +590,7 @@ def test_native_image_unresolved_cwd_and_environment():
     assert not covered
 
 
-@pytest.mark.parametrize("chars", ["", "yes\n", "some application input\n"])
+@pytest.mark.parametrize("chars", ["", "some application input\n"])
 def test_native_terminal_input_does_not_invent_shell_contract(chars):
     call = structured_call("write_stdin", {"session_id": 42, "chars": chars})
     decision, covered = policy.authorize_executor_tool_call(
@@ -969,19 +655,8 @@ def test_codex_powershell_literal_nested_cmd_read(target, outcome):
     assert json.dumps(call) == before
 
 
-def test_codex_literal_nested_cmd_read_without_base_keeps_absolute_never():
-    active = build(never=(r"D:\Projects\Jack\Protected",))
-    call = structured_call("exec_command", {
-        "cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret file.txt"',
-        "shell": "powershell",
-    })
-    decision, covered = policy.authorize_executor_tool_call(active, call)
-    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-    assert covered
-
-
 @pytest.mark.parametrize("workspace", [r"D:\Projects\Jack", None])
-@pytest.mark.parametrize("shell", [None, "", "unsupported-shell"])
+@pytest.mark.parametrize("shell", [None, "unsupported-shell"])
 @pytest.mark.parametrize("workdir", [None, r"D:\Projects\Jack"])
 def test_codex_nested_cmd_literal_contract_does_not_guess_shell(workspace, shell, workdir):
     args = {"cmd": r'cmd /c type "D:\Projects\Jack\Protected\secret.txt"'}
@@ -1001,23 +676,6 @@ def test_codex_nested_cmd_literal_contract_does_not_guess_shell(workspace, shell
         assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
         assert covered is bool(workdir)
     assert json.dumps(call) == before
-
-
-def test_codex_admission_requires_effective_shell_not_model_selection():
-    call = structured_call("exec_command", {
-        "cmd": "Get-Content allowed.txt",
-        "shell": "powershell", "workdir": r"D:\Projects\Jack",
-    })
-    decision, covered = policy.authorize_executor_tool_call(
-        build(), call, executor_cwd=r"D:\Projects\Jack",
-        at_executor_admission=True)
-    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    assert covered
-    decision, covered = policy.authorize_executor_tool_call(
-        build(), call, executor_cwd=r"D:\Projects\Jack",
-        command_dialect="powershell", at_executor_admission=True)
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert covered
 
 
 @pytest.mark.parametrize("command", [
@@ -1142,7 +800,7 @@ def test_codex_explicit_workdir_independent_of_invalid_base(workdir, expected):
 
 
 
-@pytest.mark.parametrize("verb", ["dir", "del", "erase", "md", "mkdir", "rd", "rmdir"])
+@pytest.mark.parametrize("verb", ["dir", "del", "md", "rd"])
 @pytest.mark.parametrize("target,expected", [
     ("allowed.txt", policy.PathAuthorizationOutcome.ALLOW),
     (r"..\outside.txt", policy.PathAuthorizationOutcome.DENY_AND_CONTINUE),

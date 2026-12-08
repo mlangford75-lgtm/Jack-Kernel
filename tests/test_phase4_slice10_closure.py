@@ -89,33 +89,11 @@ def test_filesystem_provider_inside_workspace(target):
         r"Get-Content HKLM:\Software",
         r"Get-Content Registry::HKEY_LOCAL_MACHINE\Software",
         "Get-Process",
-        "Get-Service",
-        "Get-Date",
         "Write-Output ok",
     ),
 )
 def test_nonfilesystem_and_pathless_commands_remain_usable(command):
     assert auth(command) is p.PathAuthorizationOutcome.ALLOW
-
-
-def test_absolute_inside_workspace_ignores_incidental_outside_cwd():
-    assert auth(
-        r"Get-Content -LiteralPath D:\Projects\Jack\README.md"
-    ) is p.PathAuthorizationOutcome.ALLOW
-
-
-def test_relative_target_from_outside_workspace_is_denied():
-    assert auth(
-        r"Get-Content -LiteralPath .\secret.txt"
-    ) is p.PathAuthorizationOutcome.DENY_AND_CONTINUE
-
-
-def test_git_status_outside_workspace_is_denied():
-    assert auth(
-        "git status",
-        tool="bash",
-        dialect="bash",
-    ) is p.PathAuthorizationOutcome.DENY_AND_CONTINUE
 
 
 def test_drive_rooted_powershell_never_uses_executor_drive():

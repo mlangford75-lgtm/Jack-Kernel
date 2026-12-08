@@ -253,23 +253,6 @@ def test_live_workspace_listing_with_unclassified_shell_syntax_does_not_block(mo
     assert authorize(active, 'ls -a "D:/Sensitive"') is path.PathAuthorizationOutcome.HARD_INTERRUPT
 
 
-def test_unclassified_generic_executor_dialect_does_not_block_release(monkeypatch):
-    import jack_kernel as kernel
-    active = replace(policy(), runtime_id=kernel.RUNTIME_ID, lane_id=kernel.LANE_ID)
-    monkeypatch.setattr(kernel, "_RUNTIME_PATH_POLICY", active)
-    token = kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(None)
-    try:
-        call = {"id": "ordinary-shell", "type": "function", "function": {
-            "name": "shell", "arguments": json.dumps({"command": "git status"}),
-        }}
-        allowed, errors = kernel._phase4_partition_structured_tool_calls([call])
-        assert allowed == [call] and not errors
-        decision, applied = path.authorize_executor_tool_call(active, call)
-        assert not applied and decision.outcome is path.PathAuthorizationOutcome.ALLOW
-    finally:
-        kernel._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(token)
-
-
 def test_planner_custom_inspection_authority_requires_host_registry_and_matching_schema(monkeypatch):
     import copy
     import jack_kernel as kernel

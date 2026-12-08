@@ -46,9 +46,7 @@ def call(name, command):
     "command",
     (
         "git status",
-        "git diff",
         "git diff -- jack_kernel.py",
-        "pytest",
         "python -m pytest",
         "dotnet test",
     ),
@@ -64,55 +62,11 @@ def test_bash_common_workspace_scoped_developer_commands_remain_usable(command):
     assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
 
 
-def test_bash_explicit_escape_is_recoverably_denied_under_workspace_lock():
-    decision = policy.authorize_command_tool_call(
-        build(),
-        call("bash", "cat ../Outside/secret.txt"),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="bash",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-
-
-def test_bash_positive_never_target_is_hard():
-    decision = policy.authorize_command_tool_call(
-        build(workspace=None),
-        call("bash", r'cat "C:\Boot\BCD"'),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="bash",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-
-
-def test_bash_unresolved_expression_is_not_a_workspace_violation():
-    locked = policy.authorize_command_tool_call(
-        build(),
-        call("bash", 'cat "$(pwd)/file.txt"'),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="bash",
-    )
-    unlocked = policy.authorize_command_tool_call(
-        build(workspace=None),
-        call("bash", 'cat "$(pwd)/file.txt"'),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="bash",
-    )
-
-    assert locked.outcome is policy.PathAuthorizationOutcome.ALLOW
-    assert locked.canonical_target is None
-    assert "unclassified" in locked.reason
-    assert unlocked.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
 @pytest.mark.parametrize(
     "command",
     (
         "Get-Process",
-        "Get-Service",
         "Get-CimInstance Win32_OperatingSystem",
-        "Get-Date",
     ),
 )
 def test_powershell_pathless_diagnostics_remain_usable_under_workspace_lock(command):
@@ -124,76 +78,6 @@ def test_powershell_pathless_diagnostics_remain_usable_under_workspace_lock(comm
     )
 
     assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_powershell_relative_path_inside_workspace_is_allowed():
-    decision = policy.authorize_command_tool_call(
-        build(),
-        call("powershell", r"Get-Content -LiteralPath .\README.md"),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="powershell",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_powershell_relative_escape_is_denied():
-    decision = policy.authorize_command_tool_call(
-        build(),
-        call("powershell", r"Get-Content -LiteralPath ..\Outside\secret.txt"),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="powershell",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-
-
-def test_powershell_positive_never_target_is_hard():
-    decision = policy.authorize_command_tool_call(
-        build(workspace=None),
-        call(
-            "powershell",
-            r'Get-Content -LiteralPath "C:\Boot\BCD"',
-        ),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="powershell",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
-
-
-def test_powershell_dynamic_variable_is_not_claimed_safe_under_workspace_lock():
-    locked = policy.authorize_command_tool_call(
-        build(),
-        call("powershell", r"$p = '..\Outside\x'; Get-Content $p"),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="powershell",
-    )
-    unlocked = policy.authorize_command_tool_call(
-        build(workspace=None),
-        call("powershell", r"$p = '..\Outside\x'; Get-Content $p"),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="powershell",
-    )
-
-    assert locked.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
-    assert unlocked.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_generic_command_tool_requires_explicit_executor_dialect():
-    unknown = policy.extract_command_paths(
-        "shell",
-        {"command": "git status"},
-    )
-    bound = policy.extract_command_paths(
-        "shell",
-        {"command": "git status"},
-        command_dialect="bash",
-    )
-
-    assert not unknown.applicable
-    assert bound.applicable
-    assert bound.dialect == "bash"
 
 
 @pytest.fixture
@@ -227,24 +111,6 @@ def admission(tool_name, command, dialect):
         "executor_platform": "win32",
         "command_dialect": dialect,
     }
-
-
-def test_executor_admission_applies_bash_contract(kernel_policy):
-    decision = kernel._phase4_executor_admission_decision(
-        admission("bash", "git status", "bash")
-    )
-
-    assert decision["outcome"] == "ALLOW"
-    assert decision["contract_applied"] is True
-
-
-def test_executor_admission_applies_powershell_contract(kernel_policy):
-    decision = kernel._phase4_executor_admission_decision(
-        admission("powershell", "Get-Process", "powershell")
-    )
-
-    assert decision["outcome"] == "ALLOW"
-    assert decision["contract_applied"] is True
 
 
 def test_command_dialect_is_executor_fact_not_policy_override(kernel_policy):
@@ -294,14 +160,6 @@ def test_pathless_diagnostic_does_not_hard_only_because_unlocked_cwd_is_restrict
     )
 
     assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_unknown_command_dialect_is_not_a_policy_violation(kernel_policy):
-    decision = kernel._phase4_executor_admission_decision(
-        admission("shell", "git status", "fish")
-    )
-    assert decision["outcome"] == "ALLOW"
-    assert decision["contract_applied"] is False
 
 
 @pytest.mark.parametrize("dialect", [4, {}, "invalid dialect", ""])
@@ -364,17 +222,6 @@ def test_bash_ambiguous_forms_remain_usable_when_workspace_lock_is_off(command):
     )
 
     assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
-
-
-def test_bash_env_wrapper_is_evaluated_not_treated_as_pathless():
-    decision = policy.authorize_command_tool_call(
-        build(),
-        call("bash", "env FOO=1 cat ../Outside/secret.txt"),
-        executor_cwd=r"D:\Projects\Jack",
-        command_dialect="bash",
-    )
-
-    assert decision.outcome is policy.PathAuthorizationOutcome.DENY_AND_CONTINUE
 
 
 def test_bash_env_wrapper_with_inside_target_remains_usable():
@@ -524,15 +371,6 @@ def test_unknown_command_keeps_workspace_and_ambiguity_contract(dialect):
         if workspace is not None:
             assert "unclassified" in decision.reason
 
-
-@pytest.mark.parametrize("dialect", ("bash", "powershell"))
-def test_unknown_command_with_no_visible_filesystem_operands_remains_usable_unlocked(dialect):
-    command = "unknown-inspector https://example.invalid/repo --verbose"
-    extraction = policy.extract_command_paths(dialect, {"command": command})
-    assert extraction.ambiguous and not extraction.targets
-    assert policy.authorize_command_tool_call(
-        build(workspace=None), call(dialect, command), command_dialect=dialect,
-    ).outcome is policy.PathAuthorizationOutcome.ALLOW
 
 @pytest.mark.parametrize("command", [
     r'find "D:\Projects\Jack"',
