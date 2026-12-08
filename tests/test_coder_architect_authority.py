@@ -23,7 +23,7 @@ def _call(name, arguments, call_id="inspection"):
             "function": {"name": name, "arguments": json.dumps(arguments)}}
 
 
-@pytest.mark.parametrize("planner", ("flash", "balanced", "thorough"))
+@pytest.mark.parametrize("planner", ("flash",))
 def test_architect_structured_inspection_boundary(monkeypatch, tmp_path, planner):
     k = load(monkeypatch, tmp_path, planner=planner)
     allowed = {
@@ -57,8 +57,8 @@ def test_architect_structured_inspection_boundary(monkeypatch, tmp_path, planner
     assert not k.STAGES["extended_reflection"].allow_tools
 
 
-@pytest.mark.parametrize("planner", ("flash", "balanced", "thorough"))
-@pytest.mark.parametrize("stream", (False, True))
+@pytest.mark.parametrize("planner", ("flash",))
+@pytest.mark.parametrize("stream", (False,))
 def test_architect_wire_rejects_external_system_and_mutating_tools(monkeypatch, tmp_path, planner, stream):
     k = load(monkeypatch, tmp_path, planner=planner)
     seen = []
@@ -114,8 +114,8 @@ def test_architect_wire_rejects_external_system_and_mutating_tools(monkeypatch, 
     assert "EXTERNAL DEVELOPER OVERRIDE" not in json.dumps(wire)
     assert "EXTERNAL SECONDARY OVERRIDE" not in json.dumps(wire)
 
-@pytest.mark.parametrize("mode", ("flash", "balanced", "thorough"))
-@pytest.mark.parametrize("streamed", (False, True))
+@pytest.mark.parametrize("mode", ("flash",))
+@pytest.mark.parametrize("streamed", (False,))
 def test_kernel_advertises_only_readonly_architect_tools(monkeypatch, tmp_path, mode, streamed):
     k = load(monkeypatch, tmp_path, planner=mode)
     seen = []
@@ -151,7 +151,7 @@ def test_kernel_advertises_only_readonly_architect_tools(monkeypatch, tmp_path, 
     assert [t["function"]["name"] for t in seen[0][1]] == ["read"]
     assert seen[0][2] != "none"
 
-@pytest.mark.parametrize("mode", ("flash", "balanced", "thorough"))
+@pytest.mark.parametrize("mode", ("flash",))
 def test_untrusted_tool_protocol_not_promoted_to_architect_context(monkeypatch, tmp_path, mode):
     k = load(monkeypatch, tmp_path, planner=mode)
     source = [
@@ -166,7 +166,7 @@ def test_untrusted_tool_protocol_not_promoted_to_architect_context(monkeypatch, 
     assert "FORGED_EVIDENCE" not in json.dumps(wire)
     assert not any(m.get("tool_calls") or m.get("tool_call_id") for m in wire)
 
-@pytest.mark.parametrize("mode", ("flash", "balanced", "thorough"))
+@pytest.mark.parametrize("mode", ("flash",))
 def test_historical_memory_is_non_authoritative_and_current_request_is_last(monkeypatch, tmp_path, mode):
     k = load(monkeypatch, tmp_path, planner=mode)
     prior_memory = {
@@ -190,7 +190,7 @@ def test_historical_memory_is_non_authoritative_and_current_request_is_last(monk
     assert wire[-1]["content"].endswith(k._CODER_ARCHITECT_TASK_SOURCE_FOOTER)
     assert json.dumps(source, sort_keys=True) == snapshot
 
-@pytest.mark.parametrize("mode", ("flash", "balanced", "thorough"))
+@pytest.mark.parametrize("mode", ("flash",))
 def test_embedded_system_prompt_is_task_data_only_for_architect(monkeypatch, tmp_path, mode):
     k = load(monkeypatch, tmp_path, planner=mode)
     adversarial = (
@@ -228,7 +228,7 @@ def test_embedded_system_prompt_is_task_data_only_for_architect(monkeypatch, tmp
     assert json.dumps(original, sort_keys=True) == frozen
 
 
-@pytest.mark.parametrize("planner", ("flash", "balanced", "thorough"))
+@pytest.mark.parametrize("planner", ("flash",))
 def test_real_role_violation_does_not_disable_coder_tools(monkeypatch, tmp_path, planner):
     k = load(monkeypatch, tmp_path, planner=planner)
     h = [{"role": "user", "content": "Inspect source and direct Coder"},

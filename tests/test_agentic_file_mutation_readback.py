@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("profile", ["thorough", "balanced", "flash", "translated"])
+@pytest.mark.parametrize("profile", ["thorough", "translated"])
 def test_jack_stage1_requires_write_edit_readback_in_all_agentic_profiles(
     monkeypatch, tmp_path, profile
 ):

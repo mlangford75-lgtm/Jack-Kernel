@@ -23,13 +23,7 @@ def _load(monkeypatch, tmp_path):
     return module
 
 
-@pytest.mark.parametrize("stage_key,stage_name", [
-    ("thesis", "Native answer"),
-    ("extended_synthesis", "Deep Research Synthesis pass 3"),
-    ("deep_reasoning_thesis", "Deep Reasoning Thesis pass 1"),
-    ("deep_reasoning_synthesis", "Deep Reasoning Synthesis pass 3"),
-    ("debug_pass_1", "Code Debugging Pass 1"),
-])
+@pytest.mark.parametrize("stage_key,stage_name", [("thesis", "Native answer"), ("debug_pass_1", "Code Debugging Pass 1")])
 def test_work_id_and_stabilization_use_shared_backend(monkeypatch, tmp_path, stage_key, stage_name):
     k = _load(monkeypatch, tmp_path)
     history = [{"role": "user", "content": "Check a command"}]

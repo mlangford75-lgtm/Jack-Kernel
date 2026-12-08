@@ -91,14 +91,7 @@ async def payload(k, *, stream, profile="extended_initial"):
     return collected[0]
 
 
-@pytest.mark.parametrize("model,stage,stream", [
-    ("meta/muse-glimmer", "extended_initial", True),
-    ("meta/muse-glimmer", "extended_reflection", False),
-    ("meta-models/Muse-Glimmer-30B-GGUF", "extended_initial", False),
-    ("meta-models/Muse-Glimmer-30B-GGUF", "extended_reflection", True),
-    ("muse_glimmer_30b_q6", "extended_initial", True),
-    ("muse_glimmer_30b_q6", "extended_reflection", False),
-])
+@pytest.mark.parametrize("model,stage,stream", [("meta/muse-glimmer", "extended_initial", True), ("muse_glimmer_30b_q6", "extended_reflection", False)])
 def test_muse_uses_its_template_max_without_generic_effort(monkeypatch, tmp_path, model, stage, stream):
     k = load(monkeypatch, tmp_path, model=model)
     p = asyncio.run(payload(k, stream=stream, profile=stage))

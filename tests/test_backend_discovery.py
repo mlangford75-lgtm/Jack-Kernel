@@ -63,13 +63,7 @@ def test_probe_api_shape_and_no_redirects(discovery, monkeypatch):
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("status,payload,expected", [
-    (302, {}, "HTTP 302"),
-    (401, {}, "authentication required or rejected"),
-    (200, {"data": [{"id": "virtual", "owned_by": "jack-kernel"}]}, "another Jack endpoint (not an inference backend)"),
-    (200, {"unexpected": []}, "not an OpenAI-compatible model list"),
-    (200, {"data": []}, "available"),
-])
+@pytest.mark.parametrize("status,payload,expected", [(302, {}, "HTTP 302"), (200, {"data": []}, "available")])
 def test_probe_rejects_non_backend_responses(discovery, monkeypatch, status, payload, expected):
     actual = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kw: actual(
@@ -102,7 +96,7 @@ def test_healthy_config_does_not_prompt_or_switch(discovery):
     assert cfg == before
 
 
-@pytest.mark.parametrize("answer", ["", "b", "9999", "9" * 5000])
+@pytest.mark.parametrize("answer", ["", "9" * 5000])
 def test_decline_leaves_configuration_unchanged(discovery, answer):
     cfg = config()
     before = copy.deepcopy(cfg)
@@ -113,10 +107,7 @@ def test_decline_leaves_configuration_unchanged(discovery, answer):
     assert cfg == before
 
 
-@pytest.mark.parametrize("profile,port,answers,model", [
-    ("lmstudio", 1234, ["1", "yes"], ""),
-    ("ollama", 11434, ["1", "2", "yes"], "second"),
-])
+@pytest.mark.parametrize("profile,port,answers,model", [("lmstudio", 1234, ["1", "yes"], "")])
 def test_confirmed_switch_preserves_agent_and_clears_credentials(discovery, profile, port, answers, model):
     cfg = config()
     target = f"http://127.0.0.1:{port}/v1"

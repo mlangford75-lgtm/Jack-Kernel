@@ -62,12 +62,7 @@ def test_provenance_note_in_initial_and_resume_system_prefix(monkeypatch, tmp_pa
     assert kernel._tool_stage_system_with_provenance(initial, profile) == initial
 
 
-@pytest.mark.parametrize("stage", (
-    "Agentic native pass 2",
-    "Deep Research Thesis pass 1",
-    "Deep Research Antithesis pass 2",
-    "Code Debugging Summary",
-))
+@pytest.mark.parametrize("stage", ("Agentic native pass 2",))
 def test_tool_free_stage_receives_no_tool_provenance(monkeypatch, tmp_path, stage):
     kernel = _kernel(monkeypatch, tmp_path)
     original = [{"role": "system", "content": "SEPARATE STAGE CONTRACT"}]

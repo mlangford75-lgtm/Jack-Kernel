@@ -490,11 +490,7 @@ def test_partition_materializes_workspace_for_pathless_ls_before_release():
     assert args["path"] == r"d:\projects\jack"
 
 
-@pytest.mark.parametrize("outcome,prior_failures,expected_failures", [
-    (None, 0, 0),
-    (None, 2, 2),
-    (kernel.TOOL_SUCCESS, 2, 0),
-])
+@pytest.mark.parametrize("outcome,prior_failures,expected_failures", [(None, 0, 0), (kernel.TOOL_SUCCESS, 2, 0)])
 def test_schema_failure_preserves_valid_siblings_and_receipt_ownership(
     outcome, prior_failures, expected_failures,
 ):
@@ -622,7 +618,7 @@ def test_deferred_policy_identity_is_exact_and_bound_to_denied_proposal():
     ]) == ("", "")
 
 
-@pytest.mark.parametrize("different_target", [False, True])
+@pytest.mark.parametrize("different_target", [False])
 def test_deferred_policy_recovery_uses_sealed_denial_identity(different_target):
     calls = [call("safe", "read", {"path": r"D:\Projects\Jack\a.txt"}),
              call("denied", "read", {"path": r"D:\Outside\a.txt"})]

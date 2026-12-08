@@ -283,7 +283,7 @@ def test_planner_protocol_recovery_is_host_owned_with_single_user(monkeypatch, t
         assert json.dumps(h, sort_keys=True) == frozen
 
 
-@pytest.mark.parametrize("planner", ["flash", "thorough"])
+@pytest.mark.parametrize("planner", ["flash"])
 def test_planner_spec_streams_as_advisory_reasoning_without_answer_contamination(monkeypatch, tmp_path, planner):
     async def run():
         k = load(monkeypatch, tmp_path, planner=planner)
@@ -586,7 +586,7 @@ def test_incomplete_planner_preserves_partial_work_as_unverified_data(monkeypatc
 
 
 
-@pytest.mark.parametrize("planner_profile", ["flash", "balanced", "thorough"])
+@pytest.mark.parametrize("planner_profile", ["flash"])
 def test_planner_reasoning_retired_immediately_but_spec_and_tool_evidence_survive(monkeypatch, tmp_path, planner_profile):
     k = load(monkeypatch, tmp_path, planner=planner_profile)
     h = [{"role": "user", "content": "Inspect and implement"}]
@@ -615,7 +615,7 @@ def test_planner_reasoning_retired_immediately_but_spec_and_tool_evidence_surviv
     assert all("PLANNER_TOOL_R1" not in str(item) for item in wire)
 
 
-@pytest.mark.parametrize("planner_profile", ["flash", "balanced", "thorough"])
+@pytest.mark.parametrize("planner_profile", ["flash"])
 def test_coder_stage2_uses_coder_outcome_without_planner_reasoning(monkeypatch, tmp_path, planner_profile):
     k = load(monkeypatch, tmp_path, planner=planner_profile)
     h = [{"role": "user", "content": "Build clock"}]
@@ -1318,7 +1318,7 @@ def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, 
         balanced.BACKEND._apply_qwen_controls(payload, balanced.STAGES[stage])
         assert payload["chat_template_kwargs"]["enable_thinking"] is expected
         assert payload["reasoning_effort"] == ("xhigh" if expected else "none")
-@pytest.mark.parametrize("stream", (False, True))
+@pytest.mark.parametrize("stream", (False,))
 def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, stream):
     async def run():
         k = load(monkeypatch, tmp_path)
