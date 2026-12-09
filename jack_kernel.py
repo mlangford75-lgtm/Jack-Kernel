@@ -370,6 +370,9 @@ class KernelConfig:
     backend_rolling_confirmed: bool = os.getenv("JACK_BACKEND_ROLLING_CONFIRMED", "0") == "1"
     backend_rolling_model: str = os.getenv("JACK_BACKEND_ROLLING_MODEL", "")
     backend_rolling_context: int = int(os.getenv("JACK_BACKEND_ROLLING_CONTEXT", "0"))
+    backend_rolling_endpoint: str = os.getenv("JACK_BACKEND_ROLLING_ENDPOINT", "")
+    # Transient measured qualification from the launcher, not a saved default.
+    backend_rolling_probe: str = os.getenv("JACK_BACKEND_ROLLING_PROBE", "")
 
     # Optional observability-only context metadata. Zero/empty means unknown.
     # Jack never changes the backend overflow policy from these fields.
@@ -9436,6 +9439,43 @@ def _openai_base_to_server_root(base_url: str) -> str:
     return base[:-3] if base.endswith("/v1") else base
 
 
+def _positive_context(value: Any) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+def _rolling_metadata_signature(kind: str, metadata: Any) -> str:
+    """Content-free identity for a loaded-context observation, not an authority token."""
+    return hashlib.sha256(json.dumps([kind, metadata], sort_keys=True,
+                                     ensure_ascii=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _llamacpp_working_context(item: Any) -> Tuple[int, str]:
+    # llama-server /v1/models reports its slot allocation in meta.n_ctx;
+    # n_ctx_train and generic max_model_len describe different limits.
+    if not isinstance(item, dict) or item.get("owned_by") != "llamacpp":
+        return 0, ""
+    meta = item.get("meta")
+    if not isinstance(meta, dict):
+        return 0, ""
+    ctx = _positive_context(meta.get("n_ctx"))
+    return (ctx, _rolling_metadata_signature("llamacpp", [item.get("id"), meta,
+              item.get("architecture")])) if ctx else (0, "")
+
+
+def _ollama_working_context(payload: Any, model_id: str) -> Tuple[int, str]:
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return 0, ""
+    matches = [item for item in models if isinstance(item, dict)
+               and (item.get("name") == model_id or item.get("model") == model_id)]
+    if len(matches) != 1:
+        return 0, ""
+    item = matches[0]
+    ctx = _positive_context(item.get("context_length"))
+    return (ctx, _rolling_metadata_signature("ollama", [model_id, ctx,
+              item.get("digest"), item.get("details")])) if ctx else (0, "")
+
+
 def _parse_lmstudio_v1_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if not isinstance(payload, dict):
@@ -9469,6 +9509,9 @@ def _parse_lmstudio_v1_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
                 "instance_id": instance_id,
                 "display_name": display_name,
                 "context_length": ctx,
+                "working_context_length": _positive_context(config.get("context_length")),
+                "working_context_signature": _rolling_metadata_signature(
+                    "lmstudio_v1", [key, instance_id, config, model.get("format"), model.get("capabilities")]),
                 "supports_vision": isinstance(model.get("capabilities"), dict)
                 and model["capabilities"].get("vision") is True,
             })
@@ -9502,6 +9545,10 @@ def _parse_lmstudio_v0_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
             "instance_id": model_id,
             "display_name": model_id,
             "context_length": ctx,
+            "working_context_length": _positive_context(model.get("loaded_context_length")),
+            "working_context_signature": _rolling_metadata_signature(
+                "lmstudio_v0", [model_id, model.get("loaded_context_length"),
+                               model.get("arch"), model.get("quantization"), model_type]),
             "supports_vision": model_type == "vlm",
         })
     return out
@@ -9601,6 +9648,9 @@ class OpenAICompatibleBackend:
         self._resolved_model: Optional[str] = None
         self._detected_context_length: int = 0
         self._detected_context_source: str = "backend_model_metadata"
+        self._loaded_working_context: int = 0
+        self._working_context_signature: str = ""
+        self._rolling_observation: Optional[Tuple[str, int, str]] = None
         self._supports_vision: bool = False
         self._model_metadata_checked: bool = False
         self._client = httpx.AsyncClient(timeout=cfg.backend_timeout_seconds)
@@ -9615,6 +9665,67 @@ class OpenAICompatibleBackend:
         self._cache_byte_probe = CacheBytePrefixProbe()
         self._stage1_cache_stabilizer = Stage1CacheStabilizer()
 
+    def _set_working_context(self, context: int, signature: str) -> None:
+        prior = self._rolling_identity()
+        self._loaded_working_context = _positive_context(context)
+        self._working_context_signature = signature if self._loaded_working_context else ""
+        if prior != self._rolling_identity():
+            self._rolling_observation = None
+
+    def _rolling_identity(self) -> Tuple[str, int, str]:
+        return (str(self._resolved_model or ""), self._loaded_working_context,
+                self._working_context_signature)
+
+    @property
+    def working_context_length(self) -> int:
+        # Never infer physical working capacity from a generic sequence limit.
+        # Explicit operator context is a fallback, not observed allocation.
+        return self._loaded_working_context or _positive_context(self.cfg.backend_context_length)
+
+    @property
+    def working_context_source(self) -> str:
+        if self._loaded_working_context:
+            return self._detected_context_source
+        return "configured" if self.cfg.backend_context_length > 0 else "unknown"
+
+    @property
+    def rolling_evidence(self) -> str:
+        identity = self._rolling_identity()
+        if not identity[0] or not identity[1] or not identity[2]:
+            return ""
+        if self._rolling_observation == identity:
+            return "observed_native"
+        try:
+            probe = json.loads(self.cfg.backend_rolling_probe or "{}")
+        except (ValueError, TypeError):
+            return ""
+        if (isinstance(probe, dict)
+                and probe.get("endpoint") == self.cfg.backend_base_url.rstrip("/")
+                and probe.get("profile") == self.cfg.backend_profile
+                and probe.get("identity") == list(identity)
+                and type(probe.get("completion_tokens")) is int
+                and probe["completion_tokens"] > identity[1]):
+            return "boundary_probe"
+        return ""
+
+    def _observe_native_rolling(self, model: str, usage: Any, *, primary: bool,
+                                terminal: bool) -> None:
+        """A single completed generation larger than an observed slot is positive evidence.
+
+        Prompt + output alone is deliberately insufficient: a server might have
+        truncated the prompt first. No synthetic generation is injected into tasks.
+        """
+        if not primary or not terminal or not _dynamic_reasoning_policy(self.cfg)[0]:
+            return
+        identity = self._rolling_identity()
+        if not identity[1] or not identity[2] or model != identity[0]:
+            return
+        completion = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if type(completion) is int and completion > identity[1] and self._rolling_observation != identity:
+            self._rolling_observation = identity
+            LOG.info("Dynamic Reasoning: native boundary crossing observed (%d generated, %d loaded); applies to next turn",
+                     completion, identity[1])
+
     @property
     def context_length(self) -> int:
         # LM Studio exposes the context length of the *currently loaded instance*.
@@ -9622,14 +9733,14 @@ class OpenAICompatibleBackend:
         # must win over a stale/manual Jack setting. Other OpenAI-compatible
         # backends may not expose a loaded-instance context, so an explicit Jack
         # configuration remains their preferred fallback/override.
-        if self.cfg.backend_profile == "lmstudio" and self._detected_context_length > 0:
-            return int(self._detected_context_length)
+        if self._loaded_working_context:
+            return self._loaded_working_context
         return int(self.cfg.backend_context_length or self._detected_context_length or 0)
 
     @property
     def context_length_source(self) -> str:
-        if self.cfg.backend_profile == "lmstudio" and self._detected_context_length > 0:
-            return "lmstudio_loaded_instance"
+        if self._loaded_working_context:
+            return self._detected_context_source
         if self.cfg.backend_context_length > 0:
             return "configured"
         if self._detected_context_length > 0:
@@ -9747,6 +9858,10 @@ class OpenAICompatibleBackend:
             self._detected_context_length = int(selected.get("context_length") or 0)
         except Exception:
             self._detected_context_length = 0
+        self._set_working_context(selected.get("working_context_length", 0),
+                                  selected.get("working_context_signature", ""))
+        self._detected_context_source = ("lmstudio_loaded_instance" if self._loaded_working_context
+                                         else "lmstudio_model_maximum")
         self._supports_vision = selected.get("supports_vision") is True
         self._model_metadata_checked = True
         if self._detected_context_length > 0 and not self.cfg.backend_context_length:
@@ -9767,6 +9882,7 @@ class OpenAICompatibleBackend:
                 # by the next inference. No active transaction is switched here.
                 self._resolved_model = None
                 self._detected_context_length = 0
+                self._set_working_context(0, "")
                 self._supports_vision = False
                 self._model_metadata_checked = False
                 raise
@@ -9783,18 +9899,50 @@ class OpenAICompatibleBackend:
             root = _openai_base_to_server_root(self.cfg.backend_base_url)
             response = await self._client.get(f"{root}/api/ps", headers=self._headers(), timeout=3.0)
             response.raise_for_status()
-            payload = response.json()
-            models = payload.get("models") if isinstance(payload, dict) else None
-            if not isinstance(models, list):
-                return 0
-            matches = [item for item in models if isinstance(item, dict)
-                       and (item.get("name") == model_id or item.get("model") == model_id)]
-            if len(matches) != 1:
-                return 0
-            value = matches[0].get("context_length")
-            return value if type(value) is int and value > 0 else 0
+            context, signature = _ollama_working_context(response.json(), model_id)
+            self._set_working_context(context, signature)
+            return context
         except (httpx.HTTPError, ValueError):
+            self._set_working_context(0, "")
             return 0
+
+    async def refresh_dynamic_reasoning(self) -> str:
+        """Refresh at idle admission only; never poll or reload inside a live turn."""
+        if self.cfg.backend_profile == "lmstudio":
+            return await self.refresh_loaded_model()
+        if self.cfg.backend_profile not in {"ollama", "llamacpp", "jan"}:
+            return await self.resolve_model()
+        model = await self.resolve_model()
+        async with self._model_lock:
+            if self.cfg.backend_profile == "ollama":
+                loaded = await self._ollama_loaded_context(model)
+                if loaded:
+                    self._detected_context_length = loaded
+                    self._detected_context_source = "ollama_loaded_instance"
+                elif self._detected_context_source == "ollama_loaded_instance":
+                    self._detected_context_length = 0
+                    self._detected_context_source = "unknown"
+            else:
+                try:
+                    response = await self._client.get(f"{self.cfg.backend_base_url}/models",
+                                                      headers=self._headers(), timeout=3.0)
+                    response.raise_for_status()
+                    data = response.json().get("data") or []
+                    item = next((x for x in data if isinstance(x, dict) and x.get("id") == model), {})
+                    context, signature = _llamacpp_working_context(item)
+                    self._set_working_context(context, signature)
+                    if context:
+                        self._detected_context_length = context
+                        self._detected_context_source = "llamacpp_slot"
+                    elif self._detected_context_source == "llamacpp_slot":
+                        self._detected_context_length = 0
+                        self._detected_context_source = "unknown"
+                except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+                    self._set_working_context(0, "")
+                    if self._detected_context_source == "llamacpp_slot":
+                        self._detected_context_length = 0
+                        self._detected_context_source = "unknown"
+        return model
 
     async def resolve_model(self) -> str:
         if self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
@@ -9849,8 +9997,14 @@ class OpenAICompatibleBackend:
             selected_item = next((item for item in data if str(item.get("id", "")) == self._resolved_model), {})
             self._detected_context_length = self._extract_context_length(selected_item)
             self._detected_context_source = "backend_model_metadata"
-            if (self.cfg.backend_profile == "ollama" and not self.cfg.backend_context_length
-                    and not self._detected_context_length):
+            context, signature = _llamacpp_working_context(selected_item)
+            self._set_working_context(context, signature)
+            if context:
+                self._detected_context_length = context
+                self._detected_context_source = "llamacpp_slot"
+            if self.cfg.backend_profile == "ollama" and (
+                    _dynamic_reasoning_policy(self.cfg)[0] or
+                    (not self.cfg.backend_context_length and not self._detected_context_length)):
                 loaded = await self._ollama_loaded_context(self._resolved_model)
                 if loaded:
                     self._detected_context_length = loaded
@@ -10928,6 +11082,8 @@ class OpenAICompatibleBackend:
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         usage = data.get("usage") or {}
+        self._observe_native_rolling(model, usage, primary=url == primary_url,
+                                    terminal=choice.get("finish_reason") is not None)
 
         reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
         if reasoning and not profile.thinking:
@@ -11034,6 +11190,7 @@ class OpenAICompatibleBackend:
 
         cache_usage_reported = False
         terminal_seen = False
+        rolling_usage = None
         try:
             async for event_name, payload_text in iter_backend_sse_payloads(response.aiter_lines()):
                 data_text = payload_text.strip()
@@ -11060,6 +11217,7 @@ class OpenAICompatibleBackend:
                     if choices[0].get("finish_reason") is not None:
                         terminal_seen = True
                 if chunk.get("usage"):
+                    rolling_usage = chunk["usage"]
                     cache_usage_reported = (
                         self._agentic_log_optional_backend_cache_usage(chunk, profile)
                         or cache_usage_reported
@@ -11067,6 +11225,7 @@ class OpenAICompatibleBackend:
                 yield chunk
             if not terminal_seen:
                 raise HTTPException(status_code=502, detail="Backend stream disconnected before terminal finish.")
+            self._observe_native_rolling(model, rolling_usage, primary=url == primary_url, terminal=True)
         finally:
             if AGENTIC_MODE and not cache_usage_reported:
                 LOG.info("Agentic backend cached_prompt_tokens: unavailable")
@@ -11128,24 +11287,43 @@ def _dynamic_reasoning_policy(cfg: Any) -> Tuple[bool, int, int, int]:
 
 def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
     rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
-    defaults = cfg.get("dynamic_reasoning_defaults", True) if isinstance(cfg, dict) else getattr(cfg, "dynamic_reasoning_defaults", True)
-    confirmed = cfg.get("backend_rolling_confirmed", False) if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_confirmed", False)
-    context = int(getattr(backend, "context_length", 0) or 0) if backend is not None else 0
-    qualified_model = cfg.get("backend_rolling_model", "") if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_model", "")
-    qualified_context = cfg.get("backend_rolling_context", 0) if isinstance(cfg, dict) else getattr(cfg, "backend_rolling_context", 0)
+    def value(name: str, default: Any) -> Any:
+        return cfg.get(name, default) if isinstance(cfg, dict) else getattr(cfg, name, default)
+    defaults = value("dynamic_reasoning_defaults", True)
+    context = _positive_context(getattr(backend, "working_context_length",
+                                       getattr(backend, "context_length", 0))) if backend is not None else 0
     resolved_model = str(getattr(backend, "_resolved_model", "") or "") if backend is not None else ""
-    matches = bool(qualified_model and qualified_model == resolved_model and qualified_context == context)
-    active = rolling and confirmed and context > 0 and matches
-    status = ("disabled" if not rolling else "awaiting_backend_confirmation" if not confirmed
-              else "awaiting_loaded_context" if not context else "qualification_mismatch" if not matches
-              else "operator_confirmed")
-    combined = context * total // 100 if active else None
-    reasoning = min(context * percent // 100, cap, combined) if active else None
+    evidence = getattr(backend, "rolling_evidence", "") if backend is not None else ""
+    endpoint = str(value("backend_base_url", "")).rstrip("/")
+    manual_endpoint = value("backend_rolling_endpoint", "")
+    manual = bool(value("backend_rolling_confirmed", False)
+                  and resolved_model and value("backend_rolling_model", "") == resolved_model
+                  and value("backend_rolling_context", 0) == context
+                  and (not manual_endpoint or manual_endpoint == endpoint))
+    active = bool(rolling and context and (evidence in {"observed_native", "boundary_probe"} or manual))
+    status = ("disabled" if not rolling else "awaiting_loaded_context" if not context
+              else evidence if evidence in {"observed_native", "boundary_probe"}
+              else "operator_confirmed" if manual else "unverified")
+    desired_combined = context * total // 100 if rolling and context else None
+    desired_reasoning = min(context * percent // 100, cap, desired_combined) if desired_combined is not None else None
+    hints = {
+        "lmstudio": "Enable Rolling Window in LM Studio inference settings; HTTP activation needs a boundary observation or probe.",
+        "llamacpp": "Start llama-server with --context-shift; HTTP metadata does not prove it is enabled.",
+        "ollama": "Native shift is model/build dependent; OpenAI-compatible transport needs a boundary observation or probe.",
+        "jan": "Enable Context Shift in the llama.cpp engine settings; then qualify the selected engine.",
+        "custom": "Use backend-specific working-context and rolling capability evidence; generic max_model_len is not physical capacity.",
+    }
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
             "rolling_status": status, "active": active, "loaded_context": context or None,
+            "working_context_source": getattr(backend, "working_context_source", "unknown"),
+            "logical_sequence_limit": None,  # no qualified independent logical-limit adapter yet
             "reasoning_percent": percent if rolling else None, "reasoning_cap": cap if rolling else None,
-            "combined_percent": total if rolling else None, "reasoning_limit": reasoning,
-            "combined_limit": combined, "accounting": "estimated; backend usage reconciled when supplied",
+            "combined_percent": total if rolling else None,
+            "requested_reasoning_limit": desired_reasoning, "requested_combined_limit": desired_combined,
+            "reasoning_limit": desired_reasoning if active else None,
+            "combined_limit": desired_combined if active else None,
+            "activation_hint": hints.get(value("backend_profile", "custom"), hints["custom"]) if rolling and not active else None,
+            "accounting": "estimated; backend usage reconciled when supplied",
             "scope": "kernel request and authenticated tool-checkpoint continuations"}
 
 
@@ -11161,17 +11339,25 @@ class GenerationBudgetMonitor:
         self.model = None
         self.reasoning_limit = None
         self.combined_limit = None
+        self._policy_resolved = False
         self.bytes = {"reasoning": 0, "output": 0}
         self._adjustment = {"reasoning": 0, "output": 0}
         self._start = dict(self.bytes)
 
     def configure(self, cfg: Any, backend: Any, model: Any = None) -> None:
         status = _dynamic_reasoning_status(cfg, backend)
+        identity = str(model or getattr(backend, "_resolved_model", "") or "")
+        # A previously inactive turn stays inactive even if its own generation
+        # establishes positive rolling evidence. New turns resolve afresh.
+        if self._policy_resolved and self.context is None:
+            return
         if not status["active"]:
             if self.context is not None:
                 raise RuntimeError("Dynamic Reasoning backend capacity/capability changed during a turn")
+            if identity:
+                self._policy_resolved = True
             return
-        identity = str(model or getattr(backend, "_resolved_model", "") or "")
+        self._policy_resolved = True
         if self.context is not None:
             if self.context != status["loaded_context"] or (self.model and identity and self.model != identity):
                 raise RuntimeError("Dynamic Reasoning model/context changed during a turn")
@@ -14899,6 +15085,21 @@ class JackQwenKernel:
         # lock over inference or settlement. Concurrent requests are counted,
         # and suspended checkpoints independently prevent model replacement.
         async with self._model_discovery_lock:
+            if (isinstance(self.backend, OpenAICompatibleBackend)
+                    and _dynamic_reasoning_policy(self.cfg)[0]
+                    and self.backend._resolved_model is not None
+                    and self._model_discovery_active == 0
+                    and not DEEP_REASONING_MODE
+                    and not self._pending_tool_resumes
+                    and not self._pending_debugging_intake_resumes
+                    and not self._pending_debugging_user_resumes
+                    and not _DEBUGGING_RUNS):
+                try:
+                    await self.backend.refresh_dynamic_reasoning()
+                except (HTTPException, httpx.HTTPError, ValueError):
+                    # A discovery miss is not a security failure. The existing
+                    # inference resolver remains responsible for availability.
+                    LOG.warning("Dynamic Reasoning idle capability refresh unavailable")
             self._model_discovery_active += 1
         owner = {
             "kernel": self, "task": asyncio.current_task(), "state": None,
@@ -18612,6 +18813,7 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "backend_rolling_confirmed": False,
     "backend_rolling_model": "",
     "backend_rolling_context": 0,
+    "backend_rolling_endpoint": "",
     "legacy_generation_budgets": None,
     "backend_context_length": 0,
     "context_monitor_enabled": True,
@@ -18701,6 +18903,8 @@ def _load_cli_config() -> Dict[str, Any]:
                     cfg["legacy_generation_budgets"] = old
                     print("Legacy custom per-inference budgets preserved for reference; select Dynamic Reasoning custom settings to replace them.")
             _dynamic_reasoning_policy(cfg)
+            if cfg.get("backend_rolling_confirmed") and not cfg.get("backend_rolling_endpoint"):
+                cfg["backend_rolling_endpoint"] = str(cfg.get("backend_base_url", "")).rstrip("/")
             # Migrate the retired Exhaustive profile to Translated.
             if str(cfg.get("agentic_profile", "")).lower() == "exhaustive":
                 cfg["agentic_profile"] = "translated"
@@ -19263,6 +19467,9 @@ def _apply_backend_preset(cfg: Dict[str, Any], profile: str) -> None:
     cfg["backend_profile"] = key
     cfg["backend_base_url"] = preset["base_url"]
     cfg["backend_model"] = ""
+    cfg.update(backend_rolling_confirmed=False, backend_rolling_model="",
+               backend_rolling_context=0, backend_rolling_endpoint="")
+    cfg.pop("_rolling_probe", None)
     cfg["qwen_control_shape"] = preset["control_shape"]
     _clear_backend_credentials(cfg)
 
@@ -19641,8 +19848,101 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
     if not rolling:
         return "OFF"
     label = "JACK DEFAULTS" if cfg.get("dynamic_reasoning_defaults", True) else "CUSTOM"
-    confirmed = "backend attestation saved; runtime match required" if cfg.get("backend_rolling_confirmed") else "backend rolling unverified"
-    return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / {confirmed}"
+    return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / auto-resolve on connection"
+
+
+def _qualify_rolling_cli(cfg: Dict[str, Any]) -> None:
+    """Explicit, bounded, tools-free test on the currently loaded model.
+
+    The result is a transient launcher fact, passed to the serving child and
+    checked against fresh metadata. It is never written as a permanent default.
+    """
+    cfg.pop("_rolling_probe", None)
+    profile = _backend_profile_key(cfg)
+    endpoint = str(cfg.get("backend_base_url") or "").rstrip("/")
+    wanted = str(cfg.get("backend_model") or "").strip()
+    if not endpoint or profile not in {"lmstudio", "ollama", "llamacpp", "jan"}:
+        print("No loaded-context boundary probe adapter for this backend; normal inference remains available.")
+        return
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=False) as client:
+            headers = _backend_headers_from_cli(cfg)
+            if profile == "lmstudio":
+                candidates = _query_lmstudio_loaded_models_cli(cfg)
+                matches = _match_loaded_lmstudio_model(candidates, wanted) if wanted else candidates
+                if len(matches) != 1:
+                    print("Select exactly one currently loaded model before qualifying.")
+                    return
+                selected = matches[0]
+                model = str(selected.get("instance_id") or "")
+                context = _positive_context(selected.get("working_context_length"))
+                signature = selected.get("working_context_signature", "")
+            elif profile == "ollama":
+                response = client.get(_openai_base_to_server_root(endpoint) + "/api/ps", headers=headers)
+                response.raise_for_status()
+                data = response.json()
+                loaded = data.get("models") if isinstance(data, dict) else None
+                if not isinstance(loaded, list):
+                    print("No loaded Ollama model metadata available.")
+                    return
+                ids = [str(x.get("name") or x.get("model") or "") for x in loaded if isinstance(x, dict)]
+                ids = [x for x in ids if x and (not wanted or x == wanted)]
+                if len(ids) != 1:
+                    print("Select exactly one currently loaded model before qualifying.")
+                    return
+                model = ids[0]
+                context, signature = _ollama_working_context(data, model)
+            else:
+                response = client.get(endpoint + "/models", headers=headers)
+                response.raise_for_status()
+                data = response.json()
+                items = data.get("data") if isinstance(data, dict) else None
+                if not isinstance(items, list):
+                    print("No server model metadata available.")
+                    return
+                matches = [x for x in items if isinstance(x, dict) and x.get("id")
+                           and (not wanted or x.get("id") == wanted)]
+                if len(matches) != 1:
+                    print("Select exactly one served model before qualifying.")
+                    return
+                model = str(matches[0]["id"])
+                context, signature = _llamacpp_working_context(matches[0])
+            if not model or not context or not signature:
+                print("Actual working-context capacity is unavailable; no qualification assumed.")
+                return
+            # Avoid an expensive probe on a large production context. A small
+            # live qualification is optional; ordinary usage can also prove rolling.
+            if context > 8192:
+                print(f"Loaded context is {context:,}. The optional probe is limited to 8,192 context tokens.")
+                print("Use a small-context test allocation, or allow ordinary generation to establish boundary evidence.")
+                return
+            maximum = context + 64
+            print(f"Probe: {model!r}, loaded context {context:,}; at most {maximum:,} generated tokens.")
+            print("A synthetic request is sent directly to your configured inference endpoint, with no tools or task data.")
+            if _cli_input("Run this qualification? [y/N]: ").strip().lower() not in {"y", "yes"}:
+                return
+            response = client.post(endpoint + "/chat/completions", headers=headers, timeout=180.0, json={
+                "model": model, "messages": [{"role": "user", "content":
+                    "Print the integers from 1 to 100000 in order, one per line. Continue the sequence without commentary."}],
+                "stream": False, "max_tokens": maximum,
+            })
+            response.raise_for_status()
+            result = response.json()
+            choices = result.get("choices") if isinstance(result, dict) else None
+            usage = result.get("usage") if isinstance(result, dict) else None
+            completion = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                    and choices[0].get("finish_reason") is not None
+                    and type(completion) is int and completion > context):
+                cfg["_rolling_probe"] = {"endpoint": endpoint, "profile": profile,
+                                         "identity": [model, context, signature],
+                                         "completion_tokens": completion}
+                print(f"PASS: {completion:,} generated tokens in one completion exceeded the {context:,}-token loaded window.")
+                print("Evidence applies to this configuration for the next kernel launch; runtime identity must match.")
+            else:
+                print("INCONCLUSIVE: continuous generation beyond the loaded window was not established.")
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+        print("Rolling qualification unavailable: " + type(exc).__name__)
 
 
 def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
@@ -19658,7 +19958,9 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
                                      (4, "Maximum reasoning tokens", cap),
                                      (5, "Combined generation percent", total)):
             print(f"{number}) {label}: " + (f"{value:,}" if rolling else "N/A") + (" [locked]" if locked else ""))
-        print("Backend rolling support must be established separately. Settings apply on restart.")
+        print("Jack resolves actual loaded capacity and rolling evidence automatically.")
+        print("Q) Run optional native boundary probe" + ("" if rolling else " [locked]"))
+        print("Settings apply on restart; unsupported or unverified rolling stays inactive.")
         print("Enter to finish; Esc/back cancels.")
         choice = _cli_input("Select: ").strip()
         if not choice:
@@ -19667,6 +19969,8 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
             cfg["dynamic_reasoning_defaults"] = not defaults
         elif choice == "2" and not defaults:
             cfg["dynamic_reasoning_rolling"] = not rolling
+        elif choice.lower() == "q" and rolling:
+            _qualify_rolling_cli(cfg)
         elif choice in {"3", "4", "5"} and not locked:
             key = {"3": "dynamic_reasoning_percent", "4": "dynamic_reasoning_cap",
                    "5": "dynamic_generation_percent"}[choice]
@@ -19749,6 +20053,8 @@ def _edit_model_selection(cfg: Dict[str, Any]) -> None:
     cfg["backend_rolling_confirmed"] = False
     cfg["backend_rolling_model"] = ""
     cfg["backend_rolling_context"] = 0
+    cfg["backend_rolling_endpoint"] = ""
+    cfg.pop("_rolling_probe", None)
     print()
     print("Inference backend")
     print()
@@ -19916,7 +20222,7 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
         int,
     ))
     if _dynamic_reasoning_policy(cfg)[0]:
-        confirmed = _cli_input("Record successful native rolling qualification? [y/n/Enter=keep]: ").strip().lower()
+        confirmed = _cli_input("Optional manual rolling attestation fallback? [y/n/Enter=keep]: ").strip().lower()
         if confirmed in {"y", "yes"}:
             model = _cli_input("Qualified exact loaded model ID: ").strip()
             raw_context = _cli_input("Qualified effective loaded context tokens: ").strip().replace(",", "")
@@ -19928,9 +20234,11 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
                 print("Invalid qualification identity; prior attestation retained.")
             else:
                 cfg.update(backend_rolling_confirmed=True, backend_rolling_model=model,
-                           backend_rolling_context=context)
+                           backend_rolling_context=context,
+                           backend_rolling_endpoint=str(cfg.get("backend_base_url", "")).rstrip("/"))
         elif confirmed in {"n", "no"}:
-            cfg.update(backend_rolling_confirmed=False, backend_rolling_model="", backend_rolling_context=0)
+            cfg.update(backend_rolling_confirmed=False, backend_rolling_model="", backend_rolling_context=0,
+                       backend_rolling_endpoint="")
     cfg["max_concurrent_requests"] = _prompt_value(
         "Maximum concurrent Kernel requests",
         cfg["max_concurrent_requests"],
@@ -20199,6 +20507,8 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_BACKEND_ROLLING_CONFIRMED": "1" if cfg.get("backend_rolling_confirmed", False) else "0",
         "JACK_BACKEND_ROLLING_MODEL": cfg.get("backend_rolling_model", ""),
         "JACK_BACKEND_ROLLING_CONTEXT": cfg.get("backend_rolling_context", 0),
+        "JACK_BACKEND_ROLLING_ENDPOINT": cfg.get("backend_rolling_endpoint", ""),
+        "JACK_BACKEND_ROLLING_PROBE": json.dumps(cfg.get("_rolling_probe") or {}, ensure_ascii=True),
         "JACK_BACKEND_CONTEXT_LENGTH": cfg.get("backend_context_length", 0),
         "JACK_CONTEXT_MONITOR": "1" if cfg.get("context_monitor_enabled", True) else "0",
         "JACK_MAX_CONCURRENT": cfg["max_concurrent_requests"],

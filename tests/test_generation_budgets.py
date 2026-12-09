@@ -103,3 +103,77 @@ def test_locked_menu_does_not_prompt_for_disabled_budgets(k, monkeypatch):
     assert cfg["dynamic_reasoning_percent"] == 90
     assert cfg["dynamic_reasoning_cap"] == 128000
     assert cfg["dynamic_generation_percent"] == 175
+
+
+
+def test_adaptive_capacity_uses_loaded_metadata_not_advertised_maximum(k):
+    payload = {"models": [{"type": "llm", "key": "model", "max_context_length": 262144,
+                            "loaded_instances": [{"id": "model", "config": {"context_length": 64000}}]}]}
+    selected = k._parse_lmstudio_v1_loaded_llms(payload)[0]
+    assert selected["working_context_length"] == 64000
+    payload["models"][0]["loaded_instances"][0]["config"] = {}
+    selected = k._parse_lmstudio_v1_loaded_llms(payload)[0]
+    assert selected["working_context_length"] == 0
+    assert selected["context_length"] == 262144
+    assert k._llamacpp_working_context({"id": "model", "max_model_len": 176000}) == (0, "")
+    context, signature = k._llamacpp_working_context({
+        "id": "model", "owned_by": "llamacpp", "meta": {"n_ctx": 64000, "n_ctx_train": 262144}})
+    assert context == 64000 and signature
+    assert k._ollama_working_context({"models": [{"name": "model", "context_length": 64000}]}, "model")[0] == 64000
+
+
+def test_native_observation_adapts_next_turn_and_does_not_trust_prompt_sum(k):
+    import asyncio
+    cfg = replace(k.CFG, dynamic_reasoning_defaults=True, backend_rolling_confirmed=False,
+                  backend_rolling_probe="", backend_context_length=0)
+    backend = k.OpenAICompatibleBackend(cfg)
+    try:
+        backend._resolved_model = "test-model"
+        backend._set_working_context(64000, "loaded-config-a")
+        meter = k.GenerationBudgetMonitor()
+        meter.configure(cfg, backend)
+        assert meter.remaining_total() is None
+        backend._observe_native_rolling("test-model", {"prompt_tokens": 63000, "completion_tokens": 2000},
+                                        primary=True, terminal=True)
+        assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+        backend._observe_native_rolling("test-model", {"completion_tokens": 64001},
+                                        primary=False, terminal=True)
+        assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+        backend._observe_native_rolling("test-model", {"completion_tokens": 64001},
+                                        primary=True, terminal=True)
+        status = k._dynamic_reasoning_status(cfg, backend)
+        assert (status["rolling_status"], status["reasoning_limit"], status["combined_limit"]) == (
+            "observed_native", 54400, 112000)
+        meter.configure(cfg, backend)
+        assert meter.remaining_total() is None  # no mid-turn replenishment or activation
+        fresh = k.GenerationBudgetMonitor()
+        fresh.configure(cfg, backend)
+        assert fresh.remaining_total() == 112000
+        backend._set_working_context(32000, "loaded-config-b")
+        assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+        assert k._dynamic_reasoning_status(cfg, backend)["requested_combined_limit"] == 56000
+        backend._observe_native_rolling("test-model", {"completion_tokens": 32001},
+                                        primary=True, terminal=True)
+        assert k._dynamic_reasoning_status(cfg, backend)["combined_limit"] == 56000
+    finally:
+        asyncio.run(backend.close())
+
+
+def test_transient_probe_is_bound_to_endpoint_loaded_identity_and_not_saved(k):
+    import asyncio
+    import json
+    cfg = replace(k.CFG, dynamic_reasoning_defaults=True, backend_rolling_confirmed=False,
+                  backend_base_url="http://127.0.0.1:1234/v1", backend_profile="lmstudio",
+                  backend_context_length=0, backend_rolling_probe=json.dumps({
+                      "endpoint": "http://127.0.0.1:1234/v1", "profile": "lmstudio",
+                      "identity": ["test-model", 4096, "loaded-config"], "completion_tokens": 4160}))
+    backend = k.OpenAICompatibleBackend(cfg)
+    try:
+        backend._resolved_model = "test-model"
+        backend._set_working_context(4096, "loaded-config")
+        assert k._dynamic_reasoning_status(cfg, backend)["rolling_status"] == "boundary_probe"
+        backend._set_working_context(4096, "changed-config")
+        assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+        assert "_rolling_probe" not in k.CLI_DEFAULTS
+    finally:
+        asyncio.run(backend.close())
