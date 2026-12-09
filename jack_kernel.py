@@ -373,6 +373,8 @@ class KernelConfig:
     backend_rolling_endpoint: str = os.getenv("JACK_BACKEND_ROLLING_ENDPOINT", "")
     # Transient measured qualification from the launcher, not a saved default.
     backend_rolling_probe: str = os.getenv("JACK_BACKEND_ROLLING_PROBE", "")
+    backend_rolling_family: str = os.getenv("JACK_BACKEND_ROLLING_FAMILY", "auto")
+    backend_logical_sequence_limit: int = max(0, int(os.getenv("JACK_BACKEND_LOGICAL_SEQUENCE_LIMIT", "0")))
 
     # Optional observability-only context metadata. Zero/empty means unknown.
     # Jack never changes the backend overflow policy from these fields.
@@ -9439,6 +9441,39 @@ def _openai_base_to_server_root(base_url: str) -> str:
     return base[:-3] if base.endswith("/v1") else base
 
 
+# Inference-server capability inventory. This describes activation paths, not
+# evidence that the connected process has enabled them.
+_ROLLING_BACKEND_GUIDANCE = {
+    "lmstudio": ("native", "Select Rolling Window in LM Studio inference settings; qualify the HTTP endpoint."),
+    "llamacpp": ("native", "Launch llama-server with --context-shift; verify the model supports shifting."),
+    "ollama": ("native", "Ollama native /api/chat supports shift=true; the OpenAI-compatible path needs boundary evidence."),
+    "jan": ("native", "Enable Context Shift in Jan's llama.cpp engine settings."),
+    "localai": ("native", "For the llama-cpp engine set options: [context_shift:true] in the model YAML."),
+    "textgen": ("native", "Select the llama.cpp loader and pass --extra-flags=context-shift."),
+    "koboldcpp": ("conditional", "Enable Use ContextShift (omit --noshift); verify the output ceiling."),
+    "tensorrt": ("cyclic", "Configure max_attention_window and a separate max_seq_len; qualify bounded cache behavior."),
+    "mlx": ("conditional", "Use a server that exposes MLX-LM rotating KV cache; stock HTTP support is not established."),
+    "vllm": ("cyclic", "Use a qualified bounded-attention model and larger --max-model-len."),
+    "sglang": ("cyclic", "Use a qualified bounded-attention model and larger --context-length."),
+    "tgi": ("restricted", "Stock TGI validates combined sequence length; conventional inference remains available."),
+    "tabbyapi": ("restricted", "Stock TabbyAPI restricts sequence length by cache capacity."),
+    "strata": ("restricted", "Stock Strata clips or rejects generation beyond remaining context."),
+    "basalt": ("restricted", "Stock Basalt clips or rejects generation beyond remaining context."),
+    "custom": ("unknown", "Identify the inference engine and actual working context; do not infer rolling from OpenAI compatibility."),
+}
+
+
+def _rolling_backend_family(cfg: Any) -> str:
+    def value(key: str, default: Any) -> Any:
+        return cfg.get(key, default) if isinstance(cfg, dict) else getattr(cfg, key, default)
+    profile = str(value("backend_profile", "custom")).lower()
+    # An explicit established transport wins over an unrelated saved custom family.
+    if profile in {"lmstudio", "ollama", "llamacpp", "jan"}:
+        return profile
+    family = str(value("backend_rolling_family", "auto")).strip().lower()
+    return family if family in _ROLLING_BACKEND_GUIDANCE else "custom"
+
+
 def _positive_context(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
@@ -9460,6 +9495,49 @@ def _llamacpp_working_context(item: Any) -> Tuple[int, str]:
     ctx = _positive_context(meta.get("n_ctx"))
     return (ctx, _rolling_metadata_signature("llamacpp", [item.get("id"), meta,
               item.get("architecture")])) if ctx else (0, "")
+
+
+def _koboldcpp_working_context(payload: Any, model_id: str) -> Tuple[int, str]:
+    # /api/extra/true_max_context_length is reserved capacity, unlike the
+    # Horde-advertised /api/v1/config/max_context_length.
+    ctx = _positive_context(payload.get("value")) if isinstance(payload, dict) else 0
+    return (ctx, _rolling_metadata_signature("koboldcpp", [model_id, ctx])) if ctx else (0, "")
+
+
+def _localai_reported_context(payload: Any, model_id: str) -> int:
+    # /v1/models/capabilities reports configured/effective model context,
+    # which can differ from the eventual live allocation. It is not proof of
+    # rolling activation or of actual allocation.
+    items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return 0
+    matches = [x for x in items if isinstance(x, dict) and x.get("id") == model_id]
+    return _positive_context(matches[0].get("context_size")) if len(matches) == 1 else 0
+
+
+def _rolling_logical_limit(family: str, item: Any, info: Any, configured: Any) -> int:
+    """Only known logical ceilings; do not mistake cache-pool size for sequence length."""
+    explicit = _positive_context(configured)
+    observed = 0
+    if family == "vllm" and isinstance(item, dict):
+        observed = _positive_context(item.get("max_model_len"))
+    elif family == "sglang" and isinstance(info, dict):
+        # /server_info returns server arguments at top level in supported builds.
+        # A missing/auto value is unknown, not a model's advertised maximum.
+        observed = _positive_context(info.get("context_length"))
+    if observed and explicit:
+        return min(observed, explicit)
+    return observed or explicit
+
+
+def _rolling_request_limit(remaining: int, logical: int, working: int) -> int:
+    # Reserve one working window for the incoming request. This is a
+    # conservative request cap, not exact template-token measurement. A
+    # provider still validates its actual prompt length. Never truncate the
+    # prompt or silently increase the logical capacity.
+    if logical:
+        return max(0, min(remaining, logical - working))
+    return remaining
 
 
 def _ollama_working_context(payload: Any, model_id: str) -> Tuple[int, str]:
@@ -9651,6 +9729,10 @@ class OpenAICompatibleBackend:
         self._loaded_working_context: int = 0
         self._working_context_signature: str = ""
         self._rolling_observation: Optional[Tuple[str, int, str]] = None
+        self._configured_rolling_context: int = 0
+        self._configured_rolling_signature: str = ""
+        self._rolling_context_origin: str = "unknown"
+        self._logical_sequence_limit: int = 0
         self._supports_vision: bool = False
         self._model_metadata_checked: bool = False
         self._client = httpx.AsyncClient(timeout=cfg.backend_timeout_seconds)
@@ -9673,19 +9755,86 @@ class OpenAICompatibleBackend:
             self._rolling_observation = None
 
     def _rolling_identity(self) -> Tuple[str, int, str]:
-        return (str(self._resolved_model or ""), self._loaded_working_context,
-                self._working_context_signature)
+        # Configured windows for external/cyclic engines remain explicitly
+        # labelled configuration; they are never advertised as measured KV size.
+        loaded = self._loaded_working_context
+        context = loaded or self._configured_rolling_context
+        signature = self._working_context_signature if loaded else self._configured_rolling_signature
+        return (str(self._resolved_model or ""), context, signature)
+
+    @property
+    def logical_sequence_limit(self) -> int:
+        return self._logical_sequence_limit
+
+    @property
+    def rolling_family(self) -> str:
+        return _rolling_backend_family(self.cfg)
+
+    def _apply_external_rolling_metadata(self, model: str, item: Any, info: Any = None) -> None:
+        family = self.rolling_family
+        prior = self._rolling_identity()
+        self._logical_sequence_limit = _rolling_logical_limit(
+            family, item, info, self.cfg.backend_logical_sequence_limit)
+        if family == "koboldcpp":
+            context, signature = _koboldcpp_working_context(info, model)
+            self._set_working_context(context, signature)
+            if context:
+                self._detected_context_source = "koboldcpp_reserved_context"
+                self._detected_context_length = context
+            elif self._detected_context_source == "koboldcpp_reserved_context":
+                self._detected_context_source = "unknown"
+                self._detected_context_length = 0
+        reported = _localai_reported_context(info, model) if family == "localai" else 0
+        configured = _positive_context(self.cfg.backend_context_length)
+        self._configured_rolling_context = configured or reported
+        self._rolling_context_origin = "configured" if configured else "localai_reported" if reported else "unknown"
+        # No inference from model names, architecture maximums, GPU residency
+        # or a mixed sliding/full-attention cache. An explicit working-window
+        # value is necessary where the runtime does not expose one.
+        self._configured_rolling_signature = (
+            _rolling_metadata_signature("external", [
+                family, self.cfg.backend_base_url.rstrip("/"), model,
+                self._configured_rolling_context, self._logical_sequence_limit,
+                item.get("id") if isinstance(item, dict) else None,
+            ]) if self._configured_rolling_context else ""
+        )
+        if prior != self._rolling_identity():
+            self._rolling_observation = None
+
+    async def _external_rolling_metadata(self, model: str, item: Any) -> None:
+        # Read only from the already-selected endpoint. Never forward credentials
+        # to discovered hosts, alter server configuration, load or unload models.
+        family = self.rolling_family
+        root = _openai_base_to_server_root(self.cfg.backend_base_url)
+        url = {
+            "koboldcpp": root + "/api/extra/true_max_context_length",
+            "localai": self.cfg.backend_base_url.rstrip("/") + "/models/capabilities",
+            "sglang": root + "/server_info",
+        }.get(family)
+        info = None
+        if url:
+            try:
+                response = await self._client.get(url, headers=self._headers(),
+                                                  timeout=3.0, follow_redirects=False)
+                response.raise_for_status()
+                info = response.json()
+            except (httpx.HTTPError, ValueError, TypeError):
+                pass
+        self._apply_external_rolling_metadata(model, item, info)
 
     @property
     def working_context_length(self) -> int:
         # Never infer physical working capacity from a generic sequence limit.
         # Explicit operator context is a fallback, not observed allocation.
-        return self._loaded_working_context or _positive_context(self.cfg.backend_context_length)
+        return (self._loaded_working_context or self._configured_rolling_context
+                or _positive_context(self.cfg.backend_context_length))
 
     @property
     def working_context_source(self) -> str:
         if self._loaded_working_context:
             return self._detected_context_source
+        if self._configured_rolling_context:
+            return self._rolling_context_origin
         return "configured" if self.cfg.backend_context_length > 0 else "unknown"
 
     @property
@@ -9702,6 +9851,7 @@ class OpenAICompatibleBackend:
         if (isinstance(probe, dict)
                 and probe.get("endpoint") == self.cfg.backend_base_url.rstrip("/")
                 and probe.get("profile") == self.cfg.backend_profile
+                and probe.get("family", self.rolling_family) == self.rolling_family
                 and probe.get("identity") == list(identity)
                 and type(probe.get("completion_tokens")) is int
                 and probe["completion_tokens"] > identity[1]):
@@ -9715,7 +9865,8 @@ class OpenAICompatibleBackend:
         Prompt + output alone is deliberately insufficient: a server might have
         truncated the prompt first. No synthetic generation is injected into tasks.
         """
-        if not primary or not terminal or not _dynamic_reasoning_policy(self.cfg)[0]:
+        if (not primary or not terminal or not _dynamic_reasoning_policy(self.cfg)[0]
+                or _ROLLING_BACKEND_GUIDANCE[self.rolling_family][0] == "restricted"):
             return
         identity = self._rolling_identity()
         if not identity[1] or not identity[2] or model != identity[0]:
@@ -9723,7 +9874,7 @@ class OpenAICompatibleBackend:
         completion = usage.get("completion_tokens") if isinstance(usage, dict) else None
         if type(completion) is int and completion > identity[1] and self._rolling_observation != identity:
             self._rolling_observation = identity
-            LOG.info("Dynamic Reasoning: native boundary crossing observed (%d generated, %d loaded); applies to next turn",
+            LOG.info("Dynamic Reasoning: boundary crossing observed (%d generated, %d working window); applies to next turn",
                      completion, identity[1])
 
     @property
@@ -9910,8 +10061,6 @@ class OpenAICompatibleBackend:
         """Refresh at idle admission only; never poll or reload inside a live turn."""
         if self.cfg.backend_profile == "lmstudio":
             return await self.refresh_loaded_model()
-        if self.cfg.backend_profile not in {"ollama", "llamacpp", "jan"}:
-            return await self.resolve_model()
         model = await self.resolve_model()
         async with self._model_lock:
             if self.cfg.backend_profile == "ollama":
@@ -9925,10 +10074,19 @@ class OpenAICompatibleBackend:
             else:
                 try:
                     response = await self._client.get(f"{self.cfg.backend_base_url}/models",
-                                                      headers=self._headers(), timeout=3.0)
+                                                      headers=self._headers(), timeout=3.0,
+                                                      follow_redirects=False)
                     response.raise_for_status()
                     data = response.json().get("data") or []
+                    # Do not silently switch models. At a safe boundary the
+                    # configured model or auto-selected model must still be listed.
                     item = next((x for x in data if isinstance(x, dict) and x.get("id") == model), {})
+                    if not item:
+                        self._set_working_context(0, "")
+                        self._configured_rolling_context = 0
+                        self._configured_rolling_signature = ""
+                        self._rolling_observation = None
+                        return model
                     context, signature = _llamacpp_working_context(item)
                     self._set_working_context(context, signature)
                     if context:
@@ -9937,9 +10095,14 @@ class OpenAICompatibleBackend:
                     elif self._detected_context_source == "llamacpp_slot":
                         self._detected_context_length = 0
                         self._detected_context_source = "unknown"
+                    await self._external_rolling_metadata(model, item)
                 except (httpx.HTTPError, ValueError, AttributeError, TypeError):
                     self._set_working_context(0, "")
-                    if self._detected_context_source == "llamacpp_slot":
+                    self._configured_rolling_context = 0
+                    self._configured_rolling_signature = ""
+                    self._rolling_observation = None
+                    self._logical_sequence_limit = 0
+                    if self._detected_context_source in {"llamacpp_slot", "koboldcpp_reserved_context"}:
                         self._detected_context_length = 0
                         self._detected_context_source = "unknown"
         return model
@@ -10009,6 +10172,8 @@ class OpenAICompatibleBackend:
                 if loaded:
                     self._detected_context_length = loaded
                     self._detected_context_source = "ollama_loaded_instance"
+            if _dynamic_reasoning_policy(self.cfg)[0] and self.cfg.backend_profile != "ollama":
+                await self._external_rolling_metadata(self._resolved_model, selected_item)
             if self._detected_context_length > 0 and not self.cfg.backend_context_length:
                 LOG.info("Detected backend context length from model metadata: %d", self._detected_context_length)
             LOG.info("Resolved backend model: %s", self._resolved_model)
@@ -10944,7 +11109,10 @@ class OpenAICompatibleBackend:
         if profile.max_tokens is not None:
             payload["max_tokens"] = int(profile.max_tokens)
         if meter is not None and meter.remaining_total() is not None:
-            remaining = meter.remaining_total()
+            remaining = _rolling_request_limit(meter.remaining_total(), meter.logical_limit,
+                                               meter.context or 0)
+            if remaining <= 0:
+                raise GenerationBudgetExceeded("combined")
             existing = payload.get("max_tokens")
             payload["max_tokens"] = min(existing, remaining) if isinstance(existing, int) and existing > 0 else remaining
             # Clamp only a native thinking_budget field already selected by the
@@ -11300,29 +11468,33 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
                   and resolved_model and value("backend_rolling_model", "") == resolved_model
                   and value("backend_rolling_context", 0) == context
                   and (not manual_endpoint or manual_endpoint == endpoint))
-    active = bool(rolling and context and (evidence in {"observed_native", "boundary_probe"} or manual))
-    status = ("disabled" if not rolling else "awaiting_loaded_context" if not context
+    family = _rolling_backend_family(cfg)
+    category, hint = _ROLLING_BACKEND_GUIDANCE[family]
+    logical = _positive_context(getattr(backend, "logical_sequence_limit", 0)) if backend is not None else 0
+    if not logical:
+        logical = _positive_context(value("backend_logical_sequence_limit", 0))
+    qualified = evidence in {"observed_native", "boundary_probe"} or manual
+    usable = category != "restricted" and (category != "cyclic" or logical > context > 0)
+    active = bool(rolling and context and usable and qualified and (not logical or logical > context))
+    status = ("disabled" if not rolling else "unsupported" if category == "restricted"
+              else "awaiting_loaded_context" if not context
+              else "awaiting_logical_capacity" if category == "cyclic" and not logical
+              else "logical_capacity_insufficient" if logical and logical <= context
               else evidence if evidence in {"observed_native", "boundary_probe"}
               else "operator_confirmed" if manual else "unverified")
     desired_combined = context * total // 100 if rolling and context else None
     desired_reasoning = min(context * percent // 100, cap, desired_combined) if desired_combined is not None else None
-    hints = {
-        "lmstudio": "Enable Rolling Window in LM Studio inference settings; HTTP activation needs a boundary observation or probe.",
-        "llamacpp": "Start llama-server with --context-shift; HTTP metadata does not prove it is enabled.",
-        "ollama": "Native shift is model/build dependent; OpenAI-compatible transport needs a boundary observation or probe.",
-        "jan": "Enable Context Shift in the llama.cpp engine settings; then qualify the selected engine.",
-        "custom": "Use backend-specific working-context and rolling capability evidence; generic max_model_len is not physical capacity.",
-    }
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
             "rolling_status": status, "active": active, "loaded_context": context or None,
             "working_context_source": getattr(backend, "working_context_source", "unknown"),
-            "logical_sequence_limit": None,  # no qualified independent logical-limit adapter yet
+            "backend_family": family, "compatibility": category,
+            "logical_sequence_limit": logical or None,
             "reasoning_percent": percent if rolling else None, "reasoning_cap": cap if rolling else None,
             "combined_percent": total if rolling else None,
             "requested_reasoning_limit": desired_reasoning, "requested_combined_limit": desired_combined,
             "reasoning_limit": desired_reasoning if active else None,
             "combined_limit": desired_combined if active else None,
-            "activation_hint": hints.get(value("backend_profile", "custom"), hints["custom"]) if rolling and not active else None,
+            "activation_hint": hint if rolling and not active else None,
             "accounting": "estimated; backend usage reconciled when supplied",
             "scope": "kernel request and authenticated tool-checkpoint continuations"}
 
@@ -11339,6 +11511,7 @@ class GenerationBudgetMonitor:
         self.model = None
         self.reasoning_limit = None
         self.combined_limit = None
+        self.logical_limit = 0
         self._policy_resolved = False
         self.bytes = {"reasoning": 0, "output": 0}
         self._adjustment = {"reasoning": 0, "output": 0}
@@ -11359,7 +11532,9 @@ class GenerationBudgetMonitor:
             return
         self._policy_resolved = True
         if self.context is not None:
-            if self.context != status["loaded_context"] or (self.model and identity and self.model != identity):
+            if (self.context != status["loaded_context"]
+                    or self.logical_limit != (status["logical_sequence_limit"] or 0)
+                    or (self.model and identity and self.model != identity)):
                 raise RuntimeError("Dynamic Reasoning model/context changed during a turn")
             if identity and not self.model:
                 self.model = identity
@@ -11368,6 +11543,7 @@ class GenerationBudgetMonitor:
         self.model = identity
         self.reasoning_limit = status["reasoning_limit"]
         self.combined_limit = status["combined_limit"]
+        self.logical_limit = status["logical_sequence_limit"] or 0
 
     def begin(self) -> None:
         self._start = dict(self.bytes)
@@ -18814,6 +18990,8 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "backend_rolling_model": "",
     "backend_rolling_context": 0,
     "backend_rolling_endpoint": "",
+    "backend_rolling_family": "auto",
+    "backend_logical_sequence_limit": 0,
     "legacy_generation_budgets": None,
     "backend_context_length": 0,
     "context_monitor_enabled": True,
@@ -19470,6 +19648,8 @@ def _apply_backend_preset(cfg: Dict[str, Any], profile: str) -> None:
     cfg.update(backend_rolling_confirmed=False, backend_rolling_model="",
                backend_rolling_context=0, backend_rolling_endpoint="")
     cfg.pop("_rolling_probe", None)
+    cfg["backend_rolling_family"] = "auto"
+    cfg["backend_logical_sequence_limit"] = 0
     cfg["qwen_control_shape"] = preset["control_shape"]
     _clear_backend_credentials(cfg)
 
@@ -19848,6 +20028,10 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
     if not rolling:
         return "OFF"
     label = "JACK DEFAULTS" if cfg.get("dynamic_reasoning_defaults", True) else "CUSTOM"
+    family = _rolling_backend_family(cfg)
+    category, _ = _ROLLING_BACKEND_GUIDANCE[family]
+    if category == "restricted":
+        return f"{label} / rolling unsupported on current {family} implementation"
     return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / auto-resolve on connection"
 
 
@@ -19861,8 +20045,10 @@ def _qualify_rolling_cli(cfg: Dict[str, Any]) -> None:
     profile = _backend_profile_key(cfg)
     endpoint = str(cfg.get("backend_base_url") or "").rstrip("/")
     wanted = str(cfg.get("backend_model") or "").strip()
-    if not endpoint or profile not in {"lmstudio", "ollama", "llamacpp", "jan"}:
-        print("No loaded-context boundary probe adapter for this backend; normal inference remains available.")
+    family = _rolling_backend_family(cfg)
+    category, hint = _ROLLING_BACKEND_GUIDANCE[family]
+    if not endpoint or category == "restricted":
+        print(hint + " Normal inference remains available.")
         return
     try:
         with httpx.Client(timeout=5.0, follow_redirects=False) as client:
@@ -19906,7 +20092,32 @@ def _qualify_rolling_cli(cfg: Dict[str, Any]) -> None:
                     print("Select exactly one served model before qualifying.")
                     return
                 model = str(matches[0]["id"])
-                context, signature = _llamacpp_working_context(matches[0])
+                item = matches[0]
+                context, signature = _llamacpp_working_context(item)
+                root = _openai_base_to_server_root(endpoint)
+                url = {"koboldcpp": root + "/api/extra/true_max_context_length",
+                       "localai": endpoint + "/models/capabilities",
+                       "sglang": root + "/server_info"}.get(family)
+                info = None
+                if url:
+                    try:
+                        response = client.get(url, headers=headers)
+                        response.raise_for_status()
+                        info = response.json()
+                    except (httpx.HTTPError, ValueError, TypeError):
+                        pass
+                if family == "koboldcpp":
+                    context, signature = _koboldcpp_working_context(info, model)
+                logical = _rolling_logical_limit(family, item, info, cfg.get("backend_logical_sequence_limit", 0))
+                if not context:
+                    reported = _localai_reported_context(info, model) if family == "localai" else 0
+                    context = _positive_context(cfg.get("backend_context_length")) or reported
+                    signature = _rolling_metadata_signature("external", [
+                        family, endpoint, model, context, logical, item.get("id"),
+                    ]) if context else ""
+                if category == "cyclic" and logical <= context:
+                    print("Cyclic-cache qualification requires an independent logical sequence limit greater than working context.")
+                    return
             if not model or not context or not signature:
                 print("Actual working-context capacity is unavailable; no qualification assumed.")
                 return
@@ -19935,6 +20146,7 @@ def _qualify_rolling_cli(cfg: Dict[str, Any]) -> None:
                     and choices[0].get("finish_reason") is not None
                     and type(completion) is int and completion > context):
                 cfg["_rolling_probe"] = {"endpoint": endpoint, "profile": profile,
+                                         "family": family,
                                          "identity": [model, context, signature],
                                          "completion_tokens": completion}
                 print(f"PASS: {completion:,} generated tokens in one completion exceeded the {context:,}-token loaded window.")
@@ -19958,7 +20170,10 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
                                      (4, "Maximum reasoning tokens", cap),
                                      (5, "Combined generation percent", total)):
             print(f"{number}) {label}: " + (f"{value:,}" if rolling else "N/A") + (" [locked]" if locked else ""))
-        print("Jack resolves actual loaded capacity and rolling evidence automatically.")
+        family = _rolling_backend_family(cfg)
+        print("Jack resolves loaded capacity and rolling evidence where the backend exposes them.")
+        if rolling:
+            print(_ROLLING_BACKEND_GUIDANCE[family][1])
         print("Q) Run optional native boundary probe" + ("" if rolling else " [locked]"))
         print("Settings apply on restart; unsupported or unverified rolling stays inactive.")
         print("Enter to finish; Esc/back cancels.")
@@ -20064,10 +20279,14 @@ def _edit_model_selection(cfg: Dict[str, Any]) -> None:
     print("  4) llama.cpp (raw llama-server)")
     print("  5) Custom OpenAI-compatible (local/native template controls)")
     print("  6) Custom OpenAI-standard wire (no native thinking controls)")
+    extra_families = ("localai", "textgen", "koboldcpp", "tensorrt", "mlx",
+                      "vllm", "sglang", "tgi", "tabbyapi", "strata", "basalt")
+    for index, family in enumerate(extra_families, 7):
+        print(f"  {index}) {family} (OpenAI-compatible)")
     print()
     current_key = _backend_profile_key(cfg)
     current_label = BACKEND_PRESETS[current_key]["label"]
-    choice = _cli_input(f"Select backend [1-6] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select backend [1-17] [{current_label}]: ").strip().lower()
     mapping = {
         "1":"lmstudio", "lmstudio":"lmstudio", "lm studio":"lmstudio",
         "2":"ollama", "ollama":"ollama",
@@ -20075,12 +20294,21 @@ def _edit_model_selection(cfg: Dict[str, Any]) -> None:
         "4":"llamacpp", "llamacpp":"llamacpp", "llama.cpp":"llamacpp", "llama cpp":"llamacpp",
         "5":"custom", "custom":"custom", "vllm":"custom", "6":"custom", "openai_standard":"custom",
     }
+    family_choices = {str(i): family for i, family in enumerate(extra_families, 7)}
+    family_choices.update({family: family for family in extra_families})
     if choice:
-        selected = mapping.get(choice)
+        family = family_choices.get(choice)
+        selected = "custom" if family else mapping.get(choice)
         if selected is None:
             print("Invalid backend selection; keeping current backend.")
         else:
             _apply_backend_preset(cfg, selected)
+            if family:
+                cfg["backend_rolling_family"] = family
+                # These servers use the same existing wire; do not assume
+                # unsupported native template controls on a new provider.
+                cfg["qwen_control_shape"] = "openai_standard"
+                print(_ROLLING_BACKEND_GUIDANCE[family][1])
             if choice in {"6", "openai_standard"}:
                 cfg["qwen_control_shape"] = "openai_standard"
                 print("Standard wire omits native thinking controls; cognitive-mode support must be qualified.")
@@ -20222,6 +20450,11 @@ def _edit_advanced(cfg: Dict[str, Any]) -> None:
         int,
     ))
     if _dynamic_reasoning_policy(cfg)[0]:
+        family = _rolling_backend_family(cfg)
+        if family in {"tensorrt", "vllm", "sglang", "mlx", "custom"}:
+            cfg["backend_logical_sequence_limit"] = max(0, _prompt_value(
+                "Backend logical sequence ceiling (0 = automatic/unknown)",
+                int(cfg.get("backend_logical_sequence_limit", 0) or 0), int))
         confirmed = _cli_input("Optional manual rolling attestation fallback? [y/n/Enter=keep]: ").strip().lower()
         if confirmed in {"y", "yes"}:
             model = _cli_input("Qualified exact loaded model ID: ").strip()
@@ -20509,6 +20742,8 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_BACKEND_ROLLING_CONTEXT": cfg.get("backend_rolling_context", 0),
         "JACK_BACKEND_ROLLING_ENDPOINT": cfg.get("backend_rolling_endpoint", ""),
         "JACK_BACKEND_ROLLING_PROBE": json.dumps(cfg.get("_rolling_probe") or {}, ensure_ascii=True),
+        "JACK_BACKEND_ROLLING_FAMILY": cfg.get("backend_rolling_family", "auto"),
+        "JACK_BACKEND_LOGICAL_SEQUENCE_LIMIT": cfg.get("backend_logical_sequence_limit", 0),
         "JACK_BACKEND_CONTEXT_LENGTH": cfg.get("backend_context_length", 0),
         "JACK_CONTEXT_MONITOR": "1" if cfg.get("context_monitor_enabled", True) else "0",
         "JACK_MAX_CONCURRENT": cfg["max_concurrent_requests"],

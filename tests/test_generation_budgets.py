@@ -177,3 +177,48 @@ def test_transient_probe_is_bound_to_endpoint_loaded_identity_and_not_saved(k):
         assert "_rolling_probe" not in k.CLI_DEFAULTS
     finally:
         asyncio.run(backend.close())
+
+
+@pytest.mark.parametrize("family,category", [
+    ("lmstudio", "native"), ("llamacpp", "native"), ("ollama", "native"), ("jan", "native"),
+    ("localai", "native"), ("textgen", "native"), ("koboldcpp", "conditional"),
+    ("tensorrt", "cyclic"), ("mlx", "conditional"), ("vllm", "cyclic"), ("sglang", "cyclic"),
+    ("tgi", "restricted"), ("tabbyapi", "restricted"), ("strata", "restricted"), ("basalt", "restricted"),
+])
+def test_backend_family_matrix(k, family, category):
+    cfg = dict(k.CLI_DEFAULTS, backend_profile="custom", backend_rolling_family=family)
+    backend = SimpleNamespace(working_context_length=64000, _resolved_model="model",
+                              rolling_evidence="observed_native", logical_sequence_limit=176000)
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert status["compatibility"] == category
+    assert status["active"] is (category != "restricted")
+    if status["active"]:
+        assert status["combined_limit"] == 112000
+    else:
+        assert status["combined_limit"] is None
+    cfg.update(dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=False)
+    assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+
+
+def test_cyclic_limits_are_independent_and_per_request(k):
+    cfg = dict(k.CLI_DEFAULTS, backend_profile="custom", backend_rolling_family="vllm")
+    backend = SimpleNamespace(working_context_length=64000, _resolved_model="model",
+                              rolling_evidence="observed_native", logical_sequence_limit=0)
+    assert not k._dynamic_reasoning_status(cfg, backend)["active"]
+    backend.logical_sequence_limit = 128000
+    meter = k.GenerationBudgetMonitor()
+    meter.configure(cfg, backend)
+    assert meter.remaining_total() == 112000
+    assert meter.logical_limit == 128000
+    assert k._rolling_request_limit(meter.remaining_total(), meter.logical_limit, meter.context) == 64000
+    assert k._rolling_request_limit(20000, 128000, 64000) == 20000
+    assert k._rolling_logical_limit("vllm", {"max_model_len": 176000}, None, 200000) == 176000
+    assert k._rolling_logical_limit("sglang", {}, {"context_length": 176000}, 0) == 176000
+    assert k._rolling_logical_limit("sglang", {}, {"max_total_num_tokens": 200000}, 0) == 0
+
+
+def test_kobold_and_localai_capacity_distinction(k):
+    assert k._koboldcpp_working_context({"value": 64000}, "m")[0] == 64000
+    assert k._koboldcpp_working_context({"max_context_length": 64000}, "m") == (0, "")
+    assert k._localai_reported_context({"data": [{"id": "m", "context_size": 64000}]}, "m") == 64000
+    assert k._localai_reported_context({"data": [{"id": "other", "context_size": 64000}]}, "m") == 0
