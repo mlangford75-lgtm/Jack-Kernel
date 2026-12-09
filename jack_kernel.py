@@ -11453,6 +11453,20 @@ def _dynamic_reasoning_policy(cfg: Any) -> Tuple[bool, int, int, int]:
     return True, *values
 
 
+def _dynamic_reasoning_agent_min_context(cfg: Any) -> int:
+    """Jack Defaults only: staged/tool-heavy agents need a useful working window.
+
+    Inspect the selected kernel mode, not model names or tool catalogs. Coder
+    and hybrid Coder sessions using the Agentic/Coder pipeline share this rule;
+    the Agentic Translated profile is distinct from the standalone Translator.
+    """
+    level = cfg.get("reasoning_level", "x-high") if isinstance(cfg, dict) else getattr(cfg, "reasoning_level", "x-high")
+    normalized = str(level).strip().lower()
+    key = _REASONING_LEVEL_ALIASES.get(normalized, normalized)
+    mode = REASONING_PROFILES.get(key, {}).get("mode")
+    return 32000 if mode in {"agentic", "code_debugging"} else 0
+
+
 def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
     rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
     def value(name: str, default: Any) -> Any:
@@ -11460,6 +11474,9 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
     defaults = value("dynamic_reasoning_defaults", True)
     context = _positive_context(getattr(backend, "working_context_length",
                                        getattr(backend, "context_length", 0))) if backend is not None else 0
+    minimum = _dynamic_reasoning_agent_min_context(cfg) if defaults else 0
+    below_agent_minimum = bool(rolling and minimum and 0 < context < minimum)
+    effective_rolling = bool(rolling and not below_agent_minimum)
     resolved_model = str(getattr(backend, "_resolved_model", "") or "") if backend is not None else ""
     evidence = getattr(backend, "rolling_evidence", "") if backend is not None else ""
     endpoint = str(value("backend_base_url", "")).rstrip("/")
@@ -11475,26 +11492,32 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
         logical = _positive_context(value("backend_logical_sequence_limit", 0))
     qualified = evidence in {"observed_native", "boundary_probe"} or manual
     usable = category != "restricted" and (category != "cyclic" or logical > context > 0)
-    active = bool(rolling and context and usable and qualified and (not logical or logical > context))
-    status = ("disabled" if not rolling else "unsupported" if category == "restricted"
+    active = bool(effective_rolling and context and usable and qualified and (not logical or logical > context))
+    status = ("disabled" if not rolling else "below_agent_context_minimum" if below_agent_minimum
+              else "unsupported" if category == "restricted"
               else "awaiting_loaded_context" if not context
               else "awaiting_logical_capacity" if category == "cyclic" and not logical
               else "logical_capacity_insufficient" if logical and logical <= context
               else evidence if evidence in {"observed_native", "boundary_probe"}
               else "operator_confirmed" if manual else "unverified")
-    desired_combined = context * total // 100 if rolling and context else None
+    desired_combined = context * total // 100 if effective_rolling and context else None
     desired_reasoning = min(context * percent // 100, cap, desired_combined) if desired_combined is not None else None
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
+            "rolling_effectively_requested": effective_rolling,
+            "agent_minimum_context": minimum or None,
             "rolling_status": status, "active": active, "loaded_context": context or None,
             "working_context_source": getattr(backend, "working_context_source", "unknown"),
             "backend_family": family, "compatibility": category,
             "logical_sequence_limit": logical or None,
-            "reasoning_percent": percent if rolling else None, "reasoning_cap": cap if rolling else None,
-            "combined_percent": total if rolling else None,
+            "reasoning_percent": percent if effective_rolling else None,
+            "reasoning_cap": cap if effective_rolling else None,
+            "combined_percent": total if effective_rolling else None,
             "requested_reasoning_limit": desired_reasoning, "requested_combined_limit": desired_combined,
             "reasoning_limit": desired_reasoning if active else None,
             "combined_limit": desired_combined if active else None,
-            "activation_hint": hint if rolling and not active else None,
+            "activation_hint": ("Jack Defaults disables Dynamic Reasoning for this agent below 32,000 loaded tokens. "
+                                "Increase working context or disable Jack Defaults and enable custom rolling."
+                                if below_agent_minimum else hint if rolling and not active else None),
             "accounting": "estimated; backend usage reconciled when supplied",
             "scope": "kernel request and authenticated tool-checkpoint continuations"}
 
@@ -20032,7 +20055,9 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
     category, _ = _ROLLING_BACKEND_GUIDANCE[family]
     if category == "restricted":
         return f"{label} / rolling unsupported on current {family} implementation"
-    return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / auto-resolve on connection"
+    minimum = _dynamic_reasoning_agent_min_context(cfg) if cfg.get("dynamic_reasoning_defaults", True) else 0
+    minimum_label = f" / OFF below {minimum:,} loaded tokens" if minimum else ""
+    return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / auto-resolve on connection{minimum_label}"
 
 
 def _qualify_rolling_cli(cfg: Dict[str, Any]) -> None:
@@ -20164,7 +20189,11 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
         defaults = cfg.get("dynamic_reasoning_defaults", True)
         print("\nDynamic Reasoning (cumulative per user turn; estimated tokens)")
         print("1) Jack Defaults: " + ("ON" if defaults else "OFF"))
-        print("2) Rolling window: " + ("ON" if rolling else "OFF") + (" [locked]" if defaults else ""))
+        minimum = _dynamic_reasoning_agent_min_context(cfg) if defaults else 0
+        rolling_label = ("AUTO (OFF below 32,000 loaded tokens)" if minimum
+                         else "AUTO (if supported)" if defaults
+                         else "ON" if rolling else "OFF")
+        print("2) Rolling window: " + rolling_label + (" [locked]" if defaults else ""))
         locked = defaults or not rolling
         for number, label, value in ((3, "Reasoning percent", percent),
                                      (4, "Maximum reasoning tokens", cap),

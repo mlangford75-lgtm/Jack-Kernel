@@ -222,3 +222,70 @@ def test_kobold_and_localai_capacity_distinction(k):
     assert k._koboldcpp_working_context({"max_context_length": 64000}, "m") == (0, "")
     assert k._localai_reported_context({"data": [{"id": "m", "context_size": 64000}]}, "m") == 64000
     assert k._localai_reported_context({"data": [{"id": "other", "context_size": 64000}]}, "m") == 0
+
+
+
+@pytest.mark.parametrize("level,profile,sensitive", [
+    ("Local Agentic (Preserve Thinking)", "coder", True),
+    ("agentic", "flash", True),
+    ("agentic", "balanced", True),
+    ("agentic", "thorough", True),
+    ("agentic", "translated", True),
+    ("inspector", "balanced", True),
+    ("code-debugging", "balanced", True),
+    ("debug-deep", "balanced", True),
+    ("x-high", "balanced", False),
+    ("medium", "balanced", False),
+    ("low", "balanced", False),
+    ("off", "balanced", False),
+    ("translator", "balanced", False),
+])
+def test_agent_aware_defaults_cutoff_and_custom_override(k, level, profile, sensitive):
+    cfg = dict(k.CLI_DEFAULTS, reasoning_level=level, agentic_profile=profile,
+               backend_rolling_confirmed=False, backend_rolling_probe="")
+    backend = SimpleNamespace(working_context_length=31999, _resolved_model="model",
+                              rolling_evidence="observed_native", logical_sequence_limit=0)
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert status["active"] is (not sensitive)
+    assert status["rolling_requested"] is True
+    assert status["rolling_effectively_requested"] is (not sensitive)
+    assert status["agent_minimum_context"] == (32000 if sensitive else None)
+    if sensitive:
+        assert status["rolling_status"] == "below_agent_context_minimum"
+        assert status["reasoning_limit"] is None
+        assert status["combined_limit"] is None
+        assert status["requested_combined_limit"] is None
+    backend.working_context_length = 32000
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert status["active"]
+    assert (status["reasoning_limit"], status["combined_limit"]) == (27200, 56000)
+    backend.working_context_length = 64000
+    assert k._dynamic_reasoning_status(cfg, backend)["combined_limit"] == 112000
+    backend.working_context_length = 0
+    assert k._dynamic_reasoning_status(cfg, backend)["rolling_status"] == "awaiting_loaded_context"
+    backend.working_context_length = 4096
+    cfg.update(dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=True)
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert status["active"]
+    assert status["agent_minimum_context"] is None
+    assert (status["reasoning_limit"], status["combined_limit"]) == (3481, 7168)
+    cfg["dynamic_reasoning_rolling"] = False
+    assert k._dynamic_reasoning_status(cfg, backend)["rolling_status"] == "disabled"
+
+
+def test_agent_cutoff_adapts_between_turns(k):
+    cfg = replace(k.CFG, reasoning_level="agentic", agentic_profile="coder",
+                  dynamic_reasoning_defaults=True)
+    backend = SimpleNamespace(working_context_length=16000, _resolved_model="model",
+                              rolling_evidence="observed_native", logical_sequence_limit=0)
+    meter = k.GenerationBudgetMonitor()
+    meter.configure(cfg, backend)
+    assert meter.remaining_total() is None
+    backend.working_context_length = 64000
+    meter.configure(cfg, backend)
+    assert meter.remaining_total() is None
+    new_turn = k.GenerationBudgetMonitor()
+    new_turn.configure(cfg, backend)
+    assert new_turn.remaining_total() == 112000
+    assert "OFF below 32,000 loaded tokens" in k._dynamic_reasoning_display(
+        dict(k.CLI_DEFAULTS, reasoning_level="agentic", agentic_profile="coder"))

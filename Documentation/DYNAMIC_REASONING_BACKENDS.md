@@ -2,6 +2,12 @@
 
 Jack Defaults requests native rolling generation and scales its cumulative turn budgets from the working window (85%, maximum reasoning 128,000, combined 175%). Backend support is distinct from enabled, measured behavior. No harness modifications are required.
 
+## Agent-aware defaults
+
+With Jack Defaults enabled, Agentic (including Coder, Flash, Balanced, Thorough and Translated), Inspector, and both Debugger modes automatically disable Dynamic Reasoning below **32,000 loaded working-context tokens**. Coder-Hybrid sessions using the Agentic/Coder pipeline inherit the same policy. At exactly 32,000 or above, the existing backend capability checks apply. Standalone native reasoning modes and Translator have no additional cutoff; this does not change whether a mode is currently selectable. 64,000 is the recommended primary qualification capacity, not a minimum enforced by Jack.
+
+The cutoff is based on the resolved working window, not the advertised model maximum. Unknown capacity remains unverified. The policy is recalculated at turn boundaries, without changing a live turn's allowance. Selecting Jack Defaults OFF and enabling custom rolling bypasses the agent cutoff, but does not bypass backend compatibility or qualification. The health response reports `below_agent_context_minimum` when the cutoff applies. This disables Jack's extended generation policy, not an externally managed server's independently configured context-shifting behavior. Ordinary inference, agent prompts, available tools and security controls are unchanged.
+
 ## Choosing a server
 
 Existing LM Studio, Ollama, Jan and llama.cpp profiles remain unchanged. The additional named choices in Model Selection use the existing Custom OpenAI-compatible transport, with the server's exact endpoint supplied by the operator. They do not open a second server, modify upstream configuration, or forward credentials to a different host. Standard wire is the initial setting for additional providers; native template controls require separate qualification.
