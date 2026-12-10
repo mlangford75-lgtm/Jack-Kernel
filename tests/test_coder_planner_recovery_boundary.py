@@ -146,8 +146,11 @@ def test_flash_disables_thinking_without_forcing_zero_budget_or_output_limit():
     assert '"enable_thinking": profile.thinking' in source
     assert '"preserve_thinking": effective_preserve' in source
     assert 'None if CODER_PLANNER_FLASH_MODE else "xhigh"' in source
-    assert '"dynamic_generation_percent": 150' in source
-    assert 'dynamic_generation_percent: int' in source
+    # The v1.4 output allowance is independent of reasoning and the default
+    # configuration uses stage-specific percentages, never a pooled limit.
+    assert '"dynamic_output_percent": 0' in source
+    assert 'dynamic_output_percent: int' in source
+    assert '"dynamic_generation_percent": 150' not in source
 
 
 def test_rejected_mutation_gets_one_tools_off_spec_chance():
@@ -223,7 +226,12 @@ def test_flash_and_thorough_planner_profiles_keep_independent_output():
     source = SOURCE.read_text(encoding="utf-8")
     assert 'not CODER_PLANNER_FLASH_MODE,' in source
     assert 'None if CODER_PLANNER_FLASH_MODE else "xhigh"' in source
-    assert 'dynamic_generation_percent: int' in source
+    from jack_dynamic_reasoning import independent_stage_budget
+    flash = independent_stage_budget(64000, "architect", thinking=False)
+    thorough = independent_stage_budget(64000, "architect", thinking=True)
+    assert flash.reasoning == 0 and thorough.reasoning == 63360
+    assert flash.output == thorough.output == 48000
+    assert 'dynamic_output_percent: int' in source
     assert 'kwargs["thinking_budget"] = 0' not in source
     assert 'payload["thinking_budget_tokens"] = 0' not in source
 

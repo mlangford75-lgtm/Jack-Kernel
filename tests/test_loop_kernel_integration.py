@@ -361,13 +361,14 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
 
     k = load(monkeypatch, tmp_path, mode="Local Agentic (Preserve Thinking)", enabled=False)
     cfg = replace(k.CFG, dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=True,
-                  dynamic_reasoning_percent=100, dynamic_reasoning_cap=64,
-                  dynamic_generation_percent=100, backend_rolling_confirmed=True,
+                  dynamic_reasoning_percent=100, dynamic_output_percent=100,
+                  backend_rolling_confirmed=True,
                   backend_rolling_model="test-model", backend_rolling_context=64)
     memory = "observations: " + "x" * 256
 
     class BudgetBackend:
         context_length = 64
+        working_context_length = 64
         _resolved_model = "test-model"
         calls = 0
         closed = 0
@@ -381,9 +382,10 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
                 )
             if outcome == "backend_rejection":
                 raise k.HTTPException(status_code=502, detail="Backend rejected memory request")
-            # The output's byte estimate exceeds the obsolete 64-token shared
-            # budget. Natural completion must still commit useful memory.
-            # Actual length termination, however, must never commit it.
+            # Rolling attestation is not independent qualification. The output
+            # exceeds a byte estimate of the configured allowance, but an
+            # ordinary natural completion must still commit useful memory.
+            # Actual length termination must never commit it.
             return (
                 {"content": memory}, "length" if outcome == "length" else "stop",
                 {"completion_tokens": 60, "completion_tokens_details": {"reasoning_tokens": 0}},
