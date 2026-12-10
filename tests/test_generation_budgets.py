@@ -1,4 +1,4 @@
-"""Dynamic Reasoning policy, cumulative meter and configuration dependencies."""
+"""Dynamic Reasoning policy, logical inference meter and configuration dependencies."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -30,67 +30,101 @@ def k(monkeypatch, tmp_path):
 def test_defaults_custom_disabled_and_environment(k):
     cfg = dict(k.CLI_DEFAULTS)
     backend = SimpleNamespace(context_length=64000, _resolved_model="test-model")
-    assert k._dynamic_reasoning_policy(cfg) == (True, 85, 128000, 175)
+    assert k._dynamic_reasoning_policy(cfg) == (True, 100, 0, 150)
     assert not k._dynamic_reasoning_status(cfg, backend)["active"]
     cfg.update(backend_rolling_confirmed=True, backend_rolling_model="test-model", backend_rolling_context=64000)
     status = k._dynamic_reasoning_status(cfg, backend)
-    assert (status["reasoning_limit"], status["combined_limit"]) == (54400, 112000)
+    assert (status["reasoning_limit"], status["combined_limit"]) == (64000, 96000)
     assert not k._dynamic_reasoning_status(cfg, SimpleNamespace(context_length=256000, _resolved_model="test-model"))["active"]
     large = dict(cfg, backend_rolling_context=256000)
-    assert k._dynamic_reasoning_status(large, SimpleNamespace(context_length=256000, _resolved_model="test-model"))["reasoning_limit"] == 128000
+    assert k._dynamic_reasoning_status(large, SimpleNamespace(context_length=256000, _resolved_model="test-model"))["reasoning_limit"] == 256000
     cfg.update(dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=False,
                dynamic_reasoning_percent=90)
     assert not k._dynamic_reasoning_status(cfg, backend)["active"]
     cfg["dynamic_reasoning_rolling"] = True
-    assert k._dynamic_reasoning_policy(cfg) == (True, 90, 128000, 175)
+    assert k._dynamic_reasoning_policy(cfg) == (True, 90, 0, 150)
     cfg["dynamic_reasoning_defaults"] = True
-    assert k._dynamic_reasoning_policy(cfg) == (True, 85, 128000, 175)
+    assert k._dynamic_reasoning_policy(cfg) == (True, 100, 0, 150)
     assert cfg["dynamic_reasoning_percent"] == 90
     env = k._config_to_env(cfg)
     assert env["JACK_DYNAMIC_REASONING_PERCENT"] == "90"
     assert "JACK_OUTPUT_BUDGET_TOKENS" not in env
 
 
-def test_turn_meter_shared_across_inferences_and_combined_ceiling(k):
-    cfg = replace(k.CFG, backend_rolling_confirmed=True, backend_rolling_model="test-model",
-                  backend_rolling_context=20, dynamic_reasoning_defaults=True)
+def test_logical_inference_meter_and_retry_lifecycle(k):
+    cfg = replace(k.CFG, reasoning_level="x-high", backend_rolling_confirmed=True,
+                  backend_rolling_model="test-model", backend_rolling_context=20)
     backend = SimpleNamespace(context_length=20, _resolved_model="test-model")
     meter = k.GenerationBudgetMonitor()
     token = k._DYNAMIC_REASONING_TURN.set(meter)
     try:
-        m = k._dynamic_reasoning_meter(cfg, backend)
-        m.begin()
-        m.observe("reasoning", "abcd" * 10)
-        m.observe("output", "abcd" * 5)
-        assert k._dynamic_reasoning_meter(cfg, backend) is m
-        m.begin()
-        m.observe("reasoning", "abcd" * 7)
-        m.observe("output", "abcd" * 13)
+        m = k._dynamic_reasoning_meter(cfg, backend, stage_key="thesis", thinking=True)
+        assert m.remaining_total() == 30 and m.remaining_reasoning() == 20
+        m.observe("reasoning", "漢" * 10000)
+        assert m.remaining_total() == 30 and m.remaining_reasoning() == 20
+        m.reconcile({"completion_tokens": 15, "completion_tokens_details": {"reasoning_tokens": 10}})
+        assert m.remaining_total() == 15 and m.remaining_reasoning() == 10
+        m = k._dynamic_reasoning_meter(cfg, backend, stage_key="thesis", thinking=True)
+        assert m.remaining_total() == 15
+        m.reconcile({"completion_tokens": 15, "completion_tokens_details": {"reasoning_tokens": 10}})
         assert m.remaining_total() == 0
-        with pytest.raises(k.GenerationBudgetExceeded, match="combined"):
-            m.observe("output", "x")
         with pytest.raises(RuntimeError, match="changed"):
             m.configure(cfg, SimpleNamespace(context_length=21))
+        m = k._dynamic_reasoning_meter(cfg, backend, stage_key="thesis", thinking=True, new_operation=True)
+        assert m.remaining_total() == 30
+        successor = k.GenerationBudgetMonitor()
+        successor.begin("thesis", True)
+        successor.configure(cfg, backend)
+        assert successor.remaining_total() == 30
     finally:
         k._DYNAMIC_REASONING_TURN.reset(token)
-    assert k._dynamic_reasoning_meter(cfg, backend).used("reasoning") == 0
 
 
-def test_meter_usage_reconciliation_and_reasoning_ceiling(k):
-    cfg = replace(k.CFG, backend_rolling_confirmed=True, backend_rolling_model="test-model",
-                  backend_rolling_context=20, dynamic_reasoning_defaults=True)
+def test_wire_limit_and_exact_exhaustion(k):
+    cfg = replace(k.CFG, reasoning_level="x-high", backend_rolling_confirmed=True,
+                  backend_rolling_model="test-model", backend_rolling_context=20)
+    backend = SimpleNamespace(context_length=20, _resolved_model="test-model")
     m = k.GenerationBudgetMonitor()
-    m.configure(cfg, SimpleNamespace(context_length=20, _resolved_model="test-model"))
-    m.begin()
-    m.observe("reasoning", "abcd" * 4)
-    m.observe("output", "abcd" * 3)
-    m.reconcile({"completion_tokens": 10, "completion_tokens_details": {"reasoning_tokens": 6}})
-    assert (m.used("reasoning"), m.used("output")) == (6, 4)
-    m.begin()
-    m.observe("reasoning", "abcd" * 11)
-    assert m.remaining_reasoning() == 0
-    with pytest.raises(k.GenerationBudgetExceeded, match="reasoning"):
-        m.observe("reasoning", "x")
+    m.begin("thesis", True)
+    m.configure(cfg, backend)
+    profile = replace(k.STAGES["thesis"], thinking=True)
+    payload = {}
+    m.apply_request_limits(payload, profile)
+    assert payload == {}
+    payload = {"chat_template_kwargs": {"thinking_budget": 25}}
+    m.apply_request_limits(payload, profile)
+    assert payload == {"chat_template_kwargs": {"thinking_budget": 20}, "max_tokens": 30}
+    assert not m.exhausted("stop", {"completion_tokens": 30})
+    assert not m.exhausted("length", {"completion_tokens": 29})
+    assert not m.exhausted("length", {})
+    assert m.exhausted("length", {"completion_tokens": 30})
+    assert k.GenerationBudgetExceeded("combined", partial_content="partial").public_content() == (
+        "partial\n\nJack Kernel Message: Max Output Tokens")
+
+
+def test_staged_dispatch_memory_and_debugger(k):
+    backend = SimpleNamespace(working_context_length=64000, _resolved_model="model",
+                              rolling_evidence="observed_native", logical_sequence_limit=0)
+    cfg = dict(k.CLI_DEFAULTS, reasoning_level="agentic", agentic_profile="coder")
+    s = k._dynamic_reasoning_status(cfg, backend, stage_key="coder_planner")
+    assert s["reasoning_limit"] == 0 and s["combined_limit"] == 96000
+    s = k._dynamic_reasoning_status(cfg, backend, stage_key="extended_initial")
+    assert s["adaptive"] and s["reasoning_limit"] == 64000
+    m = k.GenerationBudgetMonitor()
+    m.begin("extended_initial", True)
+    m.configure(cfg, backend)
+    payload = {"chat_template_kwargs": {"thinking_budget": 80000}}
+    m.apply_request_limits(payload, replace(k.STAGES["thesis"], thinking=True))
+    assert payload == {"chat_template_kwargs": {"thinking_budget": 80000}}
+    m.begin("extended_reflection", False)
+    m.configure(cfg, backend)
+    assert m.remaining_total() is None and m.remaining_reasoning() is None
+    cfg["reasoning_level"] = "code-debugging"
+    s = k._dynamic_reasoning_status(cfg, backend, stage_key="debug_pass_1")
+    assert (s["reasoning_limit"], s["combined_limit"]) == (73600, 105600)
+    s = k._dynamic_reasoning_status(cfg, backend, stage_key="debug_summary")
+    assert (s["reasoning_limit"], s["combined_limit"]) == (64000, 96000)
+    assert not k._dynamic_reasoning_status(cfg, backend, stage_key="debug_intake")["active"]
 
 
 def test_locked_menu_does_not_prompt_for_disabled_budgets(k, monkeypatch):
@@ -101,8 +135,8 @@ def test_locked_menu_does_not_prompt_for_disabled_budgets(k, monkeypatch):
     assert cfg["dynamic_reasoning_defaults"] is False
     assert cfg["dynamic_reasoning_rolling"] is True
     assert cfg["dynamic_reasoning_percent"] == 90
-    assert cfg["dynamic_reasoning_cap"] == 128000
-    assert cfg["dynamic_generation_percent"] == 175
+    assert cfg["dynamic_reasoning_cap"] == 0
+    assert cfg["dynamic_generation_percent"] == 150
 
 
 
@@ -124,7 +158,7 @@ def test_adaptive_capacity_uses_loaded_metadata_not_advertised_maximum(k):
 
 def test_native_observation_adapts_next_turn_and_does_not_trust_prompt_sum(k):
     import asyncio
-    cfg = replace(k.CFG, dynamic_reasoning_defaults=True, backend_rolling_confirmed=False,
+    cfg = replace(k.CFG, reasoning_level="x-high", dynamic_reasoning_defaults=True, backend_rolling_confirmed=False,
                   backend_rolling_probe="", backend_context_length=0)
     backend = k.OpenAICompatibleBackend(cfg)
     try:
@@ -143,18 +177,18 @@ def test_native_observation_adapts_next_turn_and_does_not_trust_prompt_sum(k):
                                         primary=True, terminal=True)
         status = k._dynamic_reasoning_status(cfg, backend)
         assert (status["rolling_status"], status["reasoning_limit"], status["combined_limit"]) == (
-            "observed_native", 54400, 112000)
+            "observed_native", 64000, 96000)
         meter.configure(cfg, backend)
         assert meter.remaining_total() is None  # no mid-turn replenishment or activation
         fresh = k.GenerationBudgetMonitor()
         fresh.configure(cfg, backend)
-        assert fresh.remaining_total() == 112000
+        assert fresh.remaining_total() == 96000
         backend._set_working_context(32000, "loaded-config-b")
         assert not k._dynamic_reasoning_status(cfg, backend)["active"]
-        assert k._dynamic_reasoning_status(cfg, backend)["requested_combined_limit"] == 56000
+        assert k._dynamic_reasoning_status(cfg, backend)["requested_combined_limit"] == 48000
         backend._observe_native_rolling("test-model", {"completion_tokens": 32001},
                                         primary=True, terminal=True)
-        assert k._dynamic_reasoning_status(cfg, backend)["combined_limit"] == 56000
+        assert k._dynamic_reasoning_status(cfg, backend)["combined_limit"] == 48000
     finally:
         asyncio.run(backend.close())
 
@@ -193,7 +227,7 @@ def test_backend_family_matrix(k, family, category):
     assert status["compatibility"] == category
     assert status["active"] is (category != "restricted")
     if status["active"]:
-        assert status["combined_limit"] == 112000
+        assert status["combined_limit"] == 96000
     else:
         assert status["combined_limit"] is None
     cfg.update(dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=False)
@@ -208,7 +242,7 @@ def test_cyclic_limits_are_independent_and_per_request(k):
     backend.logical_sequence_limit = 128000
     meter = k.GenerationBudgetMonitor()
     meter.configure(cfg, backend)
-    assert meter.remaining_total() == 112000
+    assert meter.remaining_total() == 96000
     assert meter.logical_limit == 128000
     assert k._rolling_request_limit(meter.remaining_total(), meter.logical_limit, meter.context) == 64000
     assert k._rolling_request_limit(20000, 128000, 64000) == 20000
@@ -225,22 +259,20 @@ def test_kobold_and_localai_capacity_distinction(k):
 
 
 
-@pytest.mark.parametrize("level,profile,sensitive", [
-    ("Local Agentic (Preserve Thinking)", "coder", True),
-    ("agentic", "flash", True),
-    ("agentic", "balanced", True),
-    ("agentic", "thorough", True),
-    ("agentic", "translated", True),
-    ("inspector", "balanced", True),
-    ("code-debugging", "balanced", True),
-    ("debug-deep", "balanced", True),
-    ("x-high", "balanced", False),
-    ("medium", "balanced", False),
-    ("low", "balanced", False),
-    ("off", "balanced", False),
-    ("translator", "balanced", False),
+@pytest.mark.parametrize("level,profile,sensitive,reasoning,total", [
+    ("Local Agentic (Preserve Thinking)", "coder", True, 100, 150),
+    ("agentic", "flash", True, 0, 150),
+    ("agentic", "balanced", True, 100, 150),
+    ("agentic", "thorough", True, 100, 150),
+    ("inspector", "balanced", True, 100, 150),
+    ("code-debugging", "balanced", True, 115, 165),
+    ("debug-deep", "balanced", True, 115, 165),
+    ("x-high", "balanced", False, 100, 150),
+    ("medium", "balanced", False, 100, 150),
+    ("low", "balanced", False, 100, 150),
+    ("off", "balanced", False, 0, 150),
 ])
-def test_agent_aware_defaults_cutoff_and_custom_override(k, level, profile, sensitive):
+def test_agent_aware_defaults_cutoff_and_custom_override(k, level, profile, sensitive, reasoning, total):
     cfg = dict(k.CLI_DEFAULTS, reasoning_level=level, agentic_profile=profile,
                backend_rolling_confirmed=False, backend_rolling_probe="")
     backend = SimpleNamespace(working_context_length=31999, _resolved_model="model",
@@ -258,9 +290,9 @@ def test_agent_aware_defaults_cutoff_and_custom_override(k, level, profile, sens
     backend.working_context_length = 32000
     status = k._dynamic_reasoning_status(cfg, backend)
     assert status["active"]
-    assert (status["reasoning_limit"], status["combined_limit"]) == (27200, 56000)
+    assert (status["reasoning_limit"], status["combined_limit"]) == (32000*reasoning//100, 32000*total//100)
     backend.working_context_length = 64000
-    assert k._dynamic_reasoning_status(cfg, backend)["combined_limit"] == 112000
+    assert k._dynamic_reasoning_status(cfg, backend)["combined_limit"] == 64000*total//100
     backend.working_context_length = 0
     assert k._dynamic_reasoning_status(cfg, backend)["rolling_status"] == "awaiting_loaded_context"
     backend.working_context_length = 4096
@@ -268,9 +300,17 @@ def test_agent_aware_defaults_cutoff_and_custom_override(k, level, profile, sens
     status = k._dynamic_reasoning_status(cfg, backend)
     assert status["active"]
     assert status["agent_minimum_context"] is None
-    assert (status["reasoning_limit"], status["combined_limit"]) == (3481, 7168)
+    assert (status["reasoning_limit"], status["combined_limit"]) == (4096 if reasoning else 0, 6144)
     cfg["dynamic_reasoning_rolling"] = False
     assert k._dynamic_reasoning_status(cfg, backend)["rolling_status"] == "disabled"
+
+
+@pytest.mark.parametrize("level,profile", [("agentic", "translated"), ("translator", "balanced")])
+def test_out_of_scope_stages_not_extended(k, level, profile):
+    cfg = dict(k.CLI_DEFAULTS, reasoning_level=level, agentic_profile=profile)
+    backend = SimpleNamespace(working_context_length=64000, _resolved_model="model",
+                              rolling_evidence="observed_native")
+    assert not k._dynamic_reasoning_status(cfg, backend)["active"]
 
 
 def test_agent_cutoff_adapts_between_turns(k):
@@ -286,6 +326,6 @@ def test_agent_cutoff_adapts_between_turns(k):
     assert meter.remaining_total() is None
     new_turn = k.GenerationBudgetMonitor()
     new_turn.configure(cfg, backend)
-    assert new_turn.remaining_total() == 112000
+    assert new_turn.remaining_total() == 96000
     assert "OFF below 32,000 loaded tokens" in k._dynamic_reasoning_display(
         dict(k.CLI_DEFAULTS, reasoning_level="agentic", agentic_profile="coder"))

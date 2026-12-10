@@ -90,6 +90,8 @@ from jack_phase10_dynamic_authority import PendingAuthority, DynamicAuthorityUna
 from jack_cache_orchestrator import CacheDecision, CacheOrchestrator
 from jack_cache_prefix_diagnostics import CacheBytePrefixProbe
 from jack_stage1_cache_stability import Stage1CacheStabilizer
+from jack_dynamic_reasoning import (AttemptAccounting, MAX_OUTPUT, stage_budget,
+                                    request_extension_limit)
 from jack_evidence_guard import (
     TOOL_RESUME_PROVENANCE_NOTE, checkpoint_retiring_failure, terminal_stream_failure,
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
@@ -362,9 +364,9 @@ class KernelConfig:
     # Dynamic Reasoning is a user preference, not execution authority.
     dynamic_reasoning_defaults: bool = os.getenv("JACK_DYNAMIC_REASONING_DEFAULTS", "1") == "1"
     dynamic_reasoning_rolling: bool = os.getenv("JACK_DYNAMIC_REASONING_ROLLING", "1") == "1"
-    dynamic_reasoning_percent: int = int(os.getenv("JACK_DYNAMIC_REASONING_PERCENT", "85"))
-    dynamic_reasoning_cap: int = int(os.getenv("JACK_DYNAMIC_REASONING_CAP", "128000"))
-    dynamic_generation_percent: int = int(os.getenv("JACK_DYNAMIC_GENERATION_PERCENT", "175"))
+    dynamic_reasoning_percent: int = int(os.getenv("JACK_DYNAMIC_REASONING_PERCENT", "100"))
+    dynamic_reasoning_cap: int = int(os.getenv("JACK_DYNAMIC_REASONING_CAP", "0"))
+    dynamic_generation_percent: int = int(os.getenv("JACK_DYNAMIC_GENERATION_PERCENT", "150"))
     # External backend qualification, not a guessed wire parameter. Set only after
     # demonstrating native context shifting on the selected backend/model.
     backend_rolling_confirmed: bool = os.getenv("JACK_BACKEND_ROLLING_CONFIRMED", "0") == "1"
@@ -11098,28 +11100,13 @@ class OpenAICompatibleBackend:
             **sampling,
         }
         meter = _DYNAMIC_REASONING_TURN.get()
-        effective_profile = profile
         if meter is not None:
             meter.configure(self.cfg, self, model)
-            if meter.remaining_total() == 0:
-                raise GenerationBudgetExceeded("combined")
-            if profile.thinking and meter.remaining_reasoning() == 0:
-                effective_profile = replace(profile, thinking=False, reasoning_effort=None)
-        self._apply_qwen_controls(payload, effective_profile)
+        self._apply_qwen_controls(payload, profile)
         if profile.max_tokens is not None:
             payload["max_tokens"] = int(profile.max_tokens)
-        if meter is not None and meter.remaining_total() is not None:
-            remaining = _rolling_request_limit(meter.remaining_total(), meter.logical_limit,
-                                               meter.context or 0)
-            if remaining <= 0:
-                raise GenerationBudgetExceeded("combined")
-            existing = payload.get("max_tokens")
-            payload["max_tokens"] = min(existing, remaining) if isinstance(existing, int) and existing > 0 else remaining
-            # Clamp only a native thinking_budget field already selected by the
-            # model-specific adapter. Do not invent generic backend parameters.
-            kwargs = payload.get("chat_template_kwargs")
-            if effective_profile.thinking and isinstance(kwargs, dict) and type(kwargs.get("thinking_budget")) is int:
-                kwargs["thinking_budget"] = min(kwargs["thinking_budget"], meter.remaining_reasoning())
+        if meter is not None:
+            meter.apply_request_limits(payload, profile)
 
         stage_seed = self._seed_for_stage(profile, messages)
         if stage_seed is not None:
@@ -11426,12 +11413,16 @@ class PreparedCommit:
 
 
 class GenerationBudgetExceeded(RuntimeError):
-    """Dynamic Reasoning exhausted a generation allowance, not a security violation."""
+    """Dynamic Reasoning exhaustion, not a security violation."""
 
-    def __init__(self, kind: str):
+    def __init__(self, kind: str, *, partial_content: str = "", usage: Any = None):
         self.kind = kind
-        label = "reasoning" if kind == "reasoning" else "combined generation"
-        super().__init__(f"Jack Dynamic Reasoning: {label} budget reached; task may be incomplete.")
+        self.partial_content = partial_content
+        self.usage = usage
+        super().__init__(MAX_OUTPUT)
+
+    def public_content(self) -> str:
+        return (self.partial_content + "\n\n" if self.partial_content else "") + MAX_OUTPUT
 
 
 def _dynamic_reasoning_policy(cfg: Any) -> Tuple[bool, int, int, int]:
@@ -11442,15 +11433,16 @@ def _dynamic_reasoning_policy(cfg: Any) -> Tuple[bool, int, int, int]:
     if type(defaults) is not bool or type(rolling) is not bool:
         raise ValueError("Dynamic Reasoning switches must be booleans")
     if defaults:
-        return True, 85, 128000, 175
+        return True, 100, 0, 150
     if not rolling:
-        return False, 85, 128000, 175
-    values = (value("dynamic_reasoning_percent", 85),
-              value("dynamic_reasoning_cap", 128000),
-              value("dynamic_generation_percent", 175))
-    if any(type(v) is not int or v <= 0 for v in values):
-        raise ValueError("Dynamic Reasoning budgets must be positive integers")
-    return True, *values
+        return False, 100, 0, 150
+    percent = value("dynamic_reasoning_percent", 100)
+    cap = value("dynamic_reasoning_cap", 0)
+    total = value("dynamic_generation_percent", 150)
+    if (type(percent) is not int or percent <= 0 or type(total) is not int or total <= 0
+            or type(cap) is not int or cap < 0):
+        raise ValueError("Dynamic Reasoning percentages must be positive; custom cap may be zero (unlimited)")
+    return True, percent, cap, total
 
 
 def _dynamic_reasoning_agent_min_context(cfg: Any) -> int:
@@ -11467,7 +11459,40 @@ def _dynamic_reasoning_agent_min_context(cfg: Any) -> int:
     return 32000 if mode in {"agentic", "code_debugging"} else 0
 
 
-def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
+def _dynamic_reasoning_stage(cfg: Any, stage_key: Optional[str] = None,
+                             thinking: Optional[bool] = None) -> Tuple[str, bool]:
+    """Map host-owned stage keys to policy roles; never read them from model text."""
+    def value(name: str, default: Any) -> Any:
+        return cfg.get(name, default) if isinstance(cfg, dict) else getattr(cfg, name, default)
+    level = str(value("reasoning_level", "x-high")).strip().lower()
+    level = _REASONING_LEVEL_ALIASES.get(level, level)
+    mode = REASONING_PROFILES.get(level, {}).get("mode")
+    agent = str(value("agentic_profile", "balanced")).lower()
+    role, enabled = "retired", False
+    if mode == "native" and stage_key in {None, "thesis"}:
+        role, enabled = "native", level != "off"
+    elif mode == "agentic" and agent != "translated":
+        if stage_key == "extended_reflection":
+            role, enabled = "memory", False
+        elif stage_key == "coder_planner" and agent == "coder":
+            role, enabled = "architect", value("coder_planner_profile", "flash") != "flash"
+        elif stage_key in {None, "extended_initial"}:
+            role = ("coder_execute" if agent == "coder" else
+                    "inspector_execute" if level == "inspector" else "agentic_execute")
+            enabled = agent != "flash"
+    elif mode == "code_debugging":
+        if stage_key == "debug_intake":
+            role, enabled = "debug_intake", True
+        elif stage_key == "debug_summary":
+            role, enabled = "debug_report", True
+        elif stage_key is None or _debugging_pass_from_stage_key(stage_key) is not None:
+            role, enabled = "debug_investigation", True
+    return role, enabled if thinking is None else thinking
+
+
+def _dynamic_reasoning_status(cfg: Any, backend: Any = None, *,
+                              stage_key: Optional[str] = None,
+                              thinking: Optional[bool] = None) -> Dict[str, Any]:
     rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
     def value(name: str, default: Any) -> Any:
         return cfg.get(name, default) if isinstance(cfg, dict) else getattr(cfg, name, default)
@@ -11500,8 +11525,24 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
               else "logical_capacity_insufficient" if logical and logical <= context
               else evidence if evidence in {"observed_native", "boundary_probe"}
               else "operator_confirmed" if manual else "unverified")
-    desired_combined = context * total // 100 if effective_rolling and context else None
-    desired_reasoning = min(context * percent // 100, cap, desired_combined) if desired_combined is not None else None
+    role, enabled = _dynamic_reasoning_stage(cfg, stage_key, thinking)
+    nominal = stage_budget(context, role, thinking=enabled) if context else None
+    if role == "debug_investigation" and defaults:
+        percent, total = 115, 165
+    if not enabled:
+        percent = 0
+    if nominal is None:
+        desired_combined = desired_reasoning = None
+        active = False
+        if role in {"memory", "debug_intake", "retired"}:
+            status = "unchanged_stage"
+    elif effective_rolling:
+        desired_combined = nominal.combined if defaults else context * total // 100
+        desired_reasoning = nominal.reasoning if defaults else min(context * percent // 100, desired_combined)
+        if not defaults and cap:
+            desired_reasoning = min(desired_reasoning, cap)
+    else:
+        desired_combined = desired_reasoning = None
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
             "rolling_effectively_requested": effective_rolling,
             "agent_minimum_context": minimum or None,
@@ -11510,7 +11551,10 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
             "backend_family": family, "compatibility": category,
             "logical_sequence_limit": logical or None,
             "reasoning_percent": percent if effective_rolling else None,
-            "reasoning_cap": cap if effective_rolling else None,
+            "reasoning_cap": (cap or None) if effective_rolling else None,
+            "stage_role": role, "adaptive": bool(nominal and nominal.adaptive),
+            "extension_requires": ("exact transfer accounting" if nominal and nominal.adaptive
+                                   else "qualified native controls" if enabled else "qualified combined control"),
             "combined_percent": total if effective_rolling else None,
             "requested_reasoning_limit": desired_reasoning, "requested_combined_limit": desired_combined,
             "reasoning_limit": desired_reasoning if active else None,
@@ -11518,38 +11562,36 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None) -> Dict[str, Any]:
             "activation_hint": ("Jack Defaults disables Dynamic Reasoning for this agent below 32,000 loaded tokens. "
                                 "Increase working context or disable Jack Defaults and enable custom rolling."
                                 if below_agent_minimum else hint if rolling and not active else None),
-            "accounting": "estimated; backend usage reconciled when supplied",
-            "scope": "kernel request and authenticated tool-checkpoint continuations"}
+            "accounting": "backend usage authoritative; byte estimates diagnostic only",
+            "scope": "per authenticated logical inference; retries retain allowance",
+            "active_means": "rolling eligible; stage-specific wire controls and transfer accounting separately required"}
 
 
 class GenerationBudgetMonitor:
-    """One host-owned turn meter; retained across authenticated tool checkpoints.
-
-    The streaming fallback counts UTF-8 bytes cumulatively. Per-inference backend
-    usage replaces (rather than adds to) the corresponding estimated charge.
-    """
+    """Host-owned logical inference ledger; the next checkpoint owns a fresh one."""
 
     def __init__(self):
+        self.stage_key = None
+        self.thinking = None
         self.context = None
         self.model = None
         self.reasoning_limit = None
         self.combined_limit = None
         self.logical_limit = 0
+        self.adaptive = False
         self._policy_resolved = False
         self.bytes = {"reasoning": 0, "output": 0}
-        self._adjustment = {"reasoning": 0, "output": 0}
-        self._start = dict(self.bytes)
+        self.accounting = AttemptAccounting()
+        self.applied_cap = None
 
     def configure(self, cfg: Any, backend: Any, model: Any = None) -> None:
-        status = _dynamic_reasoning_status(cfg, backend)
+        status = _dynamic_reasoning_status(cfg, backend, stage_key=self.stage_key, thinking=self.thinking)
         identity = str(model or getattr(backend, "_resolved_model", "") or "")
-        # A previously inactive turn stays inactive even if its own generation
-        # establishes positive rolling evidence. New turns resolve afresh.
         if self._policy_resolved and self.context is None:
             return
         if not status["active"]:
             if self.context is not None:
-                raise RuntimeError("Dynamic Reasoning backend capacity/capability changed during a turn")
+                raise RuntimeError("Dynamic Reasoning backend capacity/capability changed during an inference")
             if identity:
                 self._policy_resolved = True
             return
@@ -11558,7 +11600,7 @@ class GenerationBudgetMonitor:
             if (self.context != status["loaded_context"]
                     or self.logical_limit != (status["logical_sequence_limit"] or 0)
                     or (self.model and identity and self.model != identity)):
-                raise RuntimeError("Dynamic Reasoning model/context changed during a turn")
+                raise RuntimeError("Dynamic Reasoning model/context changed during an inference")
             if identity and not self.model:
                 self.model = identity
             return
@@ -11566,60 +11608,82 @@ class GenerationBudgetMonitor:
         self.model = identity
         self.reasoning_limit = status["reasoning_limit"]
         self.combined_limit = status["combined_limit"]
+        self.adaptive = status["adaptive"]
         self.logical_limit = status["logical_sequence_limit"] or 0
 
-    def begin(self) -> None:
-        self._start = dict(self.bytes)
-
-    def used(self, kind: str) -> int:
-        return max(0, (self.bytes[kind] + 3) // 4 + self._adjustment[kind])
+    def begin(self, stage_key: Optional[str] = None, thinking: Optional[bool] = None,
+              *, new_operation: bool = False) -> None:
+        if new_operation or (stage_key is not None and stage_key != self.stage_key):
+            self.__init__()
+        if stage_key is not None:
+            self.stage_key = stage_key
+            self.thinking = thinking
+        self.applied_cap = None
+        self.accounting.begin()
 
     def remaining_total(self) -> Optional[int]:
-        if self.combined_limit is None:
-            return None
-        return max(0, self.combined_limit - self.used("reasoning") - self.used("output"))
+        return self.accounting.remaining_combined(self.combined_limit)
 
     def remaining_reasoning(self) -> Optional[int]:
-        if self.reasoning_limit is None:
-            return None
-        return max(0, min(self.reasoning_limit - self.used("reasoning"), self.remaining_total()))
-
-    def check(self) -> None:
-        if self.combined_limit is not None and self.used("reasoning") + self.used("output") > self.combined_limit:
-            raise GenerationBudgetExceeded("combined")
-        if self.reasoning_limit is not None and self.used("reasoning") > self.reasoning_limit:
-            raise GenerationBudgetExceeded("reasoning")
+        return self.accounting.remaining_reasoning(self.reasoning_limit)
 
     def observe(self, kind: str, text: str) -> None:
-        if kind not in self.bytes or not text:
-            return
-        self.bytes[kind] += len(str(text).encode("utf-8"))
-        self.check()
+        if kind in self.bytes and text:
+            self.bytes[kind] += len(str(text).encode("utf-8"))
 
     def reconcile(self, usage: Any) -> None:
-        if not isinstance(usage, dict) or self.combined_limit is None:
+        self.accounting.reconcile(usage)
+
+    def apply_request_limits(self, payload: Dict[str, Any], profile: StageProfile) -> None:
+        """Use only existing native controls; never interrupt on byte estimates.
+
+        Adaptive receiving-capacity measurement is not available yet. Until
+        measured, leave that stage's ordinary provider controls untouched.
+        A reasoning-enabled stage without a native numeric budget similarly
+        remains on its ordinary path. This is capability fallback, not a new
+        cognitive restriction or a claim of qualified full Dynamic Reasoning.
+        """
+        remaining = self.remaining_total()
+        if remaining is None or self.adaptive:
             return
-        completion = usage.get("completion_tokens")
-        if type(completion) is not int or completion <= 0:
+        kwargs = payload.get("chat_template_kwargs")
+        r = self.remaining_reasoning()
+        if profile.thinking:
+            if not isinstance(kwargs, dict) or type(kwargs.get("thinking_budget")) is not int or r is None:
+                return
+            if r == 0 and remaining > 0:
+                return
+        limit = request_extension_limit(remaining, self.context or 0, self.logical_limit)
+        if limit is None:
             return
-        details = usage.get("completion_tokens_details")
-        reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
-        estimates = {k: (self.bytes[k] + 3) // 4 - (self._start[k] + 3) // 4 for k in self.bytes}
-        if type(reasoning) is not int or not 0 <= reasoning <= completion:
-            reasoning = min(estimates["reasoning"], completion)
-        self._adjustment["reasoning"] += reasoning - estimates["reasoning"]
-        self._adjustment["output"] += completion - reasoning - estimates["output"]
-        self.check()
+        if limit <= 0:
+            raise GenerationBudgetExceeded("combined")
+        existing = payload.get("max_tokens")
+        if not (type(existing) is int and 0 < existing <= limit):
+            payload["max_tokens"] = limit
+            self.applied_cap = limit
+        if profile.thinking:
+            kwargs["thinking_budget"] = min(kwargs["thinking_budget"], r)
+
+    def exhausted(self, finish_reason: Any, usage: Any) -> bool:
+        count = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        return bool(self.applied_cap is not None and type(count) is int
+                    and count >= self.applied_cap
+                    and finish_reason in {"length", "max_tokens", "max_output_tokens"})
 
 
 _DYNAMIC_REASONING_TURN: contextvars.ContextVar[Optional[GenerationBudgetMonitor]] = contextvars.ContextVar(
     "jack_dynamic_reasoning_turn", default=None)
 
 
-def _dynamic_reasoning_meter(cfg: Any, backend: Any) -> GenerationBudgetMonitor:
+def _dynamic_reasoning_meter(cfg: Any, backend: Any, *,
+                             stage_key: Optional[str] = None, thinking: Optional[bool] = None,
+                             new_operation: bool = False) -> GenerationBudgetMonitor:
     meter = _DYNAMIC_REASONING_TURN.get()
     if meter is None:
         meter = GenerationBudgetMonitor()
+    if stage_key is not None:
+        meter.begin(stage_key, thinking, new_operation=new_operation)
     meter.configure(cfg, backend)
     return meter
 
@@ -12029,8 +12093,10 @@ class JackQwenKernel:
             stage_number=_runtime_activity_stage_number(stage_key),
             backend_request_active=True,
         )
-        nonstream_budget = _dynamic_reasoning_meter(self.cfg, self.backend)
-        nonstream_budget.begin()
+        nonstream_budget = _dynamic_reasoning_meter(
+            self.cfg, self.backend, stage_key=stage_key, thinking=profile.thinking,
+            new_operation=not same_stage_resume,
+        )
         try:
             data = await self.backend.chat(
                 messages=_tool_retry_request_view(history, rejected_tool_payload),
@@ -12060,6 +12126,9 @@ class JackQwenKernel:
                     nonstream_budget.observe("output", str(function.get("name") or ""))
                     nonstream_budget.observe("output", str(function.get("arguments") or ""))
         nonstream_budget.reconcile(data.get("usage"))
+        if nonstream_budget.exhausted(choice.get("finish_reason"), data.get("usage")):
+            raise GenerationBudgetExceeded("combined", partial_content=_content_to_text(msg.get("content")),
+                                           usage=dict(usage))
         if isinstance(msg.get("tool_calls"), list):
             msg["tool_calls"] = normalize_tool_calls_for_distribution(msg.get("tool_calls"))
         screened_proposal = _screen_private_tool_recovery(msg["tool_calls"]) if msg.get("tool_calls") else False
@@ -12249,6 +12318,7 @@ class JackQwenKernel:
                 _agentic_translated_guard_literal_tool_call(history, msg)
             if AGENTIC_MODE and self.cfg.agentic_final_review and stage_key == "extended_initial" and not _agentic_final_review_is_pending(history):
                 _agentic_begin_final_review(history, data)
+                nonstream_budget.__init__()
                 reviewed = await self._run_stage(
                     history, secondary_system, stage_key, usage,
                     tools=(None if AGENTIC_TRANSLATED_MODE else tools),
@@ -12467,8 +12537,10 @@ class JackQwenKernel:
                 shadow = None
             return None
 
-        budget = _dynamic_reasoning_meter(self.cfg, self.backend)
-        budget.begin()
+        budget = _dynamic_reasoning_meter(
+            self.cfg, self.backend, stage_key=stage_key, thinking=profile.thinking,
+            new_operation=not same_stage_resume,
+        )
         content_parts: List[str] = []
         reasoning_content_parts: List[str] = []
         reasoning_parts: List[str] = []
@@ -12694,6 +12766,9 @@ class JackQwenKernel:
             await self._activity_update(backend_request_active=False)
 
         budget.reconcile(budget_usage)
+        if not retry_loop and budget.exhausted(finish_reason, budget_usage):
+            partial = "" if stage_key in {"thesis", "debug_summary"} else "".join(content_parts)
+            raise GenerationBudgetExceeded("combined", partial_content=partial, usage=dict(usage))
         if retry_loop:
             # Diagnostic only; no assistant answer, tool or memory is committed.
             yield {"kind": "reasoning", "text": "\n[Failure - Loop Detected - Reasoning; retrying once]\n"}
@@ -13173,6 +13248,7 @@ class JackQwenKernel:
             and not _agentic_final_review_is_pending(history)
         ):
             _agentic_begin_final_review(history, data)
+            budget.__init__()
             yield {"kind": "reasoning", "text": ("\n[AGENTIC TRANSLATION — SAME TURN]\n" if AGENTIC_TRANSLATED_MODE else "\n[AGENTIC FINAL REVIEW — SAME TURN]\n")}
             try:
                 async with contextlib.aclosing(self._run_stage_streamed(
@@ -13953,7 +14029,9 @@ class JackQwenKernel:
         state = PendingToolResume(
             resume_id=f"jack-resume-{uuid.uuid4().hex}",
             tool_recovery=copy.deepcopy(_TOOL_RECOVERY_STATE.get()),
-            generation_budget=_DYNAMIC_REASONING_TURN.get(),
+            # The first authenticated result starts an independent inference.
+            # Replays of this checkpoint retain its own ledger.
+            generation_budget=GenerationBudgetMonitor(),
             stage_key=stage_key,
             history=copy.deepcopy(resume_history),
             secondary_system=secondary_system,
@@ -15469,10 +15547,9 @@ class JackQwenKernel:
         answer = ""
         try:
             profile = replace(STAGES[exc.stage_key], allow_tools=False)
-            meter = _dynamic_reasoning_meter(self.cfg, self.backend)
-            meter.begin()
-            if meter.remaining_total() == 0:
-                raise GenerationBudgetExceeded("combined")
+            meter = _dynamic_reasoning_meter(
+                self.cfg, self.backend, stage_key=exc.stage_key, thinking=profile.thinking,
+            )
             response = await self.backend.chat(
                 messages=self._tool_recovery_handoff_history(exc),
                 secondary_system=exc.secondary_system,
@@ -15525,10 +15602,9 @@ class JackQwenKernel:
         emitted = False
         try:
             profile = replace(STAGES[exc.stage_key], allow_tools=False)
-            meter = _dynamic_reasoning_meter(self.cfg, self.backend)
-            meter.begin()
-            if meter.remaining_total() == 0:
-                raise GenerationBudgetExceeded("combined")
+            meter = _dynamic_reasoning_meter(
+                self.cfg, self.backend, stage_key=exc.stage_key, thinking=profile.thinking,
+            )
             final_usage = None
             async with contextlib.aclosing(self.backend.chat_stream(
                 messages=self._tool_recovery_handoff_history(exc),
@@ -15593,10 +15669,11 @@ class JackQwenKernel:
                 usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             )
         except GenerationBudgetExceeded as exc:
+            _agentic_mark_stage1_failure(type(exc).__name__)
             LOG.warning("%s (nonstream)", exc)
             return KernelResult(
-                content=str(exc), tool_calls=None, finish_reason="stop",
-                usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                content=exc.public_content(), tool_calls=None, finish_reason="length",
+                usage=normalize_usage(exc.usage or {}),
             )
         finally:
             try:
@@ -15733,7 +15810,7 @@ class JackQwenKernel:
                 "object": "chat.completion.chunk",
                 "created": int(time.time()),
                 "model": self.cfg.virtual_model,
-                "choices": [{"index": 0, "delta": {"content": str(exc)}, "finish_reason": "stop"}],
+                "choices": [{"index": 0, "delta": {"content": exc.public_content()}, "finish_reason": "length"}],
             }
             yield ("data: " + json.dumps(failure) + "\n\n").encode("utf-8")
             yield b"data: [DONE]\n\n"
@@ -19006,9 +19083,9 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "backend_timeout_seconds": 1800.0,
     "dynamic_reasoning_defaults": True,
     "dynamic_reasoning_rolling": True,
-    "dynamic_reasoning_percent": 85,
-    "dynamic_reasoning_cap": 128000,
-    "dynamic_generation_percent": 175,
+    "dynamic_reasoning_percent": 100,
+    "dynamic_reasoning_cap": 0,
+    "dynamic_generation_percent": 150,
     "backend_rolling_confirmed": False,
     "backend_rolling_model": "",
     "backend_rolling_context": 0,
@@ -20057,7 +20134,14 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
         return f"{label} / rolling unsupported on current {family} implementation"
     minimum = _dynamic_reasoning_agent_min_context(cfg) if cfg.get("dynamic_reasoning_defaults", True) else 0
     minimum_label = f" / OFF below {minimum:,} loaded tokens" if minimum else ""
-    return f"{label} / {percent}% reasoning / {cap:,} max / {total}% combined / auto-resolve on connection{minimum_label}"
+    role, enabled = _dynamic_reasoning_stage(cfg)
+    if cfg.get("dynamic_reasoning_defaults", True) and role == "debug_investigation":
+        return f"{label} / 115% reasoning, 165% forensic / 100%, 150% reporter{minimum_label}"
+    if role in {"retired", "debug_intake", "memory"}:
+        return f"{label} / existing conventional policy"
+    cap_label = f" / {cap:,} custom max" if cap else ""
+    adaptive_label = " adaptive" if enabled and role in {"agentic_execute", "inspector_execute", "coder_execute"} else ""
+    return f"{label} / {percent if enabled else 0}%{adaptive_label} reasoning{cap_label} / {total}% combined / per inference{minimum_label}"
 
 
 def _qualify_rolling_cli(cfg: Dict[str, Any]) -> None:
@@ -20187,7 +20271,7 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
     while True:
         rolling, percent, cap, total = _dynamic_reasoning_policy(cfg)
         defaults = cfg.get("dynamic_reasoning_defaults", True)
-        print("\nDynamic Reasoning (cumulative per user turn; estimated tokens)")
+        print("\nDynamic Reasoning (per authenticated logical inference)")
         print("1) Jack Defaults: " + ("ON" if defaults else "OFF"))
         minimum = _dynamic_reasoning_agent_min_context(cfg) if defaults else 0
         rolling_label = ("AUTO (OFF below 32,000 loaded tokens)" if minimum
@@ -20195,10 +20279,20 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
                          else "ON" if rolling else "OFF")
         print("2) Rolling window: " + rolling_label + (" [locked]" if defaults else ""))
         locked = defaults or not rolling
+        role, enabled = _dynamic_reasoning_stage(cfg)
+        if defaults and role == "debug_investigation":
+            percent, total = 115, 165
         for number, label, value in ((3, "Reasoning percent", percent),
-                                     (4, "Maximum reasoning tokens", cap),
+                                     (4, "Optional custom reasoning cap (0 = none)", cap),
                                      (5, "Combined generation percent", total)):
-            print(f"{number}) {label}: " + (f"{value:,}" if rolling else "N/A") + (" [locked]" if locked else ""))
+            shown = "None" if number == 4 and value == 0 else f"{value:,}"
+            print(f"{number}) {label}: " + (shown if rolling else "N/A") + (" [locked]" if locked else ""))
+        if defaults and role == "debug_investigation":
+            print("Final reporter: 100% reasoning / 150% combined; intake unchanged.")
+        if defaults and role in {"agentic_execute", "inspector_execute", "coder_execute"}:
+            print("Adaptive execution when measured transfer capacity is available; memory unchanged.")
+        if not enabled:
+            print("Thinking remains OFF for the selected primary stage.")
         family = _rolling_backend_family(cfg)
         print("Jack resolves loaded capacity and rolling evidence where the backend exposes them.")
         if rolling:
@@ -20223,10 +20317,10 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
                 continue
             try:
                 value = int(raw)
-                if value <= 0:
+                if value < 0 or (value == 0 and choice != "4"):
                     raise ValueError()
             except ValueError:
-                print("Enter a positive integer; prior value retained.")
+                print("Enter a positive percentage or zero for no custom absolute cap; prior value retained.")
                 continue
             cfg[key] = value
         else:
@@ -20763,9 +20857,9 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_BACKEND_TIMEOUT_SECONDS": cfg["backend_timeout_seconds"],
         "JACK_DYNAMIC_REASONING_DEFAULTS": "1" if cfg.get("dynamic_reasoning_defaults", True) else "0",
         "JACK_DYNAMIC_REASONING_ROLLING": "1" if cfg.get("dynamic_reasoning_rolling", True) else "0",
-        "JACK_DYNAMIC_REASONING_PERCENT": cfg.get("dynamic_reasoning_percent", 85),
-        "JACK_DYNAMIC_REASONING_CAP": cfg.get("dynamic_reasoning_cap", 128000),
-        "JACK_DYNAMIC_GENERATION_PERCENT": cfg.get("dynamic_generation_percent", 175),
+        "JACK_DYNAMIC_REASONING_PERCENT": cfg.get("dynamic_reasoning_percent", 100),
+        "JACK_DYNAMIC_REASONING_CAP": cfg.get("dynamic_reasoning_cap", 0),
+        "JACK_DYNAMIC_GENERATION_PERCENT": cfg.get("dynamic_generation_percent", 150),
         "JACK_BACKEND_ROLLING_CONFIRMED": "1" if cfg.get("backend_rolling_confirmed", False) else "0",
         "JACK_BACKEND_ROLLING_MODEL": cfg.get("backend_rolling_model", ""),
         "JACK_BACKEND_ROLLING_CONTEXT": cfg.get("backend_rolling_context", 0),

@@ -132,3 +132,68 @@ class InferenceLedger:
                          budget_prevented_completion: bool) -> Optional[str]:
         """A reasoning limit alone does not imply task failure."""
         return MAX_OUTPUT if budget_prevented_completion and not natural_completion else None
+
+
+@dataclass
+class AttemptAccounting:
+    """Usage within a logical inference, including retries of that inference.
+
+    Bytes are diagnostic only. An attempted request with missing usage prevents
+    a reliable remaining extended allowance on retry; it never creates a new
+    allowance or a fabricated exhaustion event.
+    """
+    completion: int = 0
+    reasoning: int = 0
+    total_known: bool = True
+    reasoning_known: bool = True
+    started: bool = False
+    reconciled: bool = False
+    _prior_completion: int = 0
+    _prior_reasoning: int = 0
+
+    def begin(self) -> None:
+        if self.started and not self.reconciled:
+            self.total_known = self.reasoning_known = False
+        self.started = True
+        self.reconciled = False
+        self._prior_completion = self.completion
+        self._prior_reasoning = self.reasoning
+
+    def reconcile(self, usage) -> None:
+        if not self.started:
+            return
+        count = usage.get('completion_tokens') if isinstance(usage, dict) else None
+        if type(count) is not int or count < 0:
+            self.total_known = self.reasoning_known = False
+            return
+        details = usage.get('completion_tokens_details')
+        reasoning = details.get('reasoning_tokens') if isinstance(details, dict) else None
+        self.completion = self._prior_completion + count
+        if type(reasoning) is int and 0 <= reasoning <= count:
+            self.reasoning = self._prior_reasoning + reasoning
+        else:
+            self.reasoning_known = False
+        self.reconciled = True
+
+    def remaining_combined(self, limit: Optional[int]) -> Optional[int]:
+        return max(0, limit - self.completion) if limit is not None and self.total_known else None
+
+    def remaining_reasoning(self, limit: Optional[int]) -> Optional[int]:
+        return max(0, limit - self.reasoning) if limit is not None and self.reasoning_known else None
+
+
+def request_extension_limit(remaining: Optional[int], context: int, logical: int = 0) -> Optional[int]:
+    """Do not introduce a logical-cap reservation that cuts conventional X.
+
+    Exact rendered prompt admission is a separate backend capability. Until
+    available, use the conservative full-X logical reservation only when it
+    cannot reduce conventional generation. None means do not add a cap.
+    """
+    if remaining is None:
+        return None
+    if logical:
+        available = max(0, logical - context)
+        if available < context:
+            return None
+        return min(remaining, available)
+    return remaining
