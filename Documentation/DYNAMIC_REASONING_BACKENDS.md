@@ -123,3 +123,12 @@ Relevant upstream interfaces:
 - https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/llm/LLMPredictionFragment.ts
 
 Both probes always report qualification=false. A total token envelope plus a reasoning limit is not an independent output limit. Full activation requires exact channel-aware enforcement (including tool arguments, terminal events and cancellation), actual receiving projection, identity binding, bounded physical rolling, and conventional non-regression. No production backend adapter is activated by these scripts.
+
+
+### Independent output control: live boundary evidence
+
+The inspected llama.cpp OpenAI chat serializer reports aggregate completion usage, without a standard reasoning-token breakdown. Native raw completion token IDs are not automatically equivalent to parsed chat channel IDs. The diagnostic now samples actual chat stream selected-token metadata and reports missing or mixed channel records and total coverage. Total coverage alone does not prove channel attribution.
+
+The SDK diagnostic runs two reference predictions and two bounded cancellation attempts with the same 32-token nonreasoning target and different reasoning caps. It requests cancellation only when candidate selected-token records reach the target, collects terminal statistics, and reports observed overshoot, callback-to-settlement latency and missing or ambiguous evidence. Zero observed overshoot in two runs is not a hard server-side generation guarantee. Tool arguments, token splits, speculative decoding, delimiter ownership, terminal usage and sibling isolation remain qualification gates. The SDK's raw tool surface is not a substitute for Jack's governed tool execution. No production startup behavior is changed.
+
+Upstream source: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-task.cpp ; https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/llm/LLMPredictionFragment.ts . The live installed builds still require measurement.
