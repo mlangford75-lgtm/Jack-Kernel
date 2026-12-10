@@ -1,6 +1,6 @@
 # Dynamic Reasoning and Synthetic Tokens — backend integration
 
-**Design revision: December 10, 2026.** This guide reflects the governing Dynamic Reasoning and Synthetic Tokens architecture. The existing backend integration and agent-aware cutoff are retained. The new exact-token policy module was introduced in [0674dad8](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/0674dad885602064ca6315a07c94c88f98d4d717); runtime integration and live qualification are not complete. The target budgets below must not be mistaken for the behavior of the older cumulative-turn runtime.
+**Design revision: December 10, 2026.** This guide reflects the governing Dynamic Reasoning and Synthetic Tokens architecture. The existing backend integration and agent-aware cutoff are retained. The shared runtime now uses the independent v1.4 policy; production backend controls and live qualification are not complete. Obsolete pooled-budget policy and its tests have been removed.
 
 ## Governing contract
 
