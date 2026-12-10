@@ -355,7 +355,8 @@ def test_outer_release_failure_retires_only_owned_checkpoint(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("outcome", ["backend_rejection", "length", "complete"])
+@pytest.mark.parametrize("outcome", ["backend_rejection", "length", "complete",
+                                     "compaction_required", "max_context", "max_output"])
 def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeypatch, tmp_path, stream, outcome):
     import json
 
@@ -365,6 +366,8 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
                   backend_rolling_confirmed=True,
                   backend_rolling_model="test-model", backend_rolling_context=64)
     memory = "observations: " + "x" * 256
+    capacity_messages = {"compaction_required": k.COMPACTION_REQUIRED,
+                         "max_context": k.MAX_CONTEXT, "max_output": k.MAX_OUTPUT}
 
     class BudgetBackend:
         context_length = 64
@@ -382,6 +385,11 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
                 )
             if outcome == "backend_rejection":
                 raise k.HTTPException(status_code=502, detail="Backend rejected memory request")
+            if outcome in capacity_messages:
+                raise k.GenerationBudgetExceeded(
+                    "output" if outcome == "max_output" else "admission",
+                    message=capacity_messages[outcome], partial_content="uncommitted memory",
+                )
             # Rolling attestation is not independent qualification. The output
             # exceeds a byte estimate of the configured allowance, but an
             # ordinary natural completion must still commit useful memory.
@@ -425,8 +433,12 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
             assert memory in content and "exact frozen A1" in content
             assert "MEMORY NOT PRODUCED" not in reasoning
         else:
-            assert content == "exact frozen A1"
+            expected = "exact frozen A1"
+            if outcome in capacity_messages:
+                expected += "\n\n" + capacity_messages[outcome]
+            assert content == expected
             assert "MEMORY NOT PRODUCED" in reasoning
+            assert "uncommitted memory" not in content
         assert backend.calls == 2
 
     asyncio.run(exercise())

@@ -423,3 +423,63 @@ def discover_qualified_budget_controls(cfg, backend=None) -> Optional[QualifiedB
     qualification from advertised fields, a server name or rolling evidence.
     """
     return None
+
+
+
+async def measure_llamacpp_rendered_tokens(client, endpoint, payload, *,
+                                          headers, add_special: bool,
+                                          parse_special: bool = True) -> Optional[int]:
+    """Count native token IDs of the actual text-chat wire request.
+
+    The adapter must qualify renderer equivalence, tokenizer switches,
+    runtime identity and additional admission overhead. No inference,
+    request mutation, approximate counts or redirects.
+    """
+    from copy import deepcopy
+    from urllib.parse import urlsplit, urlunsplit
+    import httpx
+
+    if type(add_special) is not bool or type(parse_special) is not bool:
+        raise ValueError("Native tokenizer flags must be explicit booleans")
+    url = urlsplit(endpoint.rstrip("/"))
+    if (url.scheme not in {"http", "https"} or not url.hostname or url.username
+            or url.password or url.query or url.fragment or not url.path.endswith("/v1")):
+        raise ValueError("Expected an explicit OpenAI-compatible /v1 endpoint")
+    root = urlunsplit((url.scheme, url.netloc, url.path[:-3], "", ""))
+    if not isinstance(payload, dict):
+        return None
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    for message in messages:
+        if not isinstance(message, dict):
+            return None
+        content = message.get("content")
+        if content is None or isinstance(content, str):
+            continue
+        if not isinstance(content, list) or not all(
+            isinstance(part, dict) and part.get("type") == "text"
+            and isinstance(part.get("text"), str) for part in content
+        ):
+            return None
+    try:
+        response = await client.post(root + "/apply-template", json=deepcopy(payload),
+                                     headers=headers, follow_redirects=False)
+        response.raise_for_status()
+        rendered = response.json()
+        prompt = rendered.get("prompt") if isinstance(rendered, dict) else None
+        if not isinstance(prompt, str):
+            return None
+        response = await client.post(
+            root + "/tokenize", headers=headers, follow_redirects=False,
+            json={"content": prompt, "add_special": add_special,
+                  "parse_special": parse_special, "with_pieces": False},
+        )
+        response.raise_for_status()
+        result = response.json()
+        ids = result.get("tokens") if isinstance(result, dict) else None
+        if not isinstance(ids, list) or not all(type(token) is int and token >= 0 for token in ids):
+            return None
+        return len(ids)
+    except (httpx.HTTPError, ValueError, TypeError):
+        return None

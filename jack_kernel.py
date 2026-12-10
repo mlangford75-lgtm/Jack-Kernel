@@ -12627,7 +12627,7 @@ class JackQwenKernel:
 
         budget = _dynamic_reasoning_meter(
             self.cfg, self.backend, stage_key=stage_key, thinking=profile.thinking,
-            new_operation=not same_stage_resume,
+            new_operation=not same_stage_resume and not loop_retry_depth,
         )
         content_parts: List[str] = []
         reasoning_content_parts: List[str] = []
@@ -14632,9 +14632,10 @@ class JackQwenKernel:
         )
 
     def _agentic_degraded_result(
-        self, history: List[Dict[str, Any]], usage: Dict[str, int], frozen_stage1_answer: str, reason: str
+        self, history: List[Dict[str, Any]], usage: Dict[str, int], frozen_stage1_answer: str, reason: str,
+        *, capacity_notice: Optional[str] = None,
     ) -> KernelResult:
-        """Preserve exact frozen A1 when zero-authority semantic consolidation cannot complete."""
+        """Preserve exact frozen A1; append only a host-classified capacity notice."""
         _discard_agentic_stage1_forensic_snapshot(history)
         _agentic_forensic_fail_memory(history, reason)
         _coder_preserve_goal_artifact(history)
@@ -14650,8 +14651,11 @@ class JackQwenKernel:
         _agentic_finish_delayed_one_hop(history)
         history.clear()
         LOG.warning("Agentic degraded commit: exact frozen A1 preserved without distilled memory: %s", reason)
+        public_answer = frozen_stage1_answer
+        if capacity_notice in {MAX_OUTPUT, COMPACTION_REQUIRED, MAX_CONTEXT}:
+            public_answer += "\n\n" + capacity_notice
         return KernelResult(
-            content=frozen_stage1_answer,
+            content=public_answer,
             tool_calls=None,
             finish_reason="stop",
             usage=normalize_usage(dict(usage)),
@@ -15080,7 +15084,10 @@ class JackQwenKernel:
                 if terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt):
                     raise
                 detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
-                completed = self._agentic_degraded_result(history, usage, frozen_stage1_answer, detail)
+                completed = self._agentic_degraded_result(
+                    history, usage, frozen_stage1_answer, detail,
+                    capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
+                )
             await self._retire_pending_tool_resume(state)
             return completed
 
@@ -15164,7 +15171,10 @@ class JackQwenKernel:
             if terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt):
                 raise
             detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
-            return self._agentic_degraded_result(history, usage, frozen_answer, detail)
+            return self._agentic_degraded_result(
+                history, usage, frozen_answer, detail,
+                capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
+            )
 
     async def _prepare_commit(
         self, request_body: Dict[str, Any]
@@ -15299,7 +15309,10 @@ class JackQwenKernel:
                 if terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt):
                     raise
                 detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
-                return self._agentic_degraded_result(history, usage, frozen_stage1_answer, detail)
+                return self._agentic_degraded_result(
+                    history, usage, frozen_stage1_answer, detail,
+                    capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
+                )
 
         if CODE_DEBUGGING_MODE:
             pending_durability_run = _debugging_pending_durability_run_for_request(
@@ -16418,7 +16431,10 @@ class JackQwenKernel:
                             # An interrupted Stage 2 never commits M. Explicitly
                             # mark memory failure and deliver byte-exact frozen A1.
                             detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
-                            degraded = self._agentic_degraded_result(history, usage, agentic_frozen_stage1_answer, detail)
+                            degraded = self._agentic_degraded_result(
+                                history, usage, agentic_frozen_stage1_answer, detail,
+                                capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
+                            )
                             if pending_state is not None:
                                 await self._retire_pending_tool_resume(pending_state)
                             yield event({"reasoning_content": "\n" + (degraded.reasoning_content or "") + "\n"})
@@ -16599,14 +16615,15 @@ class JackQwenKernel:
                         _agentic_finish_delayed_one_hop(history)
                         history.clear()
                 except Exception as exc:
-                    if isinstance(exc, GenerationBudgetExceeded) or (
-                        terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt)
-                    ):
+                    if terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt):
                         raise
                     if agentic_frozen_stage1_answer is None:
                         raise
                     detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
-                    degraded = self._agentic_degraded_result(history, usage, agentic_frozen_stage1_answer, detail)
+                    degraded = self._agentic_degraded_result(
+                        history, usage, agentic_frozen_stage1_answer, detail,
+                        capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
+                    )
                     if pending_state is not None:
                         await self._retire_pending_tool_resume(pending_state)
                     yield event({"reasoning_content": "\n" + (degraded.reasoning_content or "") + "\n"})

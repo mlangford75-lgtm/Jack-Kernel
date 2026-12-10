@@ -91,3 +91,47 @@ def test_native_probe_distinguishes_channel_usage_from_acceptance():
     assert assess([small, summarize_completion(result(None, 100), 64)]) == "missing_channel_usage"
     assert assess([summarize_completion(result(16, 16, ""), 16), large]) == "inconclusive"
     assert assess([small, summarize_completion(result(16, 100), 64)]) == "inconclusive"
+
+
+
+def test_llamacpp_native_renderer_preserves_actual_chat_payload():
+    import asyncio
+    import copy
+    import json
+    import httpx
+    from jack_dynamic_reasoning import measure_llamacpp_rendered_tokens
+    payload = {
+        "model": "loaded-model", "stream": True,
+        "messages": [{"role": "user", "content": "inspect"},
+                     {"role": "assistant", "content": None, "tool_calls": [
+                         {"id": "call", "type": "function",
+                          "function": {"name": "read", "arguments": '{"path":"report"}'}}
+                     ]}, {"role": "tool", "tool_call_id": "call", "content": "evidence"}],
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+        "chat_template_kwargs": {"enable_thinking": True, "preserve_thinking": True},
+    }
+    original = copy.deepcopy(payload)
+    calls = []
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.url.host == "127.0.0.1"
+        assert request.headers.get("authorization") == "Bearer synthetic-test"
+        body = json.loads(request.content)
+        if request.url.path == "/apply-template":
+            assert body == original
+            return httpx.Response(200, json={"prompt": "rendered text"})
+        assert request.url.path == "/tokenize"
+        assert body == {"content": "rendered text", "add_special": True,
+                        "parse_special": True, "with_pieces": False}
+        return httpx.Response(200, json={"tokens": [10, 11, 12]})
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            args = {"headers": {"Authorization": "Bearer synthetic-test"}, "add_special": True}
+            assert await measure_llamacpp_rendered_tokens(
+                client, "http://127.0.0.1:8080/v1", payload, **args) == 3
+            media = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "example"}}]}]}
+            assert await measure_llamacpp_rendered_tokens(
+                client, "http://127.0.0.1:8080/v1", media, **args) is None
+        assert payload == original
+        assert calls == ["/apply-template", "/tokenize"]
+    asyncio.run(exercise())
