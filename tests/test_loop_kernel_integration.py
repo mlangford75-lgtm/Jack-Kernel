@@ -355,13 +355,16 @@ def test_outer_release_failure_retires_only_owned_checkpoint(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["reasoning", "output"])
-def test_agentic_stage2_budget_preserves_frozen_answer(monkeypatch, tmp_path, stream, kind):
+@pytest.mark.parametrize("outcome", ["backend_rejection", "length", "complete"])
+def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeypatch, tmp_path, stream, outcome):
+    import json
+
     k = load(monkeypatch, tmp_path, mode="Local Agentic (Preserve Thinking)", enabled=False)
     cfg = replace(k.CFG, dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=True,
                   dynamic_reasoning_percent=100, dynamic_reasoning_cap=64,
                   dynamic_generation_percent=100, backend_rolling_confirmed=True,
                   backend_rolling_model="test-model", backend_rolling_context=64)
+    memory = "observations: " + "x" * 256
 
     class BudgetBackend:
         context_length = 64
@@ -369,20 +372,33 @@ def test_agentic_stage2_budget_preserves_frozen_answer(monkeypatch, tmp_path, st
         calls = 0
         closed = 0
 
-        def message(self):
+        def completion(self):
             self.calls += 1
             if self.calls == 1:
-                return {"reasoning_content": "healthy reasoning", "content": "exact frozen A1"}
-            return {"reasoning_content" if kind == "reasoning" else "content": "x" * 256}
+                return (
+                    {"reasoning_content": "healthy reasoning", "content": "exact frozen A1"},
+                    "stop", {"completion_tokens": 8, "completion_tokens_details": {"reasoning_tokens": 4}},
+                )
+            if outcome == "backend_rejection":
+                raise k.HTTPException(status_code=502, detail="Backend rejected memory request")
+            # The output's byte estimate exceeds the obsolete 64-token shared
+            # budget. Natural completion must still commit useful memory.
+            # Actual length termination, however, must never commit it.
+            return (
+                {"content": memory}, "length" if outcome == "length" else "stop",
+                {"completion_tokens": 60, "completion_tokens_details": {"reasoning_tokens": 0}},
+            )
 
         async def chat(self, **kwargs):
-            return {"choices": [{"message": {"role": "assistant", **self.message()},
-                                 "finish_reason": "stop"}], "usage": {}}
+            message, finish, usage = self.completion()
+            return {"choices": [{"message": {"role": "assistant", **message},
+                                 "finish_reason": finish}], "usage": usage}
 
         async def chat_stream(self, **kwargs):
             try:
-                yield {"choices": [{"delta": self.message(), "finish_reason": None}]}
-                yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+                message, finish, usage = self.completion()
+                yield {"choices": [{"delta": message, "finish_reason": None}]}
+                yield {"choices": [{"delta": {}, "finish_reason": finish}], "usage": usage}
             finally:
                 self.closed += 1
 
@@ -393,14 +409,22 @@ def test_agentic_stage2_budget_preserves_frozen_answer(monkeypatch, tmp_path, st
     async def exercise():
         if stream:
             wire = b"".join([chunk async for chunk in kernel.stream(request)]).decode()
-            assert "exact frozen A1" in wire
-            assert "MEMORY NOT PRODUCED" in wire
+            chunks = [json.loads(line[6:]) for line in wire.splitlines()
+                      if line.startswith("data: ") and line != "data: [DONE]"]
+            choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+            content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+            reasoning = "".join(choice.get("delta", {}).get("reasoning_content") or "" for choice in choices)
             assert "data: [DONE]" in wire
             assert backend.closed == 2
         else:
             result = await kernel.run(request)
-            assert result.content == "exact frozen A1"
-            assert "MEMORY NOT PRODUCED" in result.reasoning_content
+            content, reasoning = result.content, result.reasoning_content or ""
+        if outcome == "complete":
+            assert memory in content and "exact frozen A1" in content
+            assert "MEMORY NOT PRODUCED" not in reasoning
+        else:
+            assert content == "exact frozen A1"
+            assert "MEMORY NOT PRODUCED" in reasoning
         assert backend.calls == 2
 
     asyncio.run(exercise())

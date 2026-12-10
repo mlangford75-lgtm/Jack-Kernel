@@ -11679,11 +11679,19 @@ _DYNAMIC_REASONING_TURN: contextvars.ContextVar[Optional[GenerationBudgetMonitor
 def _dynamic_reasoning_meter(cfg: Any, backend: Any, *,
                              stage_key: Optional[str] = None, thinking: Optional[bool] = None,
                              new_operation: bool = False) -> GenerationBudgetMonitor:
-    meter = _DYNAMIC_REASONING_TURN.get()
-    if meter is None:
+    previous = _DYNAMIC_REASONING_TURN.get()
+    meter = previous
+    if (meter is None or new_operation
+            or (stage_key is not None and meter.stage_key is not None
+                and meter.stage_key != stage_key)):
         meter = GenerationBudgetMonitor()
+        # A checkpoint may still own the preceding inference's ledger. Never
+        # clear that object in place when dispatch advances to another operation.
+        # Direct helper calls outside a request remain unscoped.
+        if previous is not None:
+            _DYNAMIC_REASONING_TURN.set(meter)
     if stage_key is not None:
-        meter.begin(stage_key, thinking, new_operation=new_operation)
+        meter.begin(stage_key, thinking)
     meter.configure(cfg, backend)
     return meter
 
@@ -12112,8 +12120,8 @@ class JackQwenKernel:
         msg = choice.get("message") or {}
         if choice.get("finish_reason") in ("STOP", "end_turn"):
             choice["finish_reason"] = "stop"
-        # Nonstream entrypoints cannot interrupt mid-generation; reject an
-        # over-budget result before it can commit or release tool calls.
+        # Preserve nonstream work. Byte observations are diagnostic, and only
+        # an actual backend stop attributable to our cap is an exhaustion.
         nonstream_budget.observe(
             "reasoning",
             msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking") or "",
@@ -12318,7 +12326,8 @@ class JackQwenKernel:
                 _agentic_translated_guard_literal_tool_call(history, msg)
             if AGENTIC_MODE and self.cfg.agentic_final_review and stage_key == "extended_initial" and not _agentic_final_review_is_pending(history):
                 _agentic_begin_final_review(history, data)
-                nonstream_budget.__init__()
+                if _DYNAMIC_REASONING_TURN.get() is not None:
+                    _DYNAMIC_REASONING_TURN.set(GenerationBudgetMonitor())
                 reviewed = await self._run_stage(
                     history, secondary_system, stage_key, usage,
                     tools=(None if AGENTIC_TRANSLATED_MODE else tools),
@@ -13248,7 +13257,8 @@ class JackQwenKernel:
             and not _agentic_final_review_is_pending(history)
         ):
             _agentic_begin_final_review(history, data)
-            budget.__init__()
+            if _DYNAMIC_REASONING_TURN.get() is not None:
+                _DYNAMIC_REASONING_TURN.set(GenerationBudgetMonitor())
             yield {"kind": "reasoning", "text": ("\n[AGENTIC TRANSLATION — SAME TURN]\n" if AGENTIC_TRANSLATED_MODE else "\n[AGENTIC FINAL REVIEW — SAME TURN]\n")}
             try:
                 async with contextlib.aclosing(self._run_stage_streamed(

@@ -70,8 +70,11 @@ def test_logical_inference_meter_and_retry_lifecycle(k):
         assert m.remaining_total() == 0
         with pytest.raises(RuntimeError, match="changed"):
             m.configure(cfg, SimpleNamespace(context_length=21))
+        consumed = m
         m = k._dynamic_reasoning_meter(cfg, backend, stage_key="thesis", thinking=True, new_operation=True)
         assert m.remaining_total() == 30
+        assert m is not consumed and consumed.remaining_total() == 0
+        assert k._DYNAMIC_REASONING_TURN.get() is m
         successor = k.GenerationBudgetMonitor()
         successor.begin("thesis", True)
         successor.configure(cfg, backend)
@@ -329,3 +332,29 @@ def test_agent_cutoff_adapts_between_turns(k):
     assert new_turn.remaining_total() == 96000
     assert "OFF below 32,000 loaded tokens" in k._dynamic_reasoning_display(
         dict(k.CLI_DEFAULTS, reasoning_level="agentic", agentic_profile="coder"))
+
+
+def test_stage_transition_does_not_replenish_checkpoint_ledger(k):
+    cfg = replace(k.CFG, reasoning_level="agentic", agentic_profile="balanced",
+                  dynamic_reasoning_defaults=False, backend_rolling_confirmed=True,
+                  backend_rolling_model="test-model", backend_rolling_context=64000)
+    backend = SimpleNamespace(context_length=64000, _resolved_model="test-model")
+    checkpoint = k.GenerationBudgetMonitor()
+    token = k._DYNAMIC_REASONING_TURN.set(checkpoint)
+    try:
+        stage1 = k._dynamic_reasoning_meter(cfg, backend, stage_key="extended_initial", thinking=True)
+        assert stage1 is checkpoint
+        stage1.reconcile({"completion_tokens": 1000, "completion_tokens_details": {"reasoning_tokens": 700}})
+        remaining = stage1.remaining_total()
+        memory = k._dynamic_reasoning_meter(cfg, backend, stage_key="extended_reflection", thinking=False)
+        assert memory is not checkpoint
+        assert memory.remaining_total() is None
+        assert checkpoint.remaining_total() == remaining
+        assert checkpoint.stage_key == "extended_initial"
+        # An authenticated transport retry restoring the old checkpoint still
+        # sees the original consumption, even after another stage was dispatched.
+        k._DYNAMIC_REASONING_TURN.set(checkpoint)
+        retry = k._dynamic_reasoning_meter(cfg, backend, stage_key="extended_initial", thinking=True)
+        assert retry is checkpoint and retry.remaining_total() == remaining
+    finally:
+        k._DYNAMIC_REASONING_TURN.reset(token)
