@@ -5,7 +5,9 @@ inference scheduling. Callers must authenticate operation and stage identities,
 measure rendered requests with the selected backend's accounting, and qualify
 rolling and stream boundaries before activating any extended allowance.
 """
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
+import json
 from typing import Optional
 
 MAX_OUTPUT = "Jack Kernel Message: Max Output Tokens"
@@ -346,3 +348,78 @@ def startup_dynamic_reasoning_choice(current: Optional[QualificationIdentity],
     except EOFError:
         return False
     return answer in {"", "y", "yes"}
+
+
+def qualification_fingerprint(identity: QualificationIdentity) -> str:
+    """Launch consent belongs to the exact qualified configuration."""
+    raw = json.dumps(asdict(identity), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class RequestMeasurement:
+    """Exact remaining conventional and receiving capacities for this request."""
+    rendered_input: int
+    conventional_reasoning: int
+    conventional_output: int
+    transferable_reasoning: Optional[int] = None
+    without_retained_output: Optional[int] = None
+
+    def __post_init__(self):
+        for name in ("rendered_input", "conventional_reasoning", "conventional_output"):
+            _count(getattr(self, name), name)
+        for name in ("transferable_reasoning", "without_retained_output"):
+            value = getattr(self, name)
+            if value is not None:
+                _count(value, name)
+
+
+def independent_request_budget(budget: IndependentBudget, measurement: RequestMeasurement,
+                               *, reasoning_remaining: int, output_remaining: int,
+                               logical_limit: int = 0) -> Optional[IndependentBudget]:
+    """Never pool the channels or reduce protected conventional capacity."""
+    r = _count(reasoning_remaining, "remaining reasoning")
+    o = _count(output_remaining, "remaining output")
+    logical = _count(logical_limit, "logical limit")
+    if r > budget.reasoning or o > budget.output:
+        raise ValueError("remaining allowances exceed nominal ceilings")
+    if o < measurement.conventional_output or r < measurement.conventional_reasoning:
+        return None
+    if budget.adaptive:
+        r = protected_adaptive_reasoning(r, measurement.conventional_reasoning,
+                                         measurement.transferable_reasoning)
+        if r is None:
+            return None
+    if logical and measurement.rendered_input + r + o > logical:
+        return None
+    return IndependentBudget(r, o, budget.adaptive)
+
+
+@dataclass(frozen=True)
+class QualifiedBudgetControls:
+    """Host-owned adapter for fully qualified independent native controls.
+
+    Async measure(payload, stage, history, budget) returns RequestMeasurement
+    or None; encode(payload, budget) returns independently enforced parameters.
+    Adapters must independently qualify actual rendered input, reasoning to
+    output transition, output cap, token accounting, rolling and identity.
+    The transport envelope alone is not independent enforcement.
+    """
+    current: QualificationIdentity
+    qualification: BackendQualification
+    measure: object
+    encode: object
+
+    def qualified(self) -> bool:
+        return (isinstance(self.current, QualificationIdentity)
+                and isinstance(self.qualification, BackendQualification)
+                and not self.qualification.missing(self.current)
+                and callable(self.measure) and callable(self.encode))
+
+
+def discover_qualified_budget_controls(cfg, backend=None) -> Optional[QualifiedBudgetControls]:
+    """Host adapter discovery point. No current generic HTTP transport is
+    live-qualified for independent output enforcement. Do not manufacture
+    qualification from advertised fields, a server name or rolling evidence.
+    """
+    return None

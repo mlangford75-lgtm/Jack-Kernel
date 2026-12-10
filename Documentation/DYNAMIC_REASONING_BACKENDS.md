@@ -21,27 +21,26 @@ Below 32,000 loaded tokens, the listed staged agents use conventional inference 
 
 The existing custom override (Jack Defaults OFF, custom rolling ON) remains available for smaller-context experiments. It does not bypass capability, security or qualification checks. Unknown X is unverified. The cutoff disables Jack's extended budget policy, not server-managed rolling itself. Resolve capacity at task boundaries and do not silently change a live operation's allowance. 64,000 is a recommended primary qualification capacity, not another enforced minimum. Existing health status `below_agent_context_minimum` identifies the cutoff.
 
-## Governing default budgets (target architecture)
+## Governing default budgets (v1.4)
 
-| Operation | Reasoning ceiling | Generation ceiling |
+| Operation | Reasoning ceiling | Independent output ceiling |
 |---|---|---|
-| Native X-High / Medium / Low | 100% X | 150% X combined |
-| Native Off | OFF | 150% X non-reasoning |
-| Agentic / Inspector Flash | OFF | 150% X combined |
-| Agentic / Inspector Balanced and Thorough, Stage 1 | Adaptive up to 100% X | 150% X combined |
-| Architect Flash | OFF | 150% X combined |
-| Architect Balanced / Thorough | 100% X | 150% X combined |
-| Coder execution, all profiles | Adaptive up to 100% X | 150% X combined |
-| Existing memory operations | Unchanged | Unchanged |
-| Debugger diagnostic intake | Unchanged | Unchanged |
-| Debugger forensic passes 1–5 | 115% X | 165% X combined |
-| Debugger final report | 100% X | 150% X combined |
-| One-Shot Max intermediate | 100% X | 150% X combined |
-| One-Shot Max final | 100% X | Independent 190% X final answer |
+| Native X-High / Medium / Low | 99% X | 110% X |
+| Native Off | OFF | 110% X |
+| Agentic / Inspector Flash | OFF | 110% X |
+| Agentic / Inspector Balanced and Thorough, Stage 1 | Adaptive up to 99% X | 110% X |
+| Architect Flash | OFF | 75% X |
+| Architect Balanced / Thorough / One-Shot Max | 99% X | 75% X |
+| Memory-bearing Coder execution | Adaptive up to 99% X | 110% X |
+| Coder One-Shot Max execution | 99% X | 110% X |
+| Cognitive memory | OFF / 99% X according to profile | 50% X |
+| Deterministic memory / Debugger intake | Unchanged | Unchanged |
+| Debugger forensic passes 1–5 (provisional) | 115% X | 50% X |
+| Debugger final report | 99% X | 110% X |
 
-One-Shot Max's theoretical final-inference maximum is 290% X, not a pooled cap. Every new user-origin request starts fresh; authenticated same-task tool continuations preserve context. No new universal absolute reasoning ceiling applies. Existing thinking settings and memory-distillation budgets remain unchanged. Legitimate new inference operations receive independent allowances; retries and duplicate requests do not replenish them.
+One-Shot Max uses a reasoning Architect and Coder, no retrospective memory. The nominal aggregate is 383% X for one inference per stage, not a physical context or a pooled allowance. Every new user-origin request starts fresh; authenticated tool continuations preserve same-task context. No universal absolute cap. Independent allowances renew per legitimate inference, not retry or replay.
 
-Adaptive reasoning uses B_effective = min(B_R, max(B_X, B_T)), where B_R is nominal remaining reasoning, B_X the protected conventional allowance, and B_T measured remaining transfer capacity after known evidence and accumulated reasoning. Agentic/Inspector memory excludes the final answer; Coder memory includes it. Unknown transfer capacity must not be guessed. Preserve conventional work, exact stage projections, and useful completed outputs.
+Adaptive reasoning uses B_effective = min(B_R, max(B_X, B_T)), with nominal remaining reasoning, protected conventional allowance, and exact remaining receiving capacity. Agentic/Inspector memory excludes final answer; Coder memory includes it. Unknown transfer capacity uses conventional inference. Do not reserve speculative output, alter prompts, or truncate evidence.
 
 ## All 15 investigated inference servers
 
@@ -71,9 +70,9 @@ Six have documented native or engine-level mechanisms, five have conditional pat
 
 Existing LM Studio, Ollama, Jan and llama.cpp profiles remain unchanged. Other named choices use the existing Custom OpenAI-compatible transport and the operator's exact endpoint. Do not launch a second server, change upstream configuration or route credentials to another host. Standard wire is the initial setting; native template controls need separate qualification.
 
-When discovery cannot establish X, specify the actual working context under Advanced. For cyclic servers establish an independent logical sequence ceiling L. A rendered prompt of P tokens and logical limit L permit at most L − P generated tokens under that sequence contract. The current runtime conservatively reserves one working window for input when applying its logical request cap; exact rendered admission is a target integration requirement, not a completed feature. Never assume rolling decode establishes oversized prefill support.
+When discovery cannot establish X, specify the actual working context under Advanced. For cyclic servers establish an independent logical sequence ceiling L. A rendered prompt of P tokens and logical limit L permit at most L − P generated tokens under that sequence contract. The v1.4 runtime requires exact rendered admission and a qualified independent-control adapter. It no longer uses a one-window speculative reservation to enforce a pooled cap. Never assume rolling decode establishes oversized prefill support.
 
-The existing optional Dynamic Reasoning > Q boundary probe uses a small loaded context (up to 8,192). Positive boundary crossing is evidence only for the exact endpoint, loaded configuration, model and transport. Manual attestation should follow live qualification. Verify independently that actual physical cache use is bounded. The probe does not establish all stage budgets, exact accounting, reasoning-to-output transition, tool continuity or One-Shot Max final-channel classification. Qualify below/at/above 32,000 and custom override, as well as larger contexts above 128,000.
+The existing optional Dynamic Reasoning > Q boundary probe uses a small loaded context (up to 8,192). Positive boundary crossing is evidence only for the exact endpoint, loaded configuration, model and transport. Manual attestation should follow live qualification. Verify independently that actual physical cache use is bounded. The probe does not establish independent stage budgets, exact accounting, reasoning-to-output transition, tool continuity or independent output enforcement. Qualify below/at/above 32,000 and custom override, as well as larger contexts above 128,000.
 
 For each supported backend:
 - Verify actual configured X, logical capacity, rendered input measurement and distinct reasoning/output accounting.
@@ -103,8 +102,8 @@ These are target computational notifications, not security incidents. No notice 
 
 The server inventory is carried forward from the December 8 assessment; this documentation revision does not assert new upstream verification or live test results.
 
-### One-Shot Max experimental runtime
+### Runtime status and launch consent
 
-The native single-task dispatch is selectable as `one-shot-max` (reasoning menu option 10). Fresh user requests project only the latest user message and the existing caller system contract; authenticated tool checkpoints preserve same-task context. A nonempty naturally terminated answer retires request-local history and any acquired checkpoint before the completion notice; length termination does not emit it. Explicit task cancellation retires an acquired checkpoint. Unrelated concurrent tasks and ordinary transport retry semantics remain unchanged. No Architect, memory stage, changed tool authority, or deletion of files or transcripts is introduced.
+Coder One-Shot Max uses the existing read-only Architect and independent Coder execution pipeline, with no retrospective memory request. Its reasoning and output allowances are independent. Fresh tasks do not inherit prior cognitive history; authenticated same-task tool checkpoints and durable forensic records retain their established authority and lifecycle.
 
-The approved independent 190% final-answer allowance remains a target, not an active wire cap. Generic OpenAI-compatible streams do not establish a separate final-answer budget boundary in advance. Health reports `awaiting_final_channel_qualification` for otherwise rolling-eligible One-Shot Max configurations; ordinary inference remains available, including below 32,000 loaded tokens. Abandoned checkpoints without a verified cancellation retain the existing expiry/authority lifecycle.
+Option 1 checks full host-qualified controls and asks "Enable Dynamic Reasoning? [Y/n]:" only for an eligible loaded configuration. Consent is transient and identity-bound. A rolling observation or operator attestation alone cannot activate the independent budget policy. No production transport currently has a completed independent-control adapter; the existing generic HTTP path therefore uses conventional inference. The runtime request hook and qualification contract are available for the priority backend integrations (LM Studio, llama.cpp, KoboldCpp, LocalAI, followed by vLLM, SGLang, MLX-LM). Live qualification and exact receiving projection measurements remain outstanding.
