@@ -197,3 +197,152 @@ def request_extension_limit(remaining: Optional[int], context: int, logical: int
             return None
         return min(remaining, available)
     return remaining
+
+
+# v1.4 independent policy. Legacy stage_budget/Budget and combined-only
+# runtime callers above remain during migration; they are not evidence of
+# v1.4 support. The transport envelope is never an output allowance.
+@dataclass(frozen=True)
+class IndependentBudget:
+    reasoning: int
+    output: int
+    adaptive: bool = False
+
+    def __post_init__(self):
+        _count(self.reasoning, "reasoning")
+        _count(self.output, "output")
+        if type(self.adaptive) is not bool:
+            raise ValueError("adaptive must be boolean")
+
+    @property
+    def transport_envelope(self) -> int:
+        return self.reasoning + self.output
+
+
+def independent_stage_budget(context: int, stage: str, *,
+                             thinking: bool = True) -> Optional[IndependentBudget]:
+    """v1.4 nominal allowances for host-owned stage identities.
+
+    The caller must preserve the existing profile's actual thinking switch,
+    validate conventional non-regression and qualify each required control.
+    No absolute ceiling, future-turn reservation, or shared output pool.
+    """
+    x = _count(context, "context")
+    if not x:
+        raise ValueError("context must be positive")
+    if type(thinking) is not bool:
+        raise ValueError("thinking must be boolean")
+    if stage in {"deterministic_memory", "debug_intake", "retired"}:
+        return None
+    adaptive = stage in {"agentic_execute", "inspector_execute", "coder_execute"}
+    if stage == "architect":
+        r, o = 99, 75
+    elif stage == "memory":
+        r, o = 99, 50
+    elif stage == "debug_investigation":
+        r, o = 115, 50
+    elif stage in {"native", "agentic_execute", "inspector_execute",
+                   "coder_execute", "one_shot_execute", "debug_report"}:
+        r, o = 99, 110
+    else:
+        raise ValueError(f"Unknown v1.4 stage: {stage}")
+    return IndependentBudget(x * r // 100 if thinking else 0,
+                             x * o // 100, adaptive and thinking)
+
+
+def protected_adaptive_reasoning(nominal_remaining: int,
+                                 conventional_remaining: int,
+                                 transferable_remaining: Optional[int]) -> Optional[int]:
+    """None requests the conventional path, never a fabricated exact cap."""
+    r = _count(nominal_remaining, "nominal remaining")
+    b = _count(conventional_remaining, "conventional remaining")
+    if transferable_remaining is None:
+        return None
+    t = _count(transferable_remaining, "transferable remaining")
+    if b > r:
+        return None
+    return min(r, max(b, t))
+
+
+def independent_remaining(accounting: AttemptAccounting,
+                          budget: IndependentBudget):
+    """Remaining R and O across retries, not a pooled token allowance.
+
+    Missing or ambiguous usage leaves the affected limits unknown. This
+    is accounting, not live streaming enforcement.
+    """
+    r = accounting.remaining_reasoning(budget.reasoning)
+    if not accounting.total_known or not accounting.reasoning_known:
+        return r, None
+    if not 0 <= accounting.reasoning <= accounting.completion:
+        return None, None
+    return r, max(0, budget.output - (accounting.completion - accounting.reasoning))
+
+
+@dataclass(frozen=True)
+class QualificationIdentity:
+    """Exact host-observed identity of the loaded inference configuration.
+
+    Do not populate unknown fields from guessed model names or advertised
+    context maxima. Transport changes require separate qualification.
+    """
+    endpoint: str
+    transport: str
+    server_build: str
+    runtime: str
+    model: str
+    chat_template: str
+    loaded_configuration: str
+    context: int
+
+    def __post_init__(self):
+        for name in ("endpoint", "transport", "server_build", "runtime",
+                     "model", "chat_template", "loaded_configuration"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Missing qualification identity: {name}")
+        if not _count(self.context, "context"):
+            raise ValueError("context must be positive")
+
+
+@dataclass(frozen=True)
+class BackendQualification:
+    """Host-owned qualification evidence, not backend self-attestation.
+
+    A true field requires observed qualification of that capability for
+    the exact identity. Merely accepting a request field is not a pass.
+    """
+    identity: QualificationIdentity
+    native_rolling: bool = False
+    per_request_reasoning: bool = False
+    reasoning_transition: bool = False
+    independent_output: bool = False
+    exact_token_accounting: bool = False
+    receiving_admission: bool = False
+
+    def missing(self, current: QualificationIdentity):
+        if self.identity != current:
+            return ("identity_changed",)
+        return tuple(name for name in (
+            "native_rolling", "per_request_reasoning", "reasoning_transition",
+            "independent_output", "exact_token_accounting", "receiving_admission"
+        ) if getattr(self, name) is not True)
+
+
+def startup_dynamic_reasoning_choice(current: Optional[QualificationIdentity],
+                                     qualification: Optional[BackendQualification],
+                                     ask) -> bool:
+    """Ask once for the current launch only, after full capability evidence.
+
+    Ordinary startup needs no expensive generation probe. Missing, stale or
+    partial evidence does not authorize extension. The caller must revalidate
+    the identity in the serving child and on configuration changes; this
+    choice neither persists defaults nor authorizes tool actions.
+    """
+    if current is None or qualification is None or qualification.missing(current):
+        return False
+    try:
+        answer = ask("Enable Dynamic Reasoning? [Y/n]: ").strip().lower()
+    except EOFError:
+        return False
+    return answer in {"", "y", "yes"}
