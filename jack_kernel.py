@@ -90,7 +90,7 @@ from jack_phase10_dynamic_authority import PendingAuthority, DynamicAuthorityUna
 from jack_cache_orchestrator import CacheDecision, CacheOrchestrator
 from jack_cache_prefix_diagnostics import CacheBytePrefixProbe
 from jack_stage1_cache_stability import Stage1CacheStabilizer
-from jack_dynamic_reasoning import (AttemptAccounting, MAX_OUTPUT, TASK_COMPLETE, stage_budget,
+from jack_dynamic_reasoning import (AttemptAccounting, MAX_OUTPUT, TASK_COMPLETE, stage_budget, independent_stage_budget,
                                     request_extension_limit)
 from jack_evidence_guard import (
     TOOL_RESUME_PROVENANCE_NOTE, checkpoint_retiring_failure, terminal_stream_failure,
@@ -1013,7 +1013,7 @@ REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
     "low": {"label": "Low (Disabled)", "mode": "native", "answer": "low", "disabled": True},
     "medium": {"label": "Medium", "mode": "native", "answer": "medium", "disabled": False},
     "x-high": {"label": "X-High (Default)", "mode": "native", "answer": "xhigh", "disabled": False},
-    "one-shot-max": {"label": "One-Shot Max", "mode": "native", "answer": "xhigh", "disabled": False},
+    "one-shot-max": {"label": "Coder One-Shot Max", "mode": "agentic", "answer": "xhigh", "pass1": "xhigh", "disabled": False},
     "ultra": {"label": "Ultra", "mode": "ultra_review", "answer": "xhigh", "disabled": False},
     # Preserve legacy TAS under its actual name rather than conflating it with Ultra.
     "deep-research": {
@@ -1114,6 +1114,8 @@ if _reasoning_level not in REASONING_PROFILES:
     raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep, or one-shot-max; low and Translator are unavailable")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
     raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon; Low: Disabled).")
+if _reasoning_level == "one-shot-max":
+    CFG = replace(CFG, agentic_profile="coder", coder_planner_profile="thorough")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
 
@@ -7505,20 +7507,25 @@ def _coder_stage_sequence(resume_stage_key: Optional[str], history: List[Dict[st
     if not AGENTIC_CODER_MODE:
         raise ForensicConflict("Coder phase routing requires the Coder profile")
     if resume_stage_key == "extended_reflection":
+        if _one_shot_max_enabled():
+            raise ForensicConflict("One-Shot Max has no retrospective memory stage")
         return [("extended_reflection", False)]
     if resume_stage_key == "coder_planner":
         if _coder_has_plan(history):
             raise ForensicConflict("Coder Planner inspection resume cannot repeat a committed spec")
-        return [("coder_planner", False), ("extended_initial", False), ("extended_reflection", False)]
+        return [("coder_planner", False), ("extended_initial", False)] + (
+            [] if _one_shot_max_enabled() else [("extended_reflection", False)])
     if resume_stage_key == "extended_initial":
         if not _coder_has_plan(history):
             raise ForensicConflict("Coder Executor tool resume missing original Planner evidence")
-        return [("extended_initial", False), ("extended_reflection", False)]
+        return [("extended_initial", False)] + (
+            [] if _one_shot_max_enabled() else [("extended_reflection", False)])
     if resume_stage_key is not None:
         raise ForensicConflict("Unexpected Coder resume stage")
     if _coder_has_plan(history):
         raise ForensicConflict("Coder Planner exists without an owned tool-resume checkpoint")
-    return [("coder_planner", False), ("extended_initial", False), ("extended_reflection", False)]
+    return [("coder_planner", False), ("extended_initial", False)] + (
+            [] if _one_shot_max_enabled() else [("extended_reflection", False)])
 
 def _coder_project_executor_request(stage_messages, source_view):
     """Use the real current U as the target; leave tool continuations untouched."""
@@ -7554,7 +7561,8 @@ def _one_shot_initial_history(messages: List[Dict[str, Any]]) -> List[Dict[str, 
     """Project only the new user request; tool resumes use their owned checkpoint."""
     for message in reversed(messages):
         if _jack_is_authentic_user_message(message):
-            return [dict(message)]
+            return [{key: copy.deepcopy(value) for key, value in message.items()
+                     if not (isinstance(key, str) and key.startswith("_jack_"))}]
     raise HTTPException(status_code=400, detail="One-Shot Max requires a user request")
 
 
@@ -11428,15 +11436,6 @@ class PreparedCommit:
     agentic_turn_id: Optional[str] = None
 
 
-def _one_shot_retire_answer(history: List[Dict[str, Any]], content: Any,
-                            finish_reason: Any) -> str:
-    """Retire the local task history after its checkpoint is settled."""
-    history.clear()
-    return ("\n\n" + TASK_COMPLETE
-            if finish_reason in {"stop", "STOP", "end_turn"} and _content_to_text(content).strip()
-            else "")
-
-
 class GenerationBudgetExceeded(RuntimeError):
     """Dynamic Reasoning exhaustion, not a security violation."""
 
@@ -11481,7 +11480,7 @@ def _dynamic_reasoning_agent_min_context(cfg: Any) -> int:
     normalized = str(level).strip().lower()
     key = _REASONING_LEVEL_ALIASES.get(normalized, normalized)
     mode = REASONING_PROFILES.get(key, {}).get("mode")
-    return 32000 if mode in {"agentic", "code_debugging"} else 0
+    return 32000 if key != "one-shot-max" and mode in {"agentic", "code_debugging"} else 0
 
 
 def _dynamic_reasoning_stage(cfg: Any, stage_key: Optional[str] = None,
@@ -11494,9 +11493,13 @@ def _dynamic_reasoning_stage(cfg: Any, stage_key: Optional[str] = None,
     mode = REASONING_PROFILES.get(level, {}).get("mode")
     agent = str(value("agentic_profile", "balanced")).lower()
     role, enabled = "retired", False
-    if mode == "native" and stage_key in {None, "thesis"}:
-        role = "one_shot_intermediate" if level == "one-shot-max" else "native"
-        enabled = level != "off"
+    if level == "one-shot-max":
+        if stage_key == "coder_planner":
+            role, enabled = "architect", True
+        elif stage_key in {None, "extended_initial"}:
+            role, enabled = "one_shot_execute", True
+    elif mode == "native" and stage_key in {None, "thesis"}:
+        role, enabled = "native", level != "off"
     elif mode == "agentic" and agent != "translated":
         if stage_key == "extended_reflection":
             role, enabled = "memory", False
@@ -11552,7 +11555,8 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None, *,
               else evidence if evidence in {"observed_native", "boundary_probe"}
               else "operator_confirmed" if manual else "unverified")
     role, enabled = _dynamic_reasoning_stage(cfg, stage_key, thinking)
-    nominal = stage_budget(context, role, thinking=enabled) if context else None
+    one_shot = str(value("reasoning_level", "")).lower() in {"one-shot-max", "one shot max", "one_shot_max"}
+    nominal = (None if one_shot else stage_budget(context, role, thinking=enabled)) if context else None
     if role == "debug_investigation" and defaults:
         percent, total = 115, 165
     if not enabled:
@@ -11569,16 +11573,12 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None, *,
             desired_reasoning = min(desired_reasoning, cap)
     else:
         desired_combined = desired_reasoning = None
-    final_budget = None
-    if role == "one_shot_intermediate":
-        if context and effective_rolling:
-            final_budget = stage_budget(context, "one_shot_final", thinking=True)
-        # Generic tool-enabled completions have no advance final-channel
-        # classification. A pooled cap cannot enforce the independent answer
-        # allowance. Preserve the ordinary path until qualified.
-        if active:
-            status = "awaiting_final_channel_qualification"
+    independent = independent_stage_budget(context, role, thinking=enabled) if one_shot and context else None
+    if one_shot:
+        desired_reasoning = independent.reasoning if independent and effective_rolling else None
+        desired_combined = independent.transport_envelope if independent and effective_rolling else None
         active = False
+        status = "awaiting_independent_budget_qualification" if effective_rolling and independent else status
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
             "rolling_effectively_requested": effective_rolling,
             "agent_minimum_context": minimum or None,
@@ -11589,17 +11589,18 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None, *,
             "reasoning_percent": percent if effective_rolling else None,
             "reasoning_cap": (cap or None) if effective_rolling else None,
             "stage_role": role, "adaptive": bool(nominal and nominal.adaptive),
-            "requested_final_answer_limit": final_budget.final_answer if final_budget else None,
-            "requested_final_combined_limit": final_budget.combined if final_budget else None,
-            "extension_requires": ("qualified independent final-answer accounting" if role == "one_shot_intermediate"
+            "requested_output_limit": independent.output if independent and effective_rolling else None,
+            "requested_final_answer_limit": None,
+            "requested_final_combined_limit": None,
+            "extension_requires": ("qualified independent reasoning and output controls" if one_shot
                                    else "exact transfer accounting" if nominal and nominal.adaptive
                                    else "qualified native controls" if enabled else "qualified combined control"),
             "combined_percent": total if effective_rolling else None,
             "requested_reasoning_limit": desired_reasoning, "requested_combined_limit": desired_combined,
             "reasoning_limit": desired_reasoning if active else None,
             "combined_limit": desired_combined if active else None,
-            "activation_hint": ("One-Shot Max retains ordinary inference until independent final-answer control is qualified."
-                                if status == "awaiting_final_channel_qualification" else
+            "activation_hint": ("One-Shot Max retains ordinary inference until independent budget controls are qualified."
+                                if status == "awaiting_independent_budget_qualification" else
                                 "Jack Defaults disables Dynamic Reasoning for this agent below 32,000 loaded tokens. "
                                 "Increase working context or disable Jack Defaults and enable custom rolling."
                                 if below_agent_minimum else hint if rolling and not active else None),
@@ -14523,6 +14524,44 @@ class JackQwenKernel:
             agentic_turn_id=visible_turn_id,
         )
 
+    async def _complete_one_shot_execution(
+        self, history: List[Dict[str, Any]], usage: Dict[str, int],
+        result: Dict[str, Any],
+    ) -> KernelResult:
+        """Commit the Coder's exact answer without a memory inference."""
+        if not _one_shot_max_enabled() or not AGENTIC_CODER_MODE:
+            raise ForensicConflict("One-Shot completion requires the Coder profile")
+        choice = (result.get("choices") or [{}])[0] or {}
+        message = choice.get("message") or {}
+        content = _content_to_text(message.get("content"))
+        finish = choice.get("finish_reason")
+        if finish not in {"stop", "STOP", "end_turn"} or not content.strip():
+            _agentic_mark_stage1_failure("one_shot_execution_incomplete")
+            _agentic_finish_delayed_one_hop(history)
+            history.clear()
+            return KernelResult(content=content, tool_calls=None,
+                                finish_reason=str(finish or "length"),
+                                usage=normalize_usage(dict(usage)))
+        answer = append_extended_candidate_response(history, message)
+        record = _agentic_forensic_turn(history)
+        if record is None or not record.frozen_a1_sha256:
+            raise ForensicConflict("One-Shot completion requires an owned frozen answer")
+        wire = answer + "\n\n" + TASK_COMPLETE
+        # Reuse the host's existing direct frozen-answer commit (no memory).
+        _agentic_forensic_journal().commit_flash(
+            record.turn_id, record.stage1_attempt_id, answer, wire
+        )
+        record.status = "complete"
+        try:
+            await _archive_agentic_stage1_forensic_async(history, answer, "")
+        except Exception:
+            LOG.exception("One-Shot optional Stage-1 archive failed after durable commit")
+        finally:
+            _agentic_finish_delayed_one_hop(history)
+            history.clear()
+        return KernelResult(content=wire, tool_calls=None, finish_reason="stop",
+                            usage=normalize_usage(dict(usage)))
+
     async def _complete_flash_stage1(
         self, history: List[Dict[str, Any]], usage: Dict[str, int], frozen_answer: str,
     ) -> KernelResult:
@@ -14948,6 +14987,12 @@ class JackQwenKernel:
             return completed
 
         if AGENTIC_MODE:
+            if _one_shot_max_enabled():
+                if frozen_resume or stage_key != "extended_initial":
+                    raise ForensicConflict("One-Shot Max cannot resume a memory stage")
+                completed = await self._complete_one_shot_execution(history, usage, stage)
+                await self._retire_pending_tool_resume(state)
+                return completed
             if frozen_resume:
                 frozen_stage1_answer = state.frozen_stage1_answer
             else:
@@ -15026,10 +15071,6 @@ class JackQwenKernel:
             else (msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking"))
         )
         content = msg.get("content")
-        if _one_shot_max_enabled():
-            notice = _one_shot_retire_answer(history, content, choice.get("finish_reason"))
-            if notice:
-                content = _content_to_text(content) + notice
         return KernelResult(
             content=content,
             tool_calls=None,
@@ -15056,6 +15097,8 @@ class JackQwenKernel:
                 secondary_system=secondary_system, usage=usage,
                 tools=tools, tool_choice=tool_choice, data=first,
             )
+        if _one_shot_max_enabled():
+            return await self._complete_one_shot_execution(history, usage, first)
         self._agentic_require_completed_stage(first, "Agentic Stage 1")
         first_msg = ((first.get("choices") or [{}])[0].get("message") or {})
         frozen_answer = append_extended_candidate_response(history, first_msg)
@@ -15097,10 +15140,9 @@ class JackQwenKernel:
 
         secondary_system = merged_secondary_system_prompt(messages)
         history = (
-            compact_incoming_history(messages)
-            if SELF_ADVERSARIAL_MODE
-            else (_one_shot_initial_history(messages) if _one_shot_max_enabled()
-                  else _ultra_initial_history(messages))
+            _one_shot_initial_history(messages) if _one_shot_max_enabled()
+            else compact_incoming_history(messages) if SELF_ADVERSARIAL_MODE
+            else _ultra_initial_history(messages)
         )
         tools = request_body.get("tools") if isinstance(request_body.get("tools"), list) else None
         tool_choice = request_body.get("tool_choice")
@@ -15369,10 +15411,6 @@ class JackQwenKernel:
             else (msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking"))
         )
         content = msg.get("content")
-        if _one_shot_max_enabled():
-            notice = _one_shot_retire_answer(history, content, choice.get("finish_reason"))
-            if notice:
-                content = _content_to_text(content) + notice
         return KernelResult(
             content=content,
             tool_calls=None,
@@ -16044,10 +16082,9 @@ class JackQwenKernel:
                     )
                 secondary_system = merged_secondary_system_prompt(messages)
                 history = (
-                    compact_incoming_history(messages)
-                    if SELF_ADVERSARIAL_MODE
-                    else (_one_shot_initial_history(messages) if _one_shot_max_enabled()
-                  else _ultra_initial_history(messages))
+                    _one_shot_initial_history(messages) if _one_shot_max_enabled()
+                    else compact_incoming_history(messages) if SELF_ADVERSARIAL_MODE
+                    else _ultra_initial_history(messages)
                 )
                 tools = request_body.get("tools") if isinstance(request_body.get("tools"), list) else None
                 tool_choice = request_body.get("tool_choice")
@@ -16403,6 +16440,15 @@ class JackQwenKernel:
                         if ULTRA_MODE:
                             append_extended_candidate_response(history, first_msg)
                             yield event({"reasoning_content": "\n[END DEEP RESEARCH STAGE 1 — THESIS COMPLETE]\n"})
+                        elif _one_shot_max_enabled():
+                            completed = await self._complete_one_shot_execution(history, usage, stage_result)
+                            if pending_state is not None:
+                                await self._retire_pending_tool_resume(pending_state)
+                            yield event({"content": completed.content or ""})
+                            yield event({}, completed.finish_reason)
+                            yield usage_event(usage_delta(usage, response_usage_baseline))
+                            yield b"data: [DONE]\n\n"
+                            return
                         else:
                             self._agentic_require_completed_stage(stage_result, "Agentic Stage 1")
                             agentic_frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
@@ -16968,11 +17014,6 @@ class JackQwenKernel:
                     if pending_state is not None and resume_stage_key == "thesis":
                         await self._retire_pending_tool_resume(pending_state)
                     choice = (native_result.get("choices") or [{}])[0] or {}
-                    if _one_shot_max_enabled():
-                        message = choice.get("message") or {}
-                        notice = _one_shot_retire_answer(history, message.get("content"), choice.get("finish_reason"))
-                        if notice:
-                            yield event({"content": notice})
                     yield event({}, str(choice.get("finish_reason") or "stop"))
                     yield usage_event(usage_delta(usage, response_usage_baseline))
                     yield b"data: [DONE]\n\n"
@@ -18354,18 +18395,20 @@ def _runtime_identity_details() -> Dict[str, Any]:
             "keep_outputs_tools_results_stage3_reasoning"
         )
     elif AGENTIC_MODE:
-        mode = "agentic"
+        mode = "one-shot-max" if _one_shot_max_enabled() else "agentic"
         if AGENTIC_FLASH_MODE:
             # Flash commits frozen A1 directly; no retrospective generation.
             flow = ["extended_initial"]
         elif AGENTIC_CODER_MODE:
-            flow = ["coder_planner", "extended_initial", "extended_reflection"]
+            flow = ["coder_planner", "extended_initial"] + (
+                [] if _one_shot_max_enabled() else ["extended_reflection"])
         else:
             flow = ["extended_initial", "extended_reflection"]
         authoritative_stage = "extended_initial"
         retention_policy = (
-            "retain_completed_user_xml_frozen_a1_prune_historical_native_reasoning_"
-            "and_consumed_tool_protocol"
+            "fresh_user_request_authenticated_tool_continuations_only" if _one_shot_max_enabled()
+            else "retain_completed_user_xml_frozen_a1_prune_historical_native_reasoning_"
+                 "and_consumed_tool_protocol"
         )
     elif TRANSLATOR_MODE:
         mode = "translator"
@@ -20020,7 +20063,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print("  7) Debugger")
     print("  8) Debugger (Deep)")
     print("  9) Inspector (Read-only)")
-    print(" 10) One-Shot Max (Experimental)")
+    print(" 10) Coder One-Shot Max (Experimental)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -20142,6 +20185,8 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
             print(f"Translated target language: {TRANSLATOR_LANGUAGES[selected_language]}")
         cfg["agentic_profile"] = selected_profile
         print(f"Agentic profile set to {selected_profile.capitalize()}.")
+    if selected == "one-shot-max":
+        cfg.update(agentic_profile="coder", coder_planner_profile="thorough")
     cfg["reasoning_level"] = selected
     print(f"Reasoning level set to {REASONING_PROFILES[selected]['label']}.")
 
@@ -20209,8 +20254,8 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
     role, enabled = _dynamic_reasoning_stage(cfg)
     if cfg.get("dynamic_reasoning_defaults", True) and role == "debug_investigation":
         return f"{label} / 115% reasoning, 165% forensic / 100%, 150% reporter{minimum_label}"
-    if role == "one_shot_intermediate":
-        return f"{label} / target 100% reasoning, 150% intermediate, 190% independent final / conventional pending qualification"
+    if role == "one_shot_execute":
+        return f"{label} / Architect 99% reasoning, 75% output / Coder 99% reasoning, 110% output / conventional pending qualification"
     if role in {"retired", "debug_intake", "memory"}:
         return f"{label} / existing conventional policy"
     cap_label = f" / {cap:,} custom max" if cap else ""
@@ -20365,8 +20410,8 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
             print("Final reporter: 100% reasoning / 150% combined; intake unchanged.")
         if defaults and role in {"agentic_execute", "inspector_execute", "coder_execute"}:
             print("Adaptive execution when measured transfer capacity is available; memory unchanged.")
-        if role == "one_shot_intermediate":
-            print("Independent final-answer target: 190%; ordinary inference until channel accounting is qualified.")
+        if role == "one_shot_execute":
+            print("Architect 99% / 75%; Coder 99% / 110% independent; no memory; conventional pending qualification.")
         if not enabled:
             print("Thinking remains OFF for the selected primary stage.")
         family = _rolling_backend_family(cfg)

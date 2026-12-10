@@ -435,20 +435,27 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
 def test_one_shot_fresh_task_and_terminal_notice(monkeypatch, tmp_path, stream, finish):
     import json
     k = load(monkeypatch, tmp_path, mode="one-shot-max", enabled=False)
-    assert k._one_shot_max_enabled() and not k.AGENTIC_MODE and not k.SELF_ADVERSARIAL_MODE
-    assert k.STAGES["thesis"].thinking and k.STAGES["thesis"].allow_tools
+    assert k._one_shot_max_enabled() and k.AGENTIC_MODE and k.AGENTIC_CODER_MODE
+    assert k.STAGES["coder_planner"].thinking and k.STAGES["extended_initial"].thinking
     seen = []
 
     class Backend:
-        async def chat(self, *, messages, secondary_system, **kwargs):
-            seen.append((list(messages), secondary_system))
-            return {"choices": [{"message": {"content": "current answer", "role": "assistant"},
-                                 "finish_reason": finish}], "usage": {}}
+        def reply(self, messages, profile):
+            seen.append((list(messages), profile.name))
+            if profile.name == k.STAGES["coder_planner"].name:
+                return "Review the task, then independently verify the result.", "stop"
+            assert profile.name == k.STAGES["extended_initial"].name
+            return "current answer", finish
 
-        async def chat_stream(self, *, messages, secondary_system, **kwargs):
-            seen.append((list(messages), secondary_system))
-            yield {"choices": [{"delta": {"content": "current answer"}, "finish_reason": None}]}
-            yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+        async def chat(self, *, messages, profile, **kwargs):
+            content, reason = self.reply(messages, profile)
+            return {"choices": [{"message": {"content": content, "role": "assistant"},
+                                 "finish_reason": reason}], "usage": {}}
+
+        async def chat_stream(self, *, messages, profile, **kwargs):
+            content, reason = self.reply(messages, profile)
+            yield {"choices": [{"delta": {"content": content}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": reason}]}
 
     kernel = k.JackQwenKernel(Backend(), k.CFG)
 
@@ -475,13 +482,17 @@ def test_one_shot_fresh_task_and_terminal_notice(monkeypatch, tmp_path, stream, 
                 assert result.finish_reason == finish
             expected = "current answer" + ("\n\n" + k.TASK_COMPLETE if finish == "stop" else "")
             assert content == expected
-            assert seen[-1] == ([{"role": "user", "content": task}], "caller contract")
-        assert len(seen) == 2
+            assert [m.get("content") for m in seen[-2][0] if m.get("role") == "user"] == [task]
+            assert not any(m.get("content") in ("old task", "old answer", "old evidence")
+                           for m in seen[-1][0])
+        assert [name for _, name in seen] == [
+            k.STAGES["coder_planner"].name, k.STAGES["extended_initial"].name
+        ] * 2
 
     asyncio.run(exercise())
 
 
-def test_one_shot_nominal_budgets_do_not_claim_final_channel_qualification(monkeypatch, tmp_path):
+def test_one_shot_nominal_budgets_do_not_claim_independent_qualification(monkeypatch, tmp_path):
     from types import SimpleNamespace
     k = load(monkeypatch, tmp_path, mode="one-shot-max", enabled=False)
     cfg = dict(k.CLI_DEFAULTS, reasoning_level="one-shot-max")
@@ -489,10 +500,13 @@ def test_one_shot_nominal_budgets_do_not_claim_final_channel_qualification(monke
                               rolling_evidence="observed_native", logical_sequence_limit=0)
     status = k._dynamic_reasoning_status(cfg, backend)
     assert status["agent_minimum_context"] is None
-    assert status["requested_reasoning_limit"] == 16000
-    assert status["requested_combined_limit"] == 24000
-    assert status["requested_final_answer_limit"] == 30400
-    assert status["requested_final_combined_limit"] == 46400
+    assert status["requested_reasoning_limit"] == 15840
+    assert status["requested_output_limit"] == 17600
+    assert status["requested_combined_limit"] == 33440
     assert not status["active"]
-    assert status["rolling_status"] == "awaiting_final_channel_qualification"
+    assert status["rolling_status"] == "awaiting_independent_budget_qualification"
     assert status["reasoning_limit"] is None and status["combined_limit"] is None
+    architect = k._dynamic_reasoning_status(cfg, backend, stage_key="coder_planner")
+    assert architect["requested_reasoning_limit"] == 15840
+    assert architect["requested_output_limit"] == 12000
+    assert not architect["active"]
