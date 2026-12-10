@@ -90,7 +90,7 @@ from jack_phase10_dynamic_authority import PendingAuthority, DynamicAuthorityUna
 from jack_cache_orchestrator import CacheDecision, CacheOrchestrator
 from jack_cache_prefix_diagnostics import CacheBytePrefixProbe
 from jack_stage1_cache_stability import Stage1CacheStabilizer
-from jack_dynamic_reasoning import (AttemptAccounting, MAX_OUTPUT, stage_budget,
+from jack_dynamic_reasoning import (AttemptAccounting, MAX_OUTPUT, TASK_COMPLETE, stage_budget,
                                     request_extension_limit)
 from jack_evidence_guard import (
     TOOL_RESUME_PROVENANCE_NOTE, checkpoint_retiring_failure, terminal_stream_failure,
@@ -1013,6 +1013,7 @@ REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
     "low": {"label": "Low (Disabled)", "mode": "native", "answer": "low", "disabled": True},
     "medium": {"label": "Medium", "mode": "native", "answer": "medium", "disabled": False},
     "x-high": {"label": "X-High (Default)", "mode": "native", "answer": "xhigh", "disabled": False},
+    "one-shot-max": {"label": "One-Shot Max", "mode": "native", "answer": "xhigh", "disabled": False},
     "ultra": {"label": "Ultra", "mode": "ultra_review", "answer": "xhigh", "disabled": False},
     # Preserve legacy TAS under its actual name rather than conflating it with Ultra.
     "deep-research": {
@@ -1076,6 +1077,8 @@ _REASONING_LEVEL_ALIASES = {
     "agentic": "Local Agentic (Preserve Thinking)",
     "local-agentic": "Local Agentic (Preserve Thinking)",
     "local_agentic": "Local Agentic (Preserve Thinking)",
+    "one shot max": "one-shot-max",
+    "one_shot_max": "one-shot-max",
     "xhigh": "x-high",
     "x_high": "x-high",
     "x high": "x-high",
@@ -1108,11 +1111,16 @@ _REASONING_LEVEL_ALIASES = {
 }
 _reasoning_level = _REASONING_LEVEL_ALIASES.get(CFG.reasoning_level, CFG.reasoning_level)
 if _reasoning_level not in REASONING_PROFILES:
-    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, or code-debugging-deep; low and Translator are unavailable")
+    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep, or one-shot-max; low and Translator are unavailable")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
     raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon; Low: Disabled).")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
+
+
+def _one_shot_max_enabled(_selected: bool = (_reasoning_level == "one-shot-max")) -> bool:
+    """Startup-owned single-task mode."""
+    return _selected
 
 
 def _inspector_enabled(_selected: bool = (_reasoning_level == "inspector")) -> bool:
@@ -7542,6 +7550,14 @@ AGENTIC_STAGE1_VERIFICATION_PROMPT = "Wait, re-verify the latest reasoning and c
 ULTRA_REVIEW_TRIGGER = "Ultra Reasoning: [Not a new user request. Continued Reasoning]\n\nTest for errors, mistakes, or poor quality. Make changes, if necessary, to ensure alignment with the instructions and user request before responding\n\nReturn the new, complete answer to the current user request, not a report about re-verification. Preserve correct reasoning, established findings, completed work, and verified results. Correct identified errors, omissions, or misalignment without discarding valid work. Do not repeat completed tool effects.\n\nFiles in the workspace are previous checkpoints, available to build upon.\n\nDo not assume the work has been done. \nThe workspace and the tool history may be used to verify the previous work.\n\nYou are continuing the work of a previous reasoning stage. Produce the response that serves as the original response to the current user request."
 
 
+def _one_shot_initial_history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Project only the new user request; tool resumes use their owned checkpoint."""
+    for message in reversed(messages):
+        if _jack_is_authentic_user_message(message):
+            return [dict(message)]
+    raise HTTPException(status_code=400, detail="One-Shot Max requires a user request")
+
+
 def _ultra_initial_history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Reject caller impersonation of Jack's current-turn Ultra review state.
 
@@ -11412,6 +11428,15 @@ class PreparedCommit:
     agentic_turn_id: Optional[str] = None
 
 
+def _one_shot_retire_answer(history: List[Dict[str, Any]], content: Any,
+                            finish_reason: Any) -> str:
+    """Retire the local task history after its checkpoint is settled."""
+    history.clear()
+    return ("\n\n" + TASK_COMPLETE
+            if finish_reason in {"stop", "STOP", "end_turn"} and _content_to_text(content).strip()
+            else "")
+
+
 class GenerationBudgetExceeded(RuntimeError):
     """Dynamic Reasoning exhaustion, not a security violation."""
 
@@ -11470,7 +11495,8 @@ def _dynamic_reasoning_stage(cfg: Any, stage_key: Optional[str] = None,
     agent = str(value("agentic_profile", "balanced")).lower()
     role, enabled = "retired", False
     if mode == "native" and stage_key in {None, "thesis"}:
-        role, enabled = "native", level != "off"
+        role = "one_shot_intermediate" if level == "one-shot-max" else "native"
+        enabled = level != "off"
     elif mode == "agentic" and agent != "translated":
         if stage_key == "extended_reflection":
             role, enabled = "memory", False
@@ -11543,6 +11569,16 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None, *,
             desired_reasoning = min(desired_reasoning, cap)
     else:
         desired_combined = desired_reasoning = None
+    final_budget = None
+    if role == "one_shot_intermediate":
+        if context and effective_rolling:
+            final_budget = stage_budget(context, "one_shot_final", thinking=True)
+        # Generic tool-enabled completions have no advance final-channel
+        # classification. A pooled cap cannot enforce the independent answer
+        # allowance. Preserve the ordinary path until qualified.
+        if active:
+            status = "awaiting_final_channel_qualification"
+        active = False
     return {"policy": "jack_defaults" if defaults else "custom", "rolling_requested": rolling,
             "rolling_effectively_requested": effective_rolling,
             "agent_minimum_context": minimum or None,
@@ -11553,13 +11589,18 @@ def _dynamic_reasoning_status(cfg: Any, backend: Any = None, *,
             "reasoning_percent": percent if effective_rolling else None,
             "reasoning_cap": (cap or None) if effective_rolling else None,
             "stage_role": role, "adaptive": bool(nominal and nominal.adaptive),
-            "extension_requires": ("exact transfer accounting" if nominal and nominal.adaptive
+            "requested_final_answer_limit": final_budget.final_answer if final_budget else None,
+            "requested_final_combined_limit": final_budget.combined if final_budget else None,
+            "extension_requires": ("qualified independent final-answer accounting" if role == "one_shot_intermediate"
+                                   else "exact transfer accounting" if nominal and nominal.adaptive
                                    else "qualified native controls" if enabled else "qualified combined control"),
             "combined_percent": total if effective_rolling else None,
             "requested_reasoning_limit": desired_reasoning, "requested_combined_limit": desired_combined,
             "reasoning_limit": desired_reasoning if active else None,
             "combined_limit": desired_combined if active else None,
-            "activation_hint": ("Jack Defaults disables Dynamic Reasoning for this agent below 32,000 loaded tokens. "
+            "activation_hint": ("One-Shot Max retains ordinary inference until independent final-answer control is qualified."
+                                if status == "awaiting_final_channel_qualification" else
+                                "Jack Defaults disables Dynamic Reasoning for this agent below 32,000 loaded tokens. "
                                 "Increase working context or disable Jack Defaults and enable custom rolling."
                                 if below_agent_minimum else hint if rolling and not active else None),
             "accounting": "backend usage authoritative; byte estimates diagnostic only",
@@ -14984,8 +15025,13 @@ class JackQwenKernel:
             _ultra_combined_reasoning(history, msg) if ULTRA_REVIEW_MODE
             else (msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking"))
         )
+        content = msg.get("content")
+        if _one_shot_max_enabled():
+            notice = _one_shot_retire_answer(history, content, choice.get("finish_reason"))
+            if notice:
+                content = _content_to_text(content) + notice
         return KernelResult(
-            content=msg.get("content"),
+            content=content,
             tool_calls=None,
             finish_reason=str(choice.get("finish_reason") or "stop"),
             usage=normalize_usage(dict(usage)),
@@ -15053,7 +15099,8 @@ class JackQwenKernel:
         history = (
             compact_incoming_history(messages)
             if SELF_ADVERSARIAL_MODE
-            else _ultra_initial_history(messages)
+            else (_one_shot_initial_history(messages) if _one_shot_max_enabled()
+                  else _ultra_initial_history(messages))
         )
         tools = request_body.get("tools") if isinstance(request_body.get("tools"), list) else None
         tool_choice = request_body.get("tool_choice")
@@ -15321,8 +15368,13 @@ class JackQwenKernel:
             _ultra_combined_reasoning(history, msg) if ULTRA_REVIEW_MODE
             else (msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking"))
         )
+        content = msg.get("content")
+        if _one_shot_max_enabled():
+            notice = _one_shot_retire_answer(history, content, choice.get("finish_reason"))
+            if notice:
+                content = _content_to_text(content) + notice
         return KernelResult(
-            content=msg.get("content"),
+            content=content,
             tool_calls=None,
             finish_reason=str(choice.get("finish_reason") or "stop"),
             usage=normalize_usage(dict(usage)),
@@ -15416,6 +15468,7 @@ class JackQwenKernel:
                 terminal = isinstance(failure, (
                     GenerationBudgetExceeded, ToolRecoveryExhausted,
                 )) or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
+                terminal = terminal or (_one_shot_max_enabled() and isinstance(failure, asyncio.CancelledError))
                 if terminal:
                     if isinstance(state, PendingToolResume):
                         await self._retire_pending_tool_resume(state)
@@ -15993,7 +16046,8 @@ class JackQwenKernel:
                 history = (
                     compact_incoming_history(messages)
                     if SELF_ADVERSARIAL_MODE
-                    else _ultra_initial_history(messages)
+                    else (_one_shot_initial_history(messages) if _one_shot_max_enabled()
+                  else _ultra_initial_history(messages))
                 )
                 tools = request_body.get("tools") if isinstance(request_body.get("tools"), list) else None
                 tool_choice = request_body.get("tool_choice")
@@ -16914,6 +16968,11 @@ class JackQwenKernel:
                     if pending_state is not None and resume_stage_key == "thesis":
                         await self._retire_pending_tool_resume(pending_state)
                     choice = (native_result.get("choices") or [{}])[0] or {}
+                    if _one_shot_max_enabled():
+                        message = choice.get("message") or {}
+                        notice = _one_shot_retire_answer(history, message.get("content"), choice.get("finish_reason"))
+                        if notice:
+                            yield event({"content": notice})
                     yield event({}, str(choice.get("finish_reason") or "stop"))
                     yield usage_event(usage_delta(usage, response_usage_baseline))
                     yield b"data: [DONE]\n\n"
@@ -18325,10 +18384,11 @@ def _runtime_identity_details() -> Dict[str, Any]:
             "retain_user_pass0_and_committed_pass_summaries_fresh_context_per_pass"
         )
     else:
-        mode = "native"
+        mode = "one-shot-max" if _one_shot_max_enabled() else "native"
         flow = ["thesis"]
         authoritative_stage = "thesis"
-        retention_policy = "caller_history_with_internal_tool_exchange_pruning"
+        retention_policy = ("fresh_user_request_authenticated_tool_continuations_only"
+                            if _one_shot_max_enabled() else "caller_history_with_internal_tool_exchange_pruning")
 
     stage_controls: Dict[str, Dict[str, Any]] = {}
     for stage_key in flow:
@@ -19960,6 +20020,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print("  7) Debugger")
     print("  8) Debugger (Deep)")
     print("  9) Inspector (Read-only)")
+    print(" 10) One-Shot Max (Experimental)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -19972,7 +20033,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-9] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-10] [{current_label}]: ").strip().lower()
     if not choice:
         return
     if choice in {"2", "low"}:
@@ -19987,7 +20048,8 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         "7": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
         "8": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
-    mapping.update({"9": "inspector", "inspector": "inspector"})
+    mapping.update({"9": "inspector", "inspector": "inspector",
+                    "10": "one-shot-max", "one-shot-max": "one-shot-max", "one shot max": "one-shot-max"})
     selected = mapping.get(choice)
     if selected is None:
         print("Invalid selection; keeping current reasoning level.")
@@ -20147,6 +20209,8 @@ def _dynamic_reasoning_display(cfg: Dict[str, Any]) -> str:
     role, enabled = _dynamic_reasoning_stage(cfg)
     if cfg.get("dynamic_reasoning_defaults", True) and role == "debug_investigation":
         return f"{label} / 115% reasoning, 165% forensic / 100%, 150% reporter{minimum_label}"
+    if role == "one_shot_intermediate":
+        return f"{label} / target 100% reasoning, 150% intermediate, 190% independent final / conventional pending qualification"
     if role in {"retired", "debug_intake", "memory"}:
         return f"{label} / existing conventional policy"
     cap_label = f" / {cap:,} custom max" if cap else ""
@@ -20301,6 +20365,8 @@ def _edit_dynamic_reasoning(cfg: Dict[str, Any]) -> None:
             print("Final reporter: 100% reasoning / 150% combined; intake unchanged.")
         if defaults and role in {"agentic_execute", "inspector_execute", "coder_execute"}:
             print("Adaptive execution when measured transfer capacity is available; memory unchanged.")
+        if role == "one_shot_intermediate":
+            print("Independent final-answer target: 190%; ordinary inference until channel accounting is qualified.")
         if not enabled:
             print("Thinking remains OFF for the selected primary stage.")
         family = _rolling_backend_family(cfg)

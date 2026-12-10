@@ -102,3 +102,9 @@ These are target computational notifications, not security incidents. No notice 
 - [vLLM serve](https://docs.vllm.ai/en/latest/cli/serve/)
 
 The server inventory is carried forward from the December 8 assessment; this documentation revision does not assert new upstream verification or live test results.
+
+### One-Shot Max experimental runtime
+
+The native single-task dispatch is selectable as `one-shot-max` (reasoning menu option 10). Fresh user requests project only the latest user message and the existing caller system contract; authenticated tool checkpoints preserve same-task context. A nonempty naturally terminated answer retires request-local history and any acquired checkpoint before the completion notice; length termination does not emit it. Explicit task cancellation retires an acquired checkpoint. Unrelated concurrent tasks and ordinary transport retry semantics remain unchanged. No Architect, memory stage, changed tool authority, or deletion of files or transcripts is introduced.
+
+The approved independent 190% final-answer allowance remains a target, not an active wire cap. Generic OpenAI-compatible streams do not establish a separate final-answer budget boundary in advance. Health reports `awaiting_final_channel_qualification` for otherwise rolling-eligible One-Shot Max configurations; ordinary inference remains available, including below 32,000 loaded tokens. Abandoned checkpoints without a verified cancellation retain the existing expiry/authority lifecycle.

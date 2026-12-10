@@ -428,3 +428,71 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
         assert backend.calls == 2
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_one_shot_fresh_task_and_terminal_notice(monkeypatch, tmp_path, stream, finish):
+    import json
+    k = load(monkeypatch, tmp_path, mode="one-shot-max", enabled=False)
+    assert k._one_shot_max_enabled() and not k.AGENTIC_MODE and not k.SELF_ADVERSARIAL_MODE
+    assert k.STAGES["thesis"].thinking and k.STAGES["thesis"].allow_tools
+    seen = []
+
+    class Backend:
+        async def chat(self, *, messages, secondary_system, **kwargs):
+            seen.append((list(messages), secondary_system))
+            return {"choices": [{"message": {"content": "current answer", "role": "assistant"},
+                                 "finish_reason": finish}], "usage": {}}
+
+        async def chat_stream(self, *, messages, secondary_system, **kwargs):
+            seen.append((list(messages), secondary_system))
+            yield {"choices": [{"delta": {"content": "current answer"}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+
+    kernel = k.JackQwenKernel(Backend(), k.CFG)
+
+    async def exercise():
+        messages = [{"role": "system", "content": "caller contract"},
+                    {"role": "user", "content": "old task"},
+                    {"role": "assistant", "content": "old answer", "reasoning_content": "old thinking"},
+                    {"role": "tool", "tool_call_id": "old-call", "content": "old evidence"},
+                    {"role": "user", "content": "new task"}]
+        for task in ("new task", "follow up"):
+            messages[-1] = {"role": "user", "content": task}
+            request = {"messages": messages, "stream": stream}
+            if stream:
+                wire = b"".join([chunk async for chunk in kernel.stream(request)]).decode()
+                chunks = [json.loads(line[6:]) for line in wire.splitlines()
+                          if line.startswith("data: ") and line != "data: [DONE]"]
+                choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+                content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                assert "data: [DONE]" in wire
+                assert choices[-1]["finish_reason"] == finish
+            else:
+                result = await kernel.run(request)
+                content = result.content
+                assert result.finish_reason == finish
+            expected = "current answer" + ("\n\n" + k.TASK_COMPLETE if finish == "stop" else "")
+            assert content == expected
+            assert seen[-1] == ([{"role": "user", "content": task}], "caller contract")
+        assert len(seen) == 2
+
+    asyncio.run(exercise())
+
+
+def test_one_shot_nominal_budgets_do_not_claim_final_channel_qualification(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    k = load(monkeypatch, tmp_path, mode="one-shot-max", enabled=False)
+    cfg = dict(k.CLI_DEFAULTS, reasoning_level="one-shot-max")
+    backend = SimpleNamespace(working_context_length=16000, _resolved_model="test-model",
+                              rolling_evidence="observed_native", logical_sequence_limit=0)
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert status["agent_minimum_context"] is None
+    assert status["requested_reasoning_limit"] == 16000
+    assert status["requested_combined_limit"] == 24000
+    assert status["requested_final_answer_limit"] == 30400
+    assert status["requested_final_combined_limit"] == 46400
+    assert not status["active"]
+    assert status["rolling_status"] == "awaiting_final_channel_qualification"
+    assert status["reasoning_limit"] is None and status["combined_limit"] is None

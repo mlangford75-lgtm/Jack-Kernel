@@ -146,7 +146,7 @@ def test_flash_disables_thinking_without_forcing_zero_budget_or_output_limit():
     assert '"enable_thinking": profile.thinking' in source
     assert '"preserve_thinking": effective_preserve' in source
     assert 'None if CODER_PLANNER_FLASH_MODE else "xhigh"' in source
-    assert '"dynamic_generation_percent": 175' in source
+    assert '"dynamic_generation_percent": 150' in source
     assert 'dynamic_generation_percent: int' in source
 
 
