@@ -73,3 +73,21 @@ def test_startup_consent_requires_every_capability_and_exact_identity():
     assert not startup_dynamic_reasoning_choice(replace(identity, transport="http"), q, ask)
     assert not startup_dynamic_reasoning_choice(identity, None, ask)
     assert len(prompts) == 1
+
+
+
+def test_native_probe_distinguishes_channel_usage_from_acceptance():
+    from scripts.qualify_dynamic_reasoning import summarize_completion, assess
+    def result(r, total, answer="result"):
+        return {"choices": [{"message": {"reasoning_content": "work", "content": answer},
+                              "finish_reason": "length"}],
+                "usage": {"completion_tokens": total,
+                          "completion_tokens_details": {"reasoning_tokens": r}}}
+    small = summarize_completion(result(16, 100), 16)
+    large = summarize_completion(result(64, 100), 64)
+    assert small["reported_nonreasoning_tokens"] == 84
+    assert assess([small, large]) == "candidate_numerical_cap_and_transition_observed"
+    assert assess([small, summarize_completion(result(65, 100), 64)]) == "reported_count_exceeds_cap"
+    assert assess([small, summarize_completion(result(None, 100), 64)]) == "missing_channel_usage"
+    assert assess([summarize_completion(result(16, 16, ""), 16), large]) == "inconclusive"
+    assert assess([small, summarize_completion(result(16, 100), 64)]) == "inconclusive"

@@ -107,3 +107,19 @@ The server inventory is carried forward from the December 8 assessment; this doc
 Coder One-Shot Max uses the existing read-only Architect and independent Coder execution pipeline, with no retrospective memory request. Its reasoning and output allowances are independent. Fresh tasks do not inherit prior cognitive history; authenticated same-task tool checkpoints and durable forensic records retain their established authority and lifecycle.
 
 Option 1 checks full host-qualified controls and asks "Enable Dynamic Reasoning? [Y/n]:" only for an eligible loaded configuration. Consent is transient and identity-bound. A rolling observation or operator attestation alone cannot activate the independent budget policy. No production transport currently has a completed independent-control adapter; the existing generic HTTP path therefore uses conventional inference. The runtime request hook and qualification contract are available for the priority backend integrations (LM Studio, llama.cpp, KoboldCpp, LocalAI, followed by vLLM, SGLang, MLX-LM). Live qualification and exact receiving projection measurements remain outstanding.
+
+
+### Priority backend evidence probes
+
+Run these explicitly on a test model already loaded at the selected inference server, not on Jack. They are bounded synthetic diagnostics, not qualification records. Neither changes a model or server configuration or sends task data. No probe executes during routine startup.
+
+- llama.cpp: from the repository root, run `python scripts/qualify_dynamic_reasoning.py --endpoint http://127.0.0.1:8080/v1 --model MODEL_ID`. The probe compares the real renderer/tokenizer with server prompt usage and tests two per-request numerical reasoning limits using the same total generation envelope. The source maps `reasoning_budget_tokens` (preferred) and `thinking_budget_tokens` (alias) through template-defined delimiters. It may be inconclusive if usage omits reasoning tokens or the model naturally reasons less. Optional bearer credentials come from `JACK_PROBE_API_KEY`, not command-line arguments.
+- LM Studio SDK: with a compatible `@lmstudio/sdk` already installed and resolvable from the repository, run `node scripts/qualify_lmstudio_sdk.mjs ws://127.0.0.1:1234 MODEL_ID`. The probe uses an already loaded handle; it exercises numerical `reasoningBudget`, `rollingWindow`, template rendering, tokenization, and fragment/token-record observations. SDK fragment counts are explicitly approximate; even complete-looking token records require independent validation. It is not a production SDK transport and does not automatically install an SDK.
+
+Relevant upstream interfaces:
+- https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-common.cpp
+- https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
+- https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/llm/LLMPredictionConfig.ts
+- https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/llm/LLMPredictionFragment.ts
+
+Both probes always report qualification=false. A total token envelope plus a reasoning limit is not an independent output limit. Full activation requires exact channel-aware enforcement (including tool arguments, terminal events and cancellation), actual receiving projection, identity binding, bounded physical rolling, and conventional non-regression. No production backend adapter is activated by these scripts.
