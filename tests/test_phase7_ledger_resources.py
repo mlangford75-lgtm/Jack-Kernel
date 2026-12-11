@@ -167,6 +167,26 @@ async def blocked_model_input():
 asyncio.run(blocked_model_input())
 assert len(fake.posts) == before_posts
 
+# Private rejected tool proposals are screened before they can become model
+# recovery context or an executable call. Check raw values and JSON escapes,
+# including a duplicate key whose first value would otherwise be lost.
+from jack_credential_guard import ProtectedCredentialInterrupt
+escaped = "".join("\\u%04x" % ord(ch) for ch in secret)
+for raw in (json.dumps({"path": secret}),
+            '{"path":"' + escaped + '","path":"ordinary.txt"}'):
+    calls = [{"id": "private-call", "type": "function", "function": {
+        "name": "read", "arguments": raw}}]
+    try:
+        kernel._screen_private_tool_recovery(calls)
+    except ProtectedCredentialInterrupt as exc:
+        assert exc.match.boundary == "private_tool_proposal"
+        assert exc.match.direction == "caller_bound"
+        assert secret not in str(exc)
+    else:
+        raise AssertionError("private credential proposal was not blocked")
+assert kernel._screen_private_tool_recovery([{"function": {
+    "name": "read", "arguments": '{"path":"ordinary.txt"}'}}])
+
 assert ledger.wait_for_projection(timeout=5.0)
 records = []
 for path in sorted(ledger.records_dir.glob("*.json")):
@@ -196,6 +216,13 @@ assert credential_records
 assert credential_records[-1]["outcome"] == "HARD_INTERRUPT"
 assert credential_records[-1]["payload"]["boundary"] == "model_input_dispatch"
 assert credential_records[-1]["payload"]["direction"] == "model_bound"
+private_records = [record for record in records
+                   if record["event_type"] == "PROTECTED_CREDENTIAL_MATCH"
+                   and record["boundary"] == "private_tool_proposal"]
+assert len(private_records) == 2
+assert all(record["outcome"] == "HARD_INTERRUPT"
+           and record["payload"]["direction"] == "caller_bound"
+           for record in private_records)
 
 # Neither credential bytes nor protected absolute resource paths belong in the
 # Phase-7 ledger payload/projection.
