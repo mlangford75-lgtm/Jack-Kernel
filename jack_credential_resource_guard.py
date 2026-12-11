@@ -11,6 +11,7 @@ from typing import Any, Optional, Tuple
 RESOURCE_JACK_CONFIG = "resource:jack-config"
 RESOURCE_JACK_CURRENT_CONFIG = "resource:jack-current-config"
 RESOURCE_PI_CONFIG = "resource:pi-config"
+RESOURCE_PI_CONFIG_OVERRIDE = "resource:pi-config-override"
 
 
 @dataclass(frozen=True, repr=False)
@@ -132,6 +133,16 @@ def build_runtime_credential_resource_policy(
                 canonical_path=canonical,
             )
         )
+    explicit_pi = getattr(credential_policy, "pi_config_override", "")
+    if explicit_pi:
+        canonical = _canonical_resource_path(explicit_pi)
+        # Preserve the default protections. An explicit alias of an already
+        # protected path needs no duplicate resource identity.
+        if not any(item.canonical_path == canonical for item in resources):
+            resources.append(ProtectedCredentialResource(
+                resource_id=RESOURCE_PI_CONFIG_OVERRIDE,
+                canonical_path=canonical,
+            ))
     return RuntimeCredentialResourcePolicy(
         runtime_id=runtime_id,
         lane_id=lane_id,

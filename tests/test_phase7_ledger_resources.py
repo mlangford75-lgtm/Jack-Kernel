@@ -13,6 +13,7 @@ def test_phase7_live_ledger_and_exact_credential_resource_containment(tmp_path):
 import asyncio
 import json
 import ntpath
+import os
 
 import httpx
 import jack_authority_ledger as authority_ledger
@@ -110,6 +111,22 @@ assert "exact protected credential resource" in protected_decision.reason
 assert parent_decision.outcome.value == "ALLOW"
 assert adjacent_decision.outcome.value == "ALLOW"
 
+# The operator-selected Pi configuration can have any filename. Only that
+# exact path is protected, alongside the existing default resource.
+override = next(item for item in resource_policy.resources
+                if item.resource_id == "resource:pi-config-override")
+assert any(item.resource_id == "resource:pi-config" for item in resource_policy.resources)
+with authority_ledger.live_ledger_scope(ledger):
+    assert path_policy.authorize_represented_path(
+        runtime_path_policy, override.canonical_path
+    ).outcome.value == "DENY_AND_CONTINUE"
+    assert path_policy.authorize_represented_path(
+        runtime_path_policy, os.path.dirname(override.canonical_path)
+    ).outcome.value == "ALLOW"
+    assert path_policy.authorize_represented_path(
+        runtime_path_policy, os.path.join(os.path.dirname(override.canonical_path), "ordinary.json")
+    ).outcome.value == "ALLOW"
+
 # Unknown shell commands remain ambiguous, but a literal credential-resource
 # operand must still reach the shared Phase-5/6/7 represented-path authority.
 for dialect in ("bash", "powershell"):
@@ -186,6 +203,10 @@ serialized = "\n".join(json.dumps(record, sort_keys=True) for record in records)
 for item in credential_policy.credentials:
     assert item.value not in serialized
 assert protected not in serialized
+assert override.canonical_path not in serialized
+assert any(record["event_type"] == "PROTECTED_CREDENTIAL_RESOURCE_BLOCKED"
+           and record["payload"] == {"resource_id": "resource:pi-config-override"}
+           for record in records)
 
 ledger.close()
 '''
@@ -198,6 +219,7 @@ ledger.close()
             "HOME": str(home),
             "USERPROFILE": str(home),
             "APPDATA": str(appdata),
+            "JACK_PI_CONTROL_CONFIG": str(tmp_path / "custom-pi" / "connection.json"),
             "JACK_RUNTIME_ID": "phase7-final-runtime",
             "JACK_LANE_ID": "phase7-final-lane",
             "JACK_API_KEY": "phase7-final-jack-secret-12345",

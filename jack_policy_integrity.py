@@ -127,6 +127,7 @@ def _canonical_material(kind: PolicyKind, policy: Any, key: bytes) -> bytes:
             "runtime_id": _safe_scalar(policy.runtime_id),
             "lane_id": _safe_scalar(policy.lane_id),
             "resources": _tuple_strings(policy.protected_resources),
+            "pi_config_override": _safe_scalar(policy.pi_config_override),
             "credentials": entries,
         }
     elif kind == "canary":
