@@ -76,7 +76,8 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 wire = payloads[0]
                 assert wire["messages"][0]["role"] == "system"
                 assert wire["messages"][0]["content"].startswith(k.STAGES["coder_planner"].prompt)
-                assert wire["messages"][0]["content"] == k.STAGES["coder_planner"].prompt
+                assert wire["messages"][0]["content"] == (
+                    k.STAGES["coder_planner"].prompt + k.TOOL_RESUME_PROVENANCE_NOTE)
                 assert "You have read-only inspection authority" in wire["messages"][0]["content"]
                 assert "Verify workspace is empty" in wire["messages"][-1]["content"]
                 assert wire["messages"][-1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
@@ -776,6 +777,7 @@ def test_executor_wire_projection_does_not_add_user_authority(monkeypatch, tmp_p
     wire2 = [{"role": x["role"], "content": x["content"]} for x in h]
     k._coder_project_executor_request(wire2, h)
     assert wire2[-1]["role"] == "tool"
+    assert wire2[:-1] == wire
 
 
 def test_thorough_is_unchanged(monkeypatch, tmp_path):
@@ -1457,3 +1459,41 @@ def test_audit_stream_failure_does_not_fabricate_success(monkeypatch, tmp_path):
         assert b'"finish_reason": "stop"' not in b"".join(frames)
         assert frames[-1] == b"data: [DONE]\n\n"
     asyncio.run(run())
+
+
+def test_audit_executor_wire_prefix_stable_after_inspection_and_execution(monkeypatch, tmp_path):
+    import copy
+    k = load(monkeypatch, tmp_path)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    h = [{"role": "user", "content": "Inspect then implement"}]
+    planner_call = {"id": "architect-read", "type": "function",
+                    "function": {"name": "read", "arguments": '{"path":"file.txt"}'}}
+    h.extend([
+        {"role": "assistant", "content": "", "tool_calls": [planner_call],
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner"},
+        {"role": "tool", "tool_call_id": "architect-read", "content": "original file",
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner"},
+    ])
+    k._coder_append_plan(h, response("Implement and verify"))
+    profile = k.STAGES["extended_initial"]
+    def wire(history):
+        payload, _ = backend._build_stage_request(
+            model="test-model", messages=history, secondary_system="",
+            profile=profile, tools=None, tool_choice=None, streamed=False)
+        return payload["messages"]
+    first = copy.deepcopy(wire(h))
+    assert first[-1] == {"role": "user", "content": "Inspect then implement"}
+    executor_call = {"id": "executor-read", "type": "function",
+                     "function": {"name": "read", "arguments": '{"path":"file.txt"}'}}
+    h.extend([
+        {"role": "assistant", "content": "", "tool_calls": [executor_call],
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "extended_initial"},
+        {"role": "tool", "tool_call_id": "executor-read", "content": "current file",
+         "_jack_internal_tool_exchange": True},
+    ])
+    original = copy.deepcopy(h)
+    resumed = wire(h)
+    assert resumed[:len(first)] == first
+    assert resumed[-1]["role"] == "tool"
+    assert resumed[-1]["tool_call_id"] == "executor-read"
+    assert h == original
