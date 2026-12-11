@@ -10050,6 +10050,24 @@ class OpenAICompatibleBackend:
             extra_headers=self.cfg.backend_extra_headers,
         )
 
+    def _same_backend_origin(self, url: str) -> bool:
+        primary = httpx.URL(self.cfg.backend_base_url)
+        target = httpx.URL(url)
+        return (primary.scheme, primary.host, primary.port) == (
+            target.scheme, target.host, target.port
+        )
+
+    def _completion_backend_request(self, url: str, payload: Dict[str, Any]) -> httpx.Request:
+        """Never implicitly transfer primary credentials to another origin."""
+        same_origin = self._same_backend_origin(url)
+        headers = self._headers() if same_origin else {"Content-Type": "application/json"}
+        request = self._client.build_request("POST", url, headers=headers, json=payload)
+        if not same_origin:
+            # HTTPX's cookie jar is domain-scoped, not origin-scoped.
+            for name in ("authorization", "proxy-authorization", "cookie"):
+                request.headers.pop(name, None)
+        return request
+
     async def _lmstudio_loaded_models(self) -> Tuple[List[Dict[str, Any]], str]:
         root = _openai_base_to_server_root(self.cfg.backend_base_url)
         attempts = [
@@ -11269,7 +11287,10 @@ class OpenAICompatibleBackend:
             payload = await meter.prepare_request(payload, messages)
         async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
             try:
-                return await self._client.post(url, headers=self._headers(), json=current_payload)
+                if self._same_backend_origin(url):
+                    return await self._client.post(url, headers=self._headers(), json=current_payload)
+                request = self._completion_backend_request(url, current_payload)
+                return await self._client.send(request, auth=None, follow_redirects=False)
             except httpx.ConnectError:
                 # The caller owns the optional auxiliary endpoint fallback.
                 raise
@@ -11392,10 +11413,10 @@ class OpenAICompatibleBackend:
 
         async def send_stream(current_payload: Dict[str, Any], *, allow_aux_fallback: bool = False) -> httpx.Response:
             try:
-                req = self._client.build_request(
-                    "POST", url, headers=self._headers(), json=current_payload
-                )
-                return await self._client.send(req, stream=True)
+                req = self._completion_backend_request(url, current_payload)
+                if self._same_backend_origin(url):
+                    return await self._client.send(req, stream=True)
+                return await self._client.send(req, stream=True, auth=None, follow_redirects=False)
             except httpx.ConnectError as exc:
                 if allow_aux_fallback and cache_decision.alternate_endpoint:
                     raise
@@ -18975,7 +18996,7 @@ async def _safe_public_stream(
     *,
     executor_context: Optional[Phase4ExecutorRequestContext] = None,
 ) -> AsyncIterator[bytes]:
-    """Convert internal stage failures into a clean OpenAI SSE termination."""
+    """Release safe stream failures as errors, never a successful stop."""
     try:
         if executor_context is None:
             stream = KERNEL.stream(body)
@@ -18997,19 +19018,6 @@ async def _safe_public_stream(
         else:
             LOG.exception("Jack streamed request failed; closing SSE cleanly")
             detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
-        response_id = f"chatcmpl-jack-error-{uuid.uuid4().hex}"
-        created = int(time.time())
-
-        def event(delta: Dict[str, Any], finish_reason: Optional[str] = None) -> bytes:
-            obj = {
-                "id": response_id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": CFG.virtual_model,
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-            }
-            return ("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8")
-
         if security is not None:
             failure_text = "\n\n" + security[2]
         elif isinstance(exc, RepeatedLoopInterrupt):
@@ -19025,8 +19033,19 @@ async def _safe_public_stream(
             )
         else:
             failure_text = "\n\n[Jack Kernel internal stage failure: " + detail[:2000] + "]"
-        yield event({"content": _diagnostic_text(failure_text)})
-        yield event({}, "stop")
+        # Preserve the sanitized notice without manufacturing an answer or
+        # a successful stop. Streaming HTTP headers may already be committed.
+        if security is not None:
+            status, code, _ = security
+            error_type = "security_error"
+        elif terminal_stream_failure(exc):
+            status, code, error_type = 409, "jack_terminal_interrupt", "interrupt_error"
+        else:
+            status = exc.status_code if isinstance(exc, HTTPException) else 500
+            code, error_type = "jack_stage_failure", "server_error" if status >= 500 else "request_error"
+        error = {"error": {"message": _diagnostic_text(failure_text),
+                           "type": error_type, "code": code, "status": status}}
+        yield ("data: " + json.dumps(error, ensure_ascii=False) + "\n\n").encode("utf-8")
         yield b"data: [DONE]\n\n"
     finally:
         if AGENTIC_MODE:

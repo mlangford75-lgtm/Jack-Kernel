@@ -1411,3 +1411,49 @@ def test_image_tool_wire_projection_preserves_batch_and_source(monkeypatch, tmp_
     assert '"attached_image_reference"' in memory[0]["text"]
     assert "data:image" not in memory[0]["text"]
     assert capsule["events"][0]["content"] == source[2]["content"]
+
+
+def test_audit_cross_origin_completion_request_has_no_primary_credentials(monkeypatch, tmp_path):
+    async def run():
+        from types import SimpleNamespace
+        k = load(monkeypatch, tmp_path)
+        backend = k.OpenAICompatibleBackend(k.CFG)
+        backend.cfg = SimpleNamespace(backend_base_url="https://primary.example/v1")
+        backend._headers = lambda: {"Content-Type": "application/json",
+                                     "Authorization": "Bearer synthetic",
+                                     "X-Custom-Secret": "synthetic-extra"}
+        backend._client.cookies.set("session", "synthetic-cookie", domain="primary.example")
+        try:
+            same = backend._completion_backend_request("https://primary.example:443/v1/chat/completions", {})
+            assert same.headers["authorization"] == "Bearer synthetic"
+            assert same.headers["x-custom-secret"] == "synthetic-extra"
+            for url in ("https://aux.example/v1/chat/completions",
+                        "http://primary.example/v1/chat/completions",
+                        "https://primary.example:8443/v1/chat/completions"):
+                request = backend._completion_backend_request(url, {})
+                assert "authorization" not in request.headers
+                assert "x-custom-secret" not in request.headers
+                assert "cookie" not in request.headers
+        finally:
+            await backend.close()
+    asyncio.run(run())
+
+
+def test_audit_stream_failure_does_not_fabricate_success(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        class FailingKernel:
+            async def stream(self, body):
+                yield b'data: {"choices":[{"delta":{"content":"partial work"}}]}\n\n'
+                raise k.HTTPException(status_code=502, detail="synthetic backend failure")
+        monkeypatch.setattr(k, "KERNEL", FailingKernel())
+        frames = [frame async for frame in k._safe_public_stream({"messages": []})]
+        assert b"partial work" in frames[0]
+        error = json.loads(frames[1].decode().splitlines()[0][6:])["error"]
+        assert error["status"] == 502
+        assert error["code"] == "jack_stage_failure"
+        assert error["type"] == "server_error"
+        assert "synthetic backend failure" in error["message"]
+        assert b'"finish_reason": "stop"' not in b"".join(frames)
+        assert frames[-1] == b"data: [DONE]\n\n"
+    asyncio.run(run())
