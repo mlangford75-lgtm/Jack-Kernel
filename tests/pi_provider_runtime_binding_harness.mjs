@@ -195,63 +195,6 @@ assert.equal((handlers.get("before_provider_request") || [])
   "No outcome status may leak across Pi sessions");
 console.log("Pi explicit tool success/failure receipts: PASS");
 
-// Multimodal tool envelopes must retain the original result identity, not
-// become a new user task. Exercise the installed provider hook as well as
-// the pure adapter, including negative and replay cases.
-const nativeImage = {type: "image", mimeType: "image/png", data: "AA=="};
-const nativeImage2 = {type: "image", mimeType: "image/png", data: "AQ=="};
-const wireImage = {type: "image_url", image_url: {url: "data:image/png;base64,AA=="}};
-const wireImage2 = {type: "image_url", image_url: {url: "data:image/png;base64,AQ=="}};
-const newUser = {role: "user", content: [{type: "text", text: "Inspect this image too"}, wireImage]};
-const attachment = {role: "user", content: [
-  {type: "text", text: "Attached image(s) from tool result:"}, wireImage, wireImage2]};
-const batch = [
-  {role: "user", content: "Verify the rendering"},
-  {role: "assistant", tool_calls: [{id: "image-a"}, {id: "text-b"}, {id: "image-c"}]},
-  {role: "tool", tool_call_id: "image-a", content: "first"},
-  {role: "tool", tool_call_id: "text-b", content: "second"},
-  {role: "tool", tool_call_id: "image-c", content: "third"},
-  attachment,
-];
-const resultMap = new Map([["image-a", [nativeImage]], ["text-b", []], ["image-c", [nativeImage2]]]);
-const beforeImages = JSON.stringify(batch);
-const normalized = restoreToolResultImages(batch, resultMap);
-assert.equal(normalized.length, 5);
-assert.deepEqual(normalized[2].content, [{type: "text", text: "first"}, wireImage]);
-assert.deepEqual(normalized[3], batch[3]);
-assert.deepEqual(normalized[4].content, [{type: "text", text: "third"}, wireImage2]);
-assert.equal(JSON.stringify(batch), beforeImages);
-assert.equal(restoreToolResultImages(normalized, resultMap), normalized);
-assert.deepEqual(restoreToolResultImages([...batch, newUser], resultMap).at(-1), newUser);
-assert.deepEqual(restoreToolResultImages([...batch, attachment], resultMap).at(-1), attachment,
-  "A second identical user image must survive normalization");
-const incomplete = new Map(resultMap); incomplete.delete("text-b");
-assert.equal(restoreToolResultImages(batch, incomplete), batch);
-const mismatched = new Map(resultMap); mismatched.set("image-c", [nativeImage]);
-assert.equal(restoreToolResultImages(batch, mismatched), batch);
-const bareUser = [batch[0], newUser];
-assert.equal(restoreToolResultImages(bareUser, resultMap), bareUser);
-const unfamiliar = [...batch.slice(0, -1), newUser];
-assert.equal(restoreToolResultImages(unfamiliar, resultMap), unfamiliar);
-const imageCtx = {...outcomeCtx, sessionManager: {getSessionId: () => "image-session", getBranch: () => []}};
-for (const [id, content] of resultMap) {
-  for (const fn of handlers.get("tool_execution_end") || []) {
-    fn({toolCallId: id, isError: false, result: {content}}, imageCtx);
-  }
-}
-const normalizedProposals = (handlers.get("before_provider_request") || [])
-  .map(fn => fn({payload: {messages: batch}}, imageCtx)).filter(Boolean);
-assert.equal(normalizedProposals.length, 1);
-assert.equal(normalizedProposals[0].messages.at(-1).role, "tool");
-assert.deepEqual(normalizedProposals[0].messages[2].content, normalized[2].content);
-assert.deepEqual(normalizedProposals[0].messages[4].content, normalized[4].content);
-assert.equal(normalizedProposals[0].messages[4].is_error, false);
-assert.equal((handlers.get("before_provider_request") || [])
-  .map(fn => fn({payload: {messages: batch}}, otherSession)).filter(Boolean).length, 0,
-  "Another session cannot borrow live image provenance");
-console.log("Pi multimodal tool result ownership: PASS");
-
-
 // Executor lifecycle reports are asynchronous observation only. They cannot
 // block tools or change the existing success/failure receipt behavior.
 for (const fn of handlers.get("tool_execution_start") || []) {
@@ -464,5 +407,63 @@ identityStatus = 404;
 for (const fn of handlers.get("before_agent_start") || []) await fn({});
 assert.equal(legacyHealthRequests, priorLegacy + 1);
 assert.equal(registrations.length, priorRegistrations + 1);
+// Exercise the separate image session after the existing runtime/outcome
+// lifecycle assertions; a real session transition must clear old ownership.
+// Multimodal tool envelopes must retain the original result identity, not
+// become a new user task. Exercise the installed provider hook as well as
+// the pure adapter, including negative and replay cases.
+const nativeImage = {type: "image", mimeType: "image/png", data: "AA=="};
+const nativeImage2 = {type: "image", mimeType: "image/png", data: "AQ=="};
+const wireImage = {type: "image_url", image_url: {url: "data:image/png;base64,AA=="}};
+const wireImage2 = {type: "image_url", image_url: {url: "data:image/png;base64,AQ=="}};
+const newUser = {role: "user", content: [{type: "text", text: "Inspect this image too"}, wireImage]};
+const attachment = {role: "user", content: [
+  {type: "text", text: "Attached image(s) from tool result:"}, wireImage, wireImage2]};
+const batch = [
+  {role: "user", content: "Verify the rendering"},
+  {role: "assistant", tool_calls: [{id: "image-a"}, {id: "text-b"}, {id: "image-c"}]},
+  {role: "tool", tool_call_id: "image-a", content: "first"},
+  {role: "tool", tool_call_id: "text-b", content: "second"},
+  {role: "tool", tool_call_id: "image-c", content: "third"},
+  attachment,
+];
+const resultMap = new Map([["image-a", [nativeImage]], ["text-b", []], ["image-c", [nativeImage2]]]);
+const beforeImages = JSON.stringify(batch);
+const normalized = restoreToolResultImages(batch, resultMap);
+assert.equal(normalized.length, 5);
+assert.deepEqual(normalized[2].content, [{type: "text", text: "first"}, wireImage]);
+assert.deepEqual(normalized[3], batch[3]);
+assert.deepEqual(normalized[4].content, [{type: "text", text: "third"}, wireImage2]);
+assert.equal(JSON.stringify(batch), beforeImages);
+assert.equal(restoreToolResultImages(normalized, resultMap), normalized);
+assert.deepEqual(restoreToolResultImages([...batch, newUser], resultMap).at(-1), newUser);
+assert.deepEqual(restoreToolResultImages([...batch, attachment], resultMap).at(-1), attachment,
+  "A second identical user image must survive normalization");
+const incomplete = new Map(resultMap); incomplete.delete("text-b");
+assert.equal(restoreToolResultImages(batch, incomplete), batch);
+const mismatched = new Map(resultMap); mismatched.set("image-c", [nativeImage]);
+assert.equal(restoreToolResultImages(batch, mismatched), batch);
+const bareUser = [batch[0], newUser];
+assert.equal(restoreToolResultImages(bareUser, resultMap), bareUser);
+const unfamiliar = [...batch.slice(0, -1), newUser];
+assert.equal(restoreToolResultImages(unfamiliar, resultMap), unfamiliar);
+const imageCtx = {...outcomeCtx, sessionManager: {getSessionId: () => "image-session", getBranch: () => []}};
+for (const [id, content] of resultMap) {
+  for (const fn of handlers.get("tool_execution_end") || []) {
+    fn({toolCallId: id, isError: false, result: {content}}, imageCtx);
+  }
+}
+const normalizedProposals = (handlers.get("before_provider_request") || [])
+  .map(fn => fn({payload: {messages: batch}}, imageCtx)).filter(Boolean);
+assert.equal(normalizedProposals.length, 1);
+assert.equal(normalizedProposals[0].messages.at(-1).role, "tool");
+assert.deepEqual(normalizedProposals[0].messages[2].content, normalized[2].content);
+assert.deepEqual(normalizedProposals[0].messages[4].content, normalized[4].content);
+assert.equal(normalizedProposals[0].messages[4].is_error, false);
+assert.equal((handlers.get("before_provider_request") || [])
+  .map(fn => fn({payload: {messages: batch}}, otherSession)).filter(Boolean).length, 0,
+  "Another session cannot borrow live image provenance");
+console.log("Pi multimodal tool result ownership: PASS");
+
 await new Promise((resolve) => server.close(resolve));
 console.log("Pi provider runtime binding harness: PASS");
