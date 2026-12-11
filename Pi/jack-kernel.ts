@@ -442,9 +442,9 @@ export default async function (pi) {
     "authorized patch/script tool, then read the file back to verify. Do not " +
     "retry Pi's built-in edit. Third-party replacement edit tools are allowed.";
   let editHiddenByJack = false;
-  // Local operator-controlled experiment, disabled by default. This changes
-  // availability only; all execution authority remains with Jack admission.
-  const nativeEditExperiment = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT === "1";
+  // Native edit is available by default when selected by Pi. Retain the
+  // previous operator switch as an explicit opt-out, not an authority grant.
+  const nativeEditEnabled = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT !== "0";
   function editToolOrigin() {
     if (typeof pi.getAllTools !== "function") return "unknown";
     try {
@@ -471,7 +471,7 @@ export default async function (pi) {
     // Native-only: never impose this instruction on third-party/SDK editors.
     const shouldGuide =
       String(ctx?.model?.provider || "") === PROVIDER_NAME &&
-      editToolOrigin() === "builtin" && !nativeEditExperiment();
+      editToolOrigin() === "builtin" && !nativeEditEnabled();
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines)) {
       const next = guidelines.filter((line) => line !== NATIVE_EDIT_ALTERNATIVE);
@@ -495,7 +495,7 @@ export default async function (pi) {
     const active = pi.getActiveTools();
     if (!Array.isArray(active)) return;
     const origin = editToolOrigin();
-    if (provider === PROVIDER_NAME && !nativeEditExperiment()) {
+    if (provider === PROVIDER_NAME && !nativeEditEnabled()) {
       if (origin === "builtin" && active.includes("edit")) {
         pi.setActiveTools(active.filter((name) => name !== "edit"));
         editHiddenByJack = true;
@@ -724,7 +724,7 @@ export default async function (pi) {
     nativeEditAdmissions.delete(callId);
     nativeEditMatchFailures.delete(callId);
     if (admittedEdit && admittedEdit.binding === activeRuntimeBinding &&
-        admittedEdit.session === sessionId && nativeEditExperiment() &&
+        admittedEdit.session === sessionId && nativeEditEnabled() &&
         editToolOrigin() === "builtin" && nativeEditMismatch(event, admittedEdit)) {
       nativeEditMatchFailures.set(callId, admittedEdit);
       while (nativeEditMatchFailures.size > 128) {
@@ -790,7 +790,7 @@ export default async function (pi) {
         const nativeFailure = nativeEditMatchFailures.get(id);
         return { ...message, is_error: true,
           ...(nativeFailure?.session === sessionId && nativeFailure.binding === activeRuntimeBinding &&
-              nativeEditExperiment() && editToolOrigin() === "builtin"
+              nativeEditEnabled() && editToolOrigin() === "builtin"
               ? { jack_native_edit_match_failure: true } : {}) };
       }
       if (successfulToolCalls.get(id) === sessionId) {
@@ -843,9 +843,9 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
-    const nativeAtProposal = toolName === "edit" && nativeEditExperiment() &&
+    const nativeAtProposal = toolName === "edit" && nativeEditEnabled() &&
       editToolOrigin() === "builtin";
-    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditExperiment()) {
+    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditEnabled()) {
       // Guard stale native calls even if a model still has an old declaration.
       // Never deny SDK, third-party or unidentifiable editors by name alone.
       return { block: true, reason: NATIVE_EDIT_ALTERNATIVE };
@@ -892,7 +892,7 @@ export default async function (pi) {
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
         const id = String(event?.toolCallId || "");
         const target = event?.input?.path;
-        if (nativeAtProposal && nativeEditExperiment() && editToolOrigin() === "builtin" &&
+        if (nativeAtProposal && nativeEditEnabled() && editToolOrigin() === "builtin" &&
             binding === activeRuntimeBinding && session && id &&
             typeof target === "string" && target.length > 0) {
           nativeEditAdmissions.set(id, { session, binding, path: target });

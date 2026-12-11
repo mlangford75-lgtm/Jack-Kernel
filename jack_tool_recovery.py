@@ -157,8 +157,8 @@ class ToolRecoveryState:
         if self.native_edit_advisory_due:
             return (
                 "Two native edit calls reported exact-text matching failures on the same target. "
-                "Inspect the current file, then consider a corrected edit or another authorized "
-                "patch/script or verified read-and-rewrite method. Preserve unrelated content "
+                "Inspect the current file, then switch to another available authorized editing method "
+                "rather than repeating the same native edit approach. Preserve unrelated content "
                 "and verify the result. Do not bypass a denied target."
             )
         if self.events:

@@ -17,7 +17,7 @@ process.env.JACK_PI_JACK_RUNTIME_ID = "runtime-edit-policy";
 delete process.env.JACK_PI_JACK_URL;
 delete process.env.JACK_PI_JACK_TOKEN;
 
-delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
+process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT = "0";
 const admission = [];
 let admissionOutcome = "ALLOW";
 let admissionStatus = 200;
@@ -138,13 +138,13 @@ toolSource="extension";
 toolPath="~/.pi/agent/extensions/alternative-editor.ts";
 await start({},jackCtx);
 assert.equal(active.includes("edit"),true,"third-party replacement remains available");
-// Enable native edit only through the local experiment switch. Previously
-// hidden tools are restored, but independently disabled tools are not added.
+// Unset the explicit opt-out: native edit is now enabled by default.
+// Previously hidden tools are restored; independently disabled tools are not added.
 toolSource="builtin";
 toolPath="<builtin:edit>";
 await start({},jackCtx);
 assert.equal(active.includes("edit"),false);
-process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT="1";
+delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
 const experimentEvent = {systemPromptOptions:{promptGuidelines:["Original guideline"]}};
 assert.equal(await start(experimentEvent,jackCtx),undefined);
 assert.deepEqual(experimentEvent.systemPromptOptions.promptGuidelines,["Original guideline"]);
@@ -198,12 +198,16 @@ admissionOutcome="ALLOW";
 active=active.filter(name=>name!=="edit");
 await start({},jackCtx);
 assert.equal(active.includes("edit"),false,"experiment must not grant independently disabled edit");
-delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
+process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT = "0";
 active.push("edit");
 await start({},jackCtx);
 assert.equal(active.includes("edit"),false);
 const count=admission.length;
 assert.equal((await call(editRequest,jackCtx))?.block,true);
-assert.equal(admission.length,count,"rollback restores existing native suppression");
+assert.equal(admission.length,count,"explicit opt-out restores native suppression");
+process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT = "1";
+await start({},jackCtx);
+assert.equal(active.includes("edit"),true,"legacy explicit enable remains supported");
+delete process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT;
 await new Promise(resolve=>server.close(resolve));
 console.log("Pi edit source policy harness: PASS");

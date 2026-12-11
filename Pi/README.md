@@ -140,8 +140,8 @@ Jack Orchestrator is a separate cognition-only supervisory client. It should use
 
 The private bridge at `127.0.0.1:8013`, its `controlToken`, backend endpoints, and Primary Pi mutable state remain behind Jack.
 
-### Native edit comparative experiment
+### Native edit availability and recovery
 
-Set `JACK_PI_NATIVE_EDIT_EXPERIMENT=1` in the local Pi worker environment to allow the registered native edit tool when already selected. The experiment retains the normal Kernel stage, credential, path and executor-admission protections; a denied or stale call remains blocked. Unset the variable (or set it to `0`) to restore the current native-only restriction. Third-party editors and independently disabled tools retain their existing behavior. Do not promote this experiment to a default without representative targeted-edit versus rewrite measurements.
+Pi's registered native edit tool is available by default when already selected by Pi. The legacy environment switch `JACK_PI_NATIVE_EDIT_EXPERIMENT=0` explicitly opts out; unset or `1` enables the normal native edit path. All Kernel stage, credential, path and executor-admission protections remain in force. Third-party editors and independently disabled tools retain their existing behavior.
 
-The experiment issues one non-blocking correction advisory after two consecutive explicitly reported native exact-text failures for the same represented target. Jack verifies the pending call identity and Pi executor context before using the classification. Unknown or unrelated results interrupt this advisory sequence. The classification depends on the installed Pi version's recognizable error format; unrecognized errors retain normal tool recovery. It grants no authority and does not remove edit from the tool surface.
+After two consecutive explicitly reported native exact-text matching failures on the same represented target, Jack directs the model to inspect the current file and switch to another available authorized editing method. The agent chooses and executes the alternative and verifies the result. Jack verifies pending call identity and Pi executor context before using the classification. Unknown or unrelated results interrupt the sequence; unrecognized errors retain normal recovery. This advisory grants no authority, never bypasses a denial and does not remove edit from the tool surface.
