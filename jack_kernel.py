@@ -10063,9 +10063,13 @@ class OpenAICompatibleBackend:
         headers = self._headers() if same_origin else {"Content-Type": "application/json"}
         request = self._client.build_request("POST", url, headers=headers, json=payload)
         if not same_origin:
-            # HTTPX's cookie jar is domain-scoped, not origin-scoped.
-            for name in ("authorization", "proxy-authorization", "cookie"):
-                request.headers.pop(name, None)
+            # Retain only transport framing and the explicitly safe content
+            # type. Client defaults and domain-scoped cookies may contain
+            # credentials under arbitrary names.
+            safe = {"host", "content-type", "content-length", "transfer-encoding"}
+            for name in list(request.headers):
+                if name.lower() not in safe:
+                    request.headers.pop(name, None)
         return request
 
     async def _lmstudio_loaded_models(self) -> Tuple[List[Dict[str, Any]], str]:
@@ -10529,7 +10533,7 @@ class OpenAICompatibleBackend:
             # not the upstream Chat Completions tool-message schema. Pi also
             # tags replayed historical tool results, which need not have a
             # private _jack_ field. Never mutate the caller's original message.
-            outcome_fields = ("is_error", "isError", "tool_outcome")
+            outcome_fields = ("is_error", "isError", "tool_outcome", "jack_native_edit_match_failure")
             must_strip_outcome = (
                 message.get("role") == "tool"
                 and any(key in message for key in outcome_fields)
@@ -11325,8 +11329,10 @@ class OpenAICompatibleBackend:
             ) from exc
 
         # Only retry before generation when an OPTIONAL cache feature is rejected.
-        if cache_decision.alternate_endpoint and response.status_code == 404:
-            LOG.warning("Optional auxiliary cache endpoint returned 404; falling back to primary backend")
+        if (cache_decision.alternate_endpoint and url != primary_url and
+                (response.status_code == 404 or
+                 (response.status_code in {401, 403} and not self._same_backend_origin(url)))):
+            LOG.warning("Optional auxiliary cache endpoint rejected access; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
             response = await post_primary_or_retry(current_payload)
@@ -11437,9 +11443,11 @@ class OpenAICompatibleBackend:
             self._cache_router.disable_unavailable_aux()
             url = primary_url
             response = await send_stream(current_payload)
-        if cache_decision.alternate_endpoint and response.status_code == 404:
+        if (cache_decision.alternate_endpoint and url != primary_url and
+                (response.status_code == 404 or
+                 (response.status_code in {401, 403} and not self._same_backend_origin(url)))):
             await response.aclose()
-            LOG.warning("Optional auxiliary cache endpoint returned 404; falling back to primary backend")
+            LOG.warning("Optional auxiliary cache endpoint rejected access; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
             response = await send_stream(current_payload)

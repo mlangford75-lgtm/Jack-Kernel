@@ -173,7 +173,8 @@ def test_optional_retries_preserve_other_fields_in_both_transports(monkeypatch):
         backend._model_metadata_checked = True
         payload = {"id_slot": 1, "min_p": 0.0, "stream_options": {"include_usage": True},
                    "messages": [{"role":"user","content":"unchanged"}], "temperature": 0.7}
-        decision = SimpleNamespace(base_url="http://test", primary_base_url="http://test",
+        primary = backend.cfg.backend_base_url.rstrip("/")
+        decision = SimpleNamespace(base_url=primary, primary_base_url=primary,
                                    alternate_endpoint=False)
         monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (copy.deepcopy(payload), decision))
         disabled = []
@@ -210,4 +211,52 @@ def test_optional_retries_preserve_other_fields_in_both_transports(monkeypatch):
                 await invoke(streamed)
             assert client.requests == [payload]
             payload["min_p"] = 0.0
+    asyncio.run(run())
+
+
+def test_audit_auxiliary_auth_rejection_falls_back_without_leaking_credentials(monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+
+    async def run():
+        for streamed in (False, True):
+            backend = m.OpenAICompatibleBackend(m.CFG)
+            await backend._client.aclose()
+            primary = backend.cfg.backend_base_url.rstrip("/")
+            aux = "http://aux.invalid/v1"
+            seen = []
+            def reply(request):
+                seen.append(request)
+                if request.url.host == "aux.invalid":
+                    return httpx.Response(401, text="authentication required")
+                if streamed:
+                    return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+                return httpx.Response(200, json={"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]})
+            backend._client = httpx.AsyncClient(
+                transport=httpx.MockTransport(reply),
+                headers={"X-Default-Secret": "synthetic-default"},
+            )
+            backend._headers = lambda: {"Content-Type": "application/json",
+                                        "Authorization": "Bearer synthetic",
+                                        "X-Secret": "synthetic"}
+            backend._resolved_model = "test-model"
+            backend._model_metadata_checked = True
+            payload = {"messages": [{"role": "user", "content": "preserve"}], "stream": streamed}
+            decision = SimpleNamespace(base_url=aux, primary_base_url=primary, alternate_endpoint=True)
+            monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (dict(payload), decision))
+            args = dict(messages=payload["messages"], secondary_system="", profile=m.STAGES["extended_initial"])
+            try:
+                if streamed:
+                    assert [chunk async for chunk in backend.chat_stream(**args)]
+                else:
+                    assert (await backend.chat(**args))["choices"][0]["message"]["content"] == "ok"
+                assert len(seen) == 2
+                assert seen[0].url.host == "aux.invalid"
+                for name in ("authorization", "x-secret", "x-default-secret", "cookie"):
+                    assert name not in seen[0].headers
+                assert seen[1].headers["authorization"] == "Bearer synthetic"
+                assert seen[1].headers["x-secret"] == "synthetic"
+                assert json.loads(seen[0].content) == json.loads(seen[1].content) == payload
+            finally:
+                await backend.close()
     asyncio.run(run())

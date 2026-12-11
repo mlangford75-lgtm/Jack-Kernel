@@ -54,17 +54,35 @@ def _message_content(value: Any) -> Any:
         if typ in {"input_text", "output_text", "text"}:
             text_buf.append(str(item.get("text") or ""))
         elif typ in {"input_image", "image_url"}:
-            url = item.get("image_url") or item.get("url")
-            if url:
+            image = item.get("image_url") or item.get("url")
+            url = image.get("url") if isinstance(image, dict) else image
+            if isinstance(url, str) and url:
                 if text_buf:
                     blocks.append({"type": "text", "text": "".join(text_buf)})
                     text_buf = []
-                blocks.append({"type": "image_url", "image_url": {"url": str(url)}})
+                image_url = {"url": url}
+                detail = image.get("detail") if isinstance(image, dict) else item.get("detail")
+                if isinstance(detail, str):
+                    image_url["detail"] = detail
+                blocks.append({"type": "image_url", "image_url": image_url})
     if text_buf:
         blocks.append({"type": "text", "text": "".join(text_buf)})
     if blocks and all(x.get("type") == "text" for x in blocks):
         return "".join(str(x.get("text") or "") for x in blocks)
     return blocks or ""
+
+
+def _tool_output_content(value: Any) -> Any:
+    """Keep supported image evidence and preserve text-only output semantics."""
+    if isinstance(value, dict):
+        for key in ("body", "content"):
+            if key in value:
+                return _tool_output_content(value[key])
+    if isinstance(value, list):
+        projected = _message_content(value)
+        if isinstance(projected, list):
+            return projected
+    return _text(value)
 
 
 def _tools(
@@ -203,7 +221,7 @@ def _messages(
             # Kernel admission and content screening still apply.
             call_id = item.get("call_id")
             if isinstance(call_id, str) and call_id.strip():
-                out.append({"role": "tool", "tool_call_id": call_id, "content": _text(item.get("output"))})
+                out.append({"role": "tool", "tool_call_id": call_id, "content": _tool_output_content(item.get("output"))})
             else:
                 note("unlinked_tool_output")
                 output = _text(item.get("output"))

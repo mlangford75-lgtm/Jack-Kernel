@@ -437,3 +437,24 @@ def test_shell_guidance_does_not_invent_login_parameter():
     assert function["parameters"] == shell["parameters"]
     assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in function["description"]
     assert "Set login to false." not in function["description"]
+
+
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_audit_linked_multimodal_output(kind, wrapped):
+    blocks = [
+        {"type": "input_text", "text": "before"},
+        {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ==", "detail": "high"}},
+        {"type": "output_text", "text": "after"},
+    ]
+    output = {"body": blocks} if wrapped else blocks
+    original = json.dumps(output)
+    messages = compat._messages({"input": [{"type": kind, "call_id": "image-call", "output": output}]})
+    assert messages == [{"role": "tool", "tool_call_id": "image-call", "content": [
+        {"type": "text", "text": "before"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ==", "detail": "high"}},
+        {"type": "text", "text": "after"},
+    ]}]
+    assert json.dumps(output) == original
