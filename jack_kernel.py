@@ -11570,6 +11570,11 @@ class GenerationBudgetExceeded(RuntimeError):
         self.message = message if message in {MAX_OUTPUT, MAX_CONTEXT, COMPACTION_REQUIRED} else MAX_OUTPUT
         super().__init__(self.message)
 
+    @property
+    def admission_blocked(self) -> bool:
+        # Produced before backend generation by qualified request measurement.
+        return self.kind == "admission" and self.message in {MAX_CONTEXT, COMPACTION_REQUIRED}
+
     def public_content(self) -> str:
         return (self.partial_content + "\n\n" if self.partial_content else "") + self.message
 
@@ -15668,9 +15673,15 @@ class JackQwenKernel:
                 # the source generator is suspended. Its subsequent aclose()
                 # delivers GeneratorExit, not the original security exception.
                 failure = owner.get("outer_failure") or failure
-                terminal = isinstance(failure, (
-                    GenerationBudgetExceeded, ToolRecoveryExhausted,
-                )) or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
+                admission_blocked = (
+                    isinstance(failure, GenerationBudgetExceeded) and failure.admission_blocked
+                )
+                terminal = (
+                    isinstance(failure, ToolRecoveryExhausted)
+                    or (isinstance(failure, GenerationBudgetExceeded)
+                        and (not admission_blocked or _one_shot_max_enabled()))
+                    or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
+                )
                 terminal = terminal or (_one_shot_max_enabled() and isinstance(failure, asyncio.CancelledError))
                 if terminal:
                     if isinstance(state, PendingToolResume):
@@ -15699,7 +15710,12 @@ class JackQwenKernel:
                         await self._rearm_pending_debugging_intake_resume(state)
                     elif isinstance(state, PendingDebuggingUserResume):
                         await self._rearm_pending_debugging_user_resume(state)
-                    elif isinstance(state, PendingToolResume) and scope is None:
+                    elif isinstance(state, PendingToolResume) and (
+                        scope is None or (admission_blocked and state.accepted_tool_results is not None)
+                    ):
+                        # Admission did not dispatch generation. Retain the exact
+                        # sealed results and existing budget ledger; do not grant
+                        # authority to caller-rewritten history.
                         await self._rearm_pending_tool_resume(state)
                 if scope is not None:
                     await self._agentic_phase3g_settle_scope(scope)
@@ -15935,6 +15951,9 @@ class JackQwenKernel:
                 usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             )
         except GenerationBudgetExceeded as exc:
+            if exc.admission_blocked:
+                LOG.warning("%s (nonstream admission)", exc)
+                raise HTTPException(status_code=409, detail=exc.message) from None
             _agentic_mark_stage1_failure(type(exc).__name__)
             LOG.warning("%s (nonstream)", exc)
             return KernelResult(
@@ -16053,6 +16072,9 @@ class JackQwenKernel:
             async for chunk in self._tool_recovery_handoff_stream(exc):
                 yield chunk
         except GenerationBudgetExceeded as exc:
+            if exc.admission_blocked:
+                LOG.warning("%s (stream admission)", exc)
+                raise
             # Terminal failure, never a successful Stage-1 freeze or Stage-2
             # memory commit. Do not retry or repeat any agent tool.
             if AGENTIC_MODE:
@@ -19028,6 +19050,8 @@ async def _safe_public_stream(
             detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
         if security is not None:
             failure_text = "\n\n" + security[2]
+        elif isinstance(exc, GenerationBudgetExceeded) and exc.admission_blocked:
+            failure_text = exc.message
         elif isinstance(exc, RepeatedLoopInterrupt):
             failure_text = "Jack Kernel interrupt - Repeated Loop Failure"
         elif isinstance(exc, RepeatedToolCycleInterrupt):
@@ -19046,6 +19070,8 @@ async def _safe_public_stream(
         if security is not None:
             status, code, _ = security
             error_type = "security_error"
+        elif isinstance(exc, GenerationBudgetExceeded) and exc.admission_blocked:
+            status, code, error_type = 409, "jack_context_admission", "request_error"
         elif terminal_stream_failure(exc):
             status, code, error_type = 409, "jack_terminal_interrupt", "interrupt_error"
         else:

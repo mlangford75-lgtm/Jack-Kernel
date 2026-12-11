@@ -314,3 +314,77 @@ def test_stage_transition_does_not_replenish_checkpoint_ledger(k, monkeypatch):
         assert retry is checkpoint and retry.remaining_output() == remaining
     finally:
         k._DYNAMIC_REASONING_TURN.reset(token)
+
+
+@pytest.mark.parametrize("kind,message_name,rearmed", [
+    ("admission", "COMPACTION_REQUIRED", True),
+    ("admission", "MAX_CONTEXT", True),
+    ("output", "MAX_OUTPUT", False),
+])
+def test_audit_capacity_disposition_preserves_only_admission_checkpoint(k, kind, message_name, rearmed):
+    import asyncio
+    import time
+    async def exercise():
+        active = k.KERNEL
+        call_id = "audit-capacity-" + message_name
+        meter = k.GenerationBudgetMonitor()
+        state = k.PendingToolResume(
+            resume_id=call_id, stage_key="thesis",
+            history=[{"role": "user", "content": "inspect"},
+                     {"role": "assistant", "content": "", "tool_calls": [
+                         {"id": call_id, "type": "function", "function": {
+                             "name": "read", "arguments": '{"path":"test.txt"}'}}]}],
+            secondary_system="", usage={}, tools=None, tool_choice=None,
+            expected_tool_call_ids=(call_id,), created_at=time.time(),
+            generation_budget=meter)
+        active._pending_authority.register(state)
+        active._pending_tool_resumes[call_id] = state
+        messages = [{"role": "tool", "tool_call_id": call_id, "content": "evidence"}]
+        try:
+            with pytest.raises(k.GenerationBudgetExceeded):
+                async with active._request_resume_scope():
+                    assert (await active._consume_pending_tool_resume(messages))[0] is state
+                    raise k.GenerationBudgetExceeded(kind, message=getattr(k, message_name))
+            assert not state.in_flight
+            assert (call_id in active._pending_tool_resumes) is rearmed
+            if rearmed:
+                assert state.generation_budget is meter
+                assert state.accepted_tool_results[0]["content"] == "evidence"
+                async with active._request_resume_scope():
+                    with pytest.raises(k.HTTPException):
+                        await active._consume_pending_tool_resume([
+                            {**messages[0], "content": "substituted"}])
+                    assert (await active._consume_pending_tool_resume(messages))[0] is state
+        finally:
+            await active._retire_pending_tool_resume(state)
+    asyncio.run(exercise())
+
+
+def test_audit_admission_is_not_output_exhaustion_on_either_wire(k, monkeypatch):
+    import asyncio
+    import json
+    import jack_responses_compat as compat
+    async def exercise():
+        async def fail_run(body):
+            raise k.GenerationBudgetExceeded("admission", message=k.COMPACTION_REQUIRED)
+        async def fail_stream(body):
+            if False:
+                yield b""
+            raise k.GenerationBudgetExceeded("admission", message=k.COMPACTION_REQUIRED)
+        monkeypatch.setattr(k.KERNEL, "_run_impl", fail_run)
+        monkeypatch.setattr(k.KERNEL, "_stream_impl", fail_stream)
+        with pytest.raises(k.HTTPException) as caught:
+            await k.KERNEL.run({"messages": []})
+        assert caught.value.status_code == 409
+        assert caught.value.detail == k.COMPACTION_REQUIRED
+        wire = [chunk async for chunk in k._safe_public_stream({"messages": []})]
+        error = json.loads(wire[0].decode().splitlines()[0][6:])["error"]
+        assert error["code"] == "jack_context_admission"
+        assert error["message"] == k.COMPACTION_REQUIRED
+        assert b'"finish_reason": "length"' not in b"".join(wire)
+        response = b"".join([chunk async for chunk in compat._stream(k, {"messages": []}, {})])
+        assert b"response.failed" in response
+        assert b"jack_context_admission" in response
+        assert k.COMPACTION_REQUIRED.encode() in response
+        assert b"response.completed" not in response
+    asyncio.run(exercise())
