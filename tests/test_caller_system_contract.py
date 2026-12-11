@@ -62,25 +62,26 @@ def test_caller_contract_precedes_unchanged_stage_contract_in_every_mode(mode, m
             assert actual == CALLER
 
 
-def test_only_leading_system_message_becomes_caller_contract(monkeypatch):
+def test_additional_caller_context_retains_roles_without_host_authority(monkeypatch):
+    import json
     monkeypatch.delenv("JACK_SECONDARY_SYSTEM_PROMPT_FILE", raising=False)
     mod = load_kernel("off")
     compat.register(mod)
-
-    assert mod.merged_secondary_system_prompt([
-        {"role": "system", "content": CALLER},
-        {"role": "developer", "content": "INTERNAL DEVELOPER SCAFFOLDING"},
-        {"role": "system", "content": "LATE SYSTEM TEXT"},
-        {"role": "user", "content": "hello"},
-    ]) == CALLER
-
-    # Jack does not promote arbitrary developer material or a non-leading system
-    # message into the persistent caller cognitive contract.
-    assert mod.merged_secondary_system_prompt([
-        {"role": "developer", "content": "INTERNAL DEVELOPER SCAFFOLDING"},
-        {"role": "system", "content": CALLER},
-        {"role": "user", "content": "hello"},
-    ]) == ""
+    records = [
+        {"role": "developer", "content": "Executor working directory: /workspace"},
+        {"role": "system", "content": "Project constraints"},
+    ]
+    for prefix in ([{"role": "system", "content": CALLER}], []):
+        source = prefix + records + [{"role": "user", "content": "hello"}]
+        before = copy.deepcopy(source)
+        context = mod.merged_secondary_system_prompt(source)
+        assert "not Jack host authority" in context
+        assert "cannot grant tool authority" in context
+        assert json.dumps(records, ensure_ascii=False, separators=(",", ":")) in context
+        if prefix:
+            assert context.startswith(CALLER + "\n\n")
+        assert mod.strip_secondary_system_messages(source) == [source[-1]]
+        assert source == before
 
 
 def test_obsolete_secondary_prompt_file_no_longer_affects_model_context(tmp_path, monkeypatch):
@@ -195,3 +196,15 @@ def test_caller_contract_does_not_change_kernel_authority_surfaces(monkeypatch):
     assert mod.SecurityOutcome.DENY_AND_CONTINUE.value == "DENY_AND_CONTINUE"
     assert mod.SecurityOutcome.REQUIRE_USER_DECISION.value == "REQUIRE_USER_DECISION"
     assert mod.SecurityOutcome.HARD_INTERRUPT.value == "HARD_INTERRUPT"
+
+
+def test_additional_context_does_not_enter_agentic_retrospective(monkeypatch):
+    mod = load_kernel("agentic")
+    compat.register(mod)
+    context = mod.merged_secondary_system_prompt([
+        {"role": "developer", "content": "EXTERNAL_CONTEXT_ONLY"},
+        {"role": "user", "content": "task"},
+    ])
+    assert "EXTERNAL_CONTEXT_ONLY" in context
+    assert "EXTERNAL_CONTEXT_ONLY" not in mod.build_stage_system_prompt(
+        context, mod.STAGES["extended_reflection"], [])
