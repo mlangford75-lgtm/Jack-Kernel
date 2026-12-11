@@ -292,6 +292,64 @@ async function fetchJackModels(url, token, health) {
   });
 }
 
+// Pi's Chat Completions adapter lifts the images from a contiguous tool-result
+// batch into a synthetic user message. Recover the original tool ownership
+// using the session's actual ToolResultMessage data, not the heading alone.
+// Never consume a genuine user message or guess at an unmatched image.
+export function restoreToolResultImages(messages, results) {
+  if (!Array.isArray(messages) || !results || !results.size) return messages;
+  let changed = false;
+  const output = [];
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (message?.role !== "tool") {
+      output.push(message);
+      continue;
+    }
+    const batch = [message];
+    while (messages[i + 1]?.role === "tool") batch.push(messages[++i]);
+    const attachment = messages[i + 1];
+    const content = attachment?.content;
+    if (attachment?.role !== "user" || !Array.isArray(content) ||
+        content.length < 2 || content[0]?.type !== "text" ||
+        content[0]?.text !== "Attached image(s) from tool result:" ||
+        !content.slice(1).every(block => block?.type === "image_url" &&
+          typeof block.image_url?.url === "string")) {
+      output.push(...batch);
+      continue;
+    }
+    const expected = batch.map(tool => results.get(String(tool.tool_call_id || "")));
+    // Every returned result must be accounted for, including text-only
+    // siblings. One source image is one attachment block, in source order.
+    if (expected.some(result => !Array.isArray(result)) ||
+        batch.some(tool => typeof tool.content !== "string")) {
+      output.push(...batch);
+      continue;
+    }
+    const urls = expected.flatMap(parts => parts.filter(block => block?.type === "image")
+      .map(block => typeof block.mimeType === "string" && typeof block.data === "string"
+        ? `data:${block.mimeType};base64,${block.data}` : null));
+    const images = content.slice(1);
+    if (!urls.length || urls.length !== images.length ||
+        urls.some((url, index) => url === null || url !== images[index].image_url.url)) {
+      output.push(...batch);
+      continue;
+    }
+    let offset = 0;
+    for (let j = 0; j < batch.length; j++) {
+      const count = expected[j].filter(block => block?.type === "image").length;
+      output.push(count ? { ...batch[j], content: [
+        { type: "text", text: batch[j].content },
+        ...images.slice(offset, offset + count),
+      ] } : batch[j]);
+      offset += count;
+    }
+    i++; // consume only the verified synthetic attachment; later U stays U
+    changed = true;
+  }
+  return changed ? output : messages;
+}
+
 export default async function (pi) {
   let activeRuntimeBinding = null;
   let managedProviderReady = false;
@@ -613,6 +671,12 @@ export default async function (pi) {
   // Both are observational and bound to tool-call ID and Pi session.
   const failedToolCalls = new Map();
   const successfulToolCalls = new Map();
+  // Current live results complement persisted session history (which may not
+  // yet have flushed when Pi starts the next provider request).
+  const liveToolResultContent = new Map();
+  pi.on("agent_start", () => liveToolResultContent.clear());
+  pi.on("agent_end", () => liveToolResultContent.clear());
+  pi.on("session_shutdown", () => liveToolResultContent.clear());
   // Exact, admitted native-origin invocations only. Classifications are
   // advisory executor reports, never security authority or success evidence.
   const nativeEditAdmissions = new Map();
@@ -647,8 +711,12 @@ export default async function (pi) {
     if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== activeRuntimeBinding) {
       failedToolCalls.clear();
       successfulToolCalls.clear();
+      liveToolResultContent.clear();
       outcomeSessionId = sessionId;
       outcomeRuntimeBinding = activeRuntimeBinding;
+    }
+    if (Array.isArray(event?.result?.content)) {
+      liveToolResultContent.set(callId, event.result.content);
     }
     const admittedEdit = nativeEditAdmissions.get(callId);
     nativeEditAdmissions.delete(callId);
@@ -684,13 +752,35 @@ export default async function (pi) {
   pi.on("before_provider_request", (event, ctx) => {
     if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
-    if (!sessionId || sessionId !== outcomeSessionId || !activeRuntimeBinding ||
-        outcomeRuntimeBinding !== activeRuntimeBinding) return;
+    if (!sessionId || !activeRuntimeBinding) return;
     const payload = event?.payload;
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return;
-    let tagged = false;
-    const messages = payload.messages.map((message) => {
-      if (message?.role !== "tool") return message;
+    const sameOutcomeOwner = sessionId === outcomeSessionId &&
+      outcomeRuntimeBinding === activeRuntimeBinding;
+    let sourceMessages = payload.messages;
+    // Only inspect native session provenance for a potential split media
+    // envelope. No full-history processing on the normal text-only path.
+    if (sourceMessages.some(message => message?.role === "user" &&
+        Array.isArray(message.content) && message.content[0]?.text === "Attached image(s) from tool result:")) {
+      const results = new Map();
+      try {
+        for (const entry of ctx.sessionManager?.getBranch?.() || []) {
+          const message = entry?.message;
+          if (message?.role === "toolResult" && Array.isArray(message.content)) {
+            results.set(String(message.toolCallId || ""), message.content);
+          }
+        }
+      } catch {
+        // Live events can still establish exact image provenance.
+      }
+      if (sameOutcomeOwner) {
+        for (const [id, content] of liveToolResultContent) results.set(id, content);
+      }
+      sourceMessages = restoreToolResultImages(sourceMessages, results);
+    }
+    let tagged = sourceMessages !== payload.messages;
+    const messages = sourceMessages.map((message) => {
+      if (!sameOutcomeOwner || message?.role !== "tool") return message;
       const id = String(message.tool_call_id || "");
       if (!id) return message;
       if (failedToolCalls.get(id) === sessionId) {

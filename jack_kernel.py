@@ -1873,6 +1873,93 @@ def _coder_stage2_spec_source(history: List[Dict[str, Any]]) -> Optional[str]:
     return _content_to_text(plans[0].get("content"))
 
 
+def _tool_image_content_parts(content: Any) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
+    """Recognize a losslessly representable text/image tool result.
+
+    Structured results of other kinds remain untouched. This is a wire-format
+    adapter, not a task-origin or tool-authority decision.
+    """
+    if not isinstance(content, list) or not content:
+        return None
+    texts: List[str] = []
+    images: List[Dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            return None
+        if block.get("type") == "text" and isinstance(block.get("text"), str) and set(block) == {"type", "text"}:
+            texts.append(block["text"])
+        elif block.get("type") == "image_url" and isinstance(block.get("image_url"), dict) and isinstance(block["image_url"].get("url"), str):
+            images.append(block)
+        else:
+            return None
+    return ("\n".join(texts), images) if images else None
+
+
+def _project_tool_images_for_chat_completions(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Lift media after each complete tool-result batch for Chat Completions.
+
+    The canonical history retains the role, call ID and entire result. Only the
+    last backend-facing projection uses user-role media, after task ownership,
+    stage selection and authority checks. Do not split a parallel result batch.
+    """
+    if not any(isinstance(m, dict) and m.get("role") == "tool"
+               and _tool_image_content_parts(m.get("content")) is not None for m in messages):
+        return messages
+    projected: List[Dict[str, Any]] = []
+    media: List[Dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            if media:
+                projected.append({"role": "user", "content": [
+                    {"type": "text", "text": "Attached image(s) from tool result:"}, *media]})
+                media = []
+            projected.append(message)
+            continue
+        parts = _tool_image_content_parts(message.get("content"))
+        if parts is None:
+            projected.append(message)
+            continue
+        text, images = parts
+        projected.append({**message, "content": text if text else "(see attached image)"})
+        media.extend(images)
+    if media:
+        projected.append({"role": "user", "content": [
+            {"type": "text", "text": "Attached image(s) from tool result:"}, *media]})
+    return projected
+
+
+def _working_evidence_capsule_content(capsule: Dict[str, Any]) -> Any:
+    """Carry image evidence as actual media, not token-expensive quoted base64."""
+    media: List[Dict[str, Any]] = []
+    events = []
+    for event in capsule["events"]:
+        parts = (_tool_image_content_parts(event.get("content"))
+                 if event.get("type") == "returned_result" else None)
+        if parts is None:
+            events.append(event)
+            continue
+        # Keep the result's text and ordered image references in its original
+        # chronological position. The actual image blocks accompany the JSON.
+        blocks = []
+        for block in event["content"]:
+            if block["type"] == "image_url":
+                media.append(block)
+                blocks.append({"type": "attached_image_reference", "index": len(media)})
+            else:
+                blocks.append(block)
+        events.append({**event, "content": blocks})
+    text = (
+        "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
+        + json.dumps({**capsule, "events": events}, ensure_ascii=False, default=str)
+        + "\nEND JACK WORKING-STATE SOURCE DATA."
+    )
+    if not media:
+        return text
+    return [{"type": "text", "text": text},
+            *[block for i, image in enumerate(media, 1)
+              for block in ({"type": "text", "text": f"Attached evidence image {i}:"}, image)]]
+
+
 def _agentic_stage2_project_historical_evidence(
     stage_messages: List[Dict[str, Any]],
     source_view: List[Dict[str, Any]],
@@ -1937,11 +2024,7 @@ def _agentic_stage2_project_historical_evidence(
             source_capsule["coder_frozen_response"] = exact_answer
         stage_messages[-1] = {
             **source_request,
-            "content": (
-                "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
-                + json.dumps(source_capsule, ensure_ascii=False, default=str)
-                + "\nEND JACK WORKING-STATE SOURCE DATA."
-            ),
+            "content": _working_evidence_capsule_content(source_capsule),
         }
         if (
             sum(message.get("role") == "user" for message in stage_messages) != 1
@@ -11120,6 +11203,9 @@ class OpenAICompatibleBackend:
             stage_messages = self._fold_model_facing_system_messages(stage_messages)
         if profile.allow_tools:
             self._stabilize_stage1_tool_cache_system(stage_messages, messages, profile)
+        # Chat Completions transports image evidence as a user-role attachment.
+        # Perform this only after all canonical stage/ownership projections.
+        stage_messages = _project_tool_images_for_chat_completions(stage_messages)
         sampling = self._sampling_for_profile(profile)
         payload: Dict[str, Any] = {
             "model": model,

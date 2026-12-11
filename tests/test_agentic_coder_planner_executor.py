@@ -952,8 +952,11 @@ def test_streaming_tool_resume_skips_planner_and_preserves_tool_checkpoint(monke
         k._coder_stage_sequence("extended_initial", [h[0]])
 
 
-def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
-    """Host lifecycle test reproducing Planner -> bash -> tool receipt -> Executor."""
+@pytest.mark.parametrize("with_image", [False, True])
+def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path, with_image):
+    """Host lifecycle test reproducing Planner -> tool receipt -> Executor."""
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    result = [{"type": "text", "text": "(no output)"}, image] if with_image else "(no output)"
     async def run():
         k = load(monkeypatch, tmp_path)
         class Backend:
@@ -990,7 +993,9 @@ def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
                     assert profile.name == "Agentic native pass 1"
                     assert any(item.get("_jack_coder_plan") for item in messages)
                     assert any(item.get("role") == "tool" and
-                               item.get("content") == "(no output)" for item in messages)
+                               item.get("content") == result for item in messages)
+                    assert profile.thinking
+                    assert k.active_response_target(messages)["content"] == "Verify the workspace is empty"
                     yield {"choices": [{"index": 0, "delta": {
                         "reasoning_content": "EXECUTOR_AFTER_TOOL"}, "finish_reason": None}]}
                     yield {"choices": [{"index": 0, "delta": {
@@ -1021,7 +1026,7 @@ def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
         assert backend.stages == ["Agentic Coder Planner", "Agentic native pass 1"]
         resumed = {"messages": [
             {"role": "user", "content": "Verify the workspace is empty"},
-            {"role": "tool", "tool_call_id": "coder-test-call", "content": "(no output)"}],
+            {"role": "tool", "tool_call_id": "coder-test-call", "content": result}],
             "tools": tools, "stream": True}
         frames = [part.decode("utf-8") async for part in kernel.stream(resumed)]
         assert "Coder Planner cannot be repeated" not in "".join(frames)
@@ -1379,3 +1384,30 @@ def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, s
         assert calls == ["Agentic Coder Planner", "Agentic Coder Planner",
                          "Agentic native pass 1", "Agentic native pass 2"]
     asyncio.run(run())
+
+
+def test_image_tool_wire_projection_preserves_batch_and_source(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    source = [
+        {"role": "user", "content": "Inspect the workspace"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+        {"role": "tool", "tool_call_id": "a", "content": [{"type": "text", "text": "screenshot"}, image]},
+        {"role": "tool", "tool_call_id": "b", "content": "other evidence"},
+        {"role": "user", "content": "A genuine new request"},
+    ]
+    original = json.dumps(source)
+    wire = k._project_tool_images_for_chat_completions(source)
+    assert [item["role"] for item in wire] == ["user", "assistant", "tool", "tool", "user", "user"]
+    assert wire[2]["content"] == "screenshot"
+    assert wire[3] == source[3]
+    assert wire[4]["content"][1] == image
+    assert wire[-1] == source[-1]
+    assert json.dumps(source) == original
+    assert k.active_response_target(source)["content"] == "A genuine new request"
+    capsule = {"events": [{"type": "returned_result", "call_id": "a", "content": source[2]["content"]}]}
+    memory = k._working_evidence_capsule_content(capsule)
+    assert memory[-1] == image
+    assert '"attached_image_reference"' in memory[0]["text"]
+    assert "data:image" not in memory[0]["text"]
+    assert capsule["events"][0]["content"] == source[2]["content"]
