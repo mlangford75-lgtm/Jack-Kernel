@@ -716,7 +716,9 @@ export default async function (pi) {
       outcomeRuntimeBinding = activeRuntimeBinding;
     }
     if (Array.isArray(event?.result?.content)) {
-      liveToolResultContent.set(callId, event.result.content);
+      // Keep only the image blocks needed for provenance, not another copy of
+      // large text evidence. An empty array still accounts for a text-only sibling.
+      liveToolResultContent.set(callId, event.result.content.filter(block => block?.type === "image"));
     }
     const admittedEdit = nativeEditAdmissions.get(callId);
     nativeEditAdmissions.delete(callId);
