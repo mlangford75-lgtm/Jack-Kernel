@@ -468,9 +468,10 @@ async def _stream(
                                 yield _sse("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
                                 yield _sse("response.reasoning_summary_part.added", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": ""}})
                             r = str(r); reasoning.append(r)
-                            # Codex consumes reasoning_summary_text.delta as live reasoning telemetry.
+                            # Project each reasoning fragment once through the
+                            # Responses summary channel, not both summary and raw
+                            # channels. Jack owns the original reasoning and A1/M.
                             yield _sse("response.reasoning_summary_text.delta", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "delta": r})
-                            yield _sse("response.reasoning_text.delta", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "delta": r})
                         c = delta.get("content")
                         if c:
                             if msg_index is None:
@@ -539,7 +540,7 @@ async def _stream(
         completed_items = {}
         if rs_index is not None:
             text = "".join(reasoning)
-            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [{"type": "reasoning_text", "text": text}], "status": "completed"}
+            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [], "status": "completed"}
             completed_items[rs_index] = item
             yield _sse("response.reasoning_summary_text.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "text": text})
             yield _sse("response.reasoning_summary_part.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": text}})
@@ -568,7 +569,7 @@ def _nonstream(jk: Any, result: Any, kinds: Dict[str, str]) -> Dict[str, Any]:
     reasoning = str(getattr(result, "reasoning_content", "") or "")
     content = str(getattr(result, "content", "") or "")
     if reasoning:
-        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [{"type": "reasoning_text", "text": reasoning}], "status": "completed"})
+        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [], "status": "completed"})
     if content:
         output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": content, "annotations": []}]})
     for call in getattr(result, "tool_calls", None) or []:

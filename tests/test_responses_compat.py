@@ -148,6 +148,11 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
     assert added["summary_index"] == done["summary_index"] == 0
     assert added["part"] == {"type": "summary_text", "text": ""}
     assert done["part"] == {"type": "summary_text", "text": "think"}
+    assert "response.reasoning_text.delta" not in kinds
+    assert "".join(e["delta"] for e in events if e["type"] == "response.reasoning_summary_text.delta") == "think"
+    reasoning_item = next(item for item in events[-1]["response"]["output"] if item["type"] == "reasoning")
+    assert reasoning_item["summary"] == [{"type": "summary_text", "text": "think"}]
+    assert reasoning_item["content"] == []
     assert "response.output_text.delta" in kinds
     assert kinds[-1] == "response.completed"
     completed = events[-1]["response"]
@@ -541,3 +546,15 @@ def test_responses_reasoning_display_requests_do_not_change_jack_inference():
     for effort in ("none", "low", "high", "xhigh"):
         assert compat._chat_body({**body, "reasoning": {"effort": effort, "summary": "detailed"},
                                   "max_output_tokens": 1, "temperature": 0.0}) == baseline
+
+
+def test_nonstream_reasoning_projection_preserves_committed_content():
+    from types import SimpleNamespace
+    committed = "distilled memory\n\n[Jack Tool History - Host-Recorded Receipt]\nreceipt\n\nFrozen answer\n\n[Agentic Turn ID: 1234567890123456789012]"
+    result = SimpleNamespace(reasoning_content="stage one and stage two", content=committed, tool_calls=[], usage={})
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
+    response = compat._nonstream(jk, result, {})
+    assert response["output_text"] == committed
+    assert response["output"][0]["summary"] == [{"type": "summary_text", "text": result.reasoning_content}]
+    assert response["output"][0]["content"] == []
+    assert response["output"][1]["content"][0]["text"] == committed
