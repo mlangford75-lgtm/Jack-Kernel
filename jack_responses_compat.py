@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from jack_tool_outcomes import reported_tool_outcome, UNKNOWN as TOOL_UNKNOWN
 from jack_evidence_guard import (
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
     merge_tool_argument_fragment, tool_argument_text,
@@ -271,7 +272,17 @@ def _messages(
             # Kernel admission and content screening still apply.
             call_id = item.get("call_id")
             if isinstance(call_id, str) and call_id.strip():
-                out.append({"role": "tool", "tool_call_id": call_id, "content": _tool_output_content(item.get("output"))})
+                result = {"role": "tool", "tool_call_id": call_id,
+                          "content": _tool_output_content(item.get("output"))}
+                # Responses item status describes transport lifecycle, not
+                # executor success. Preserve explicit outcome metadata only.
+                fields = ("is_error", "isError", "success", "tool_outcome",
+                          "error", "exit_code", "exitCode", "details")
+                signals = {key: item[key] for key in fields if key in item}
+                outcome = reported_tool_outcome(signals)
+                if outcome != TOOL_UNKNOWN:
+                    result["tool_outcome"] = outcome
+                out.append(result)
             else:
                 note("unlinked_tool_output")
                 output = _text(item.get("output"))

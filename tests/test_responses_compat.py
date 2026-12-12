@@ -558,3 +558,16 @@ def test_nonstream_reasoning_projection_preserves_committed_content():
     assert response["output"][0]["summary"] == [{"type": "summary_text", "text": result.reasoning_content}]
     assert response["output"][0]["content"] == []
     assert response["output"][1]["content"][0]["text"] == committed
+
+
+def test_responses_explicit_executor_outcomes_preserved_but_transport_status_is_neutral():
+    import jack_responses_compat as compat
+    for kind in ("function_call_output", "custom_tool_call_output"):
+        def result(**fields):
+            return compat._messages({"input": [{"type": kind, "call_id": "bound",
+                "output": "ordinary text", **fields}]})[0]
+        assert result(is_error=True)["tool_outcome"] == "FAILED"
+        assert result(success=True)["tool_outcome"] == "SUCCESS"
+        assert result(exit_code=1)["tool_outcome"] == "FAILED"
+        assert "tool_outcome" not in result(status="completed")
+        assert "tool_outcome" not in result(output={"content": "error", "is_error": True})

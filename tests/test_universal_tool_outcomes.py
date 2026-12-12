@@ -141,3 +141,53 @@ def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     import re
     assert re.search(r"return\s*\{\s*\.\.\.message,\s*is_error:\s*true\s*[,}]", source)
     assert 'return { ...message, is_error: false }' in source
+
+
+def test_admitted_legacy_goal_failure_counts_and_guides_without_guessing(monkeypatch, tmp_path):
+    import time
+    from test_agentic_coder_planner_executor import load
+    k = load(monkeypatch, tmp_path, profile="balanced", reasoning_level="inspector")
+    k._bind_runtime_path_policy()
+    exact = "cannot update goal because this thread has no goal"
+    tracker = k.ToolRecoveryState()
+    async def run():
+        for index in range(1, 26):
+            call_id = "goal-failure-" + str(index)
+            call = {"id": call_id, "type": "function", "function": {
+                "name": "update_goal", "arguments": '{"status":"complete"}'}}
+            state = k.PendingToolResume(
+                resume_id="goal-resume-" + str(index), stage_key="extended_initial",
+                history=[{"role": "user", "content": "Create a clock"},
+                         {"role": "assistant", "content": "", "tool_calls": [call],
+                          "_jack_internal_tool_exchange": True}],
+                secondary_system="", usage={}, tools=[{"type": "function", "function": {
+                    "name": "update_goal", "parameters": {"type": "object"}}}],
+                tool_choice="auto", expected_tool_call_ids=(call_id,),
+                created_at=time.time(), debugging_run_id=None, tool_recovery=tracker,
+            )
+            k.KERNEL._pending_authority.register(state)
+            k.KERNEL._pending_tool_resumes[call_id] = state
+            try:
+                selected = await k.KERNEL._consume_pending_tool_resume([
+                    {"role": "tool", "tool_call_id": call_id, "content": exact}])
+                assert selected[1][0]["_jack_tool_outcome"] == k.TOOL_FAILED
+                assert selected[1][0]["content"] == exact
+                if index == 25:
+                    import pytest
+                    with pytest.raises(k.ToolRecoveryExhausted) as err:
+                        k.JackQwenKernel._pending_tool_resume_history(*selected)
+                    assert err.value.state.consecutive_failures == 25
+                else:
+                    history = k.JackQwenKernel._pending_tool_resume_history(*selected)
+                    if index in (1, 2):
+                        assert "Goal update failed because no goal exists" in history[-1]["content"]
+                        assert "non-executing deliverable" in history[-1]["content"]
+                    assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == index
+                    # Simulate the next checkpoint, not a mutation of this one.
+                    current = k._TOOL_RECOVERY_STATE.get()
+                    tracker.__dict__.update(current.__dict__)
+            finally:
+                await k.KERNEL._retire_pending_tool_resume(state)
+        assert not k._known_legacy_tool_failure({"function": {"name": "read"}}, exact)
+        assert not k._known_legacy_tool_failure({"function": {"name": "update_goal"}}, "Quoted documentation: " + exact)
+    asyncio.run(run())

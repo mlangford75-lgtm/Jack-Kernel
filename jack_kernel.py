@@ -6588,16 +6588,39 @@ def _tool_recovery_check(
 
 def _inspector_directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
                                          choice: Any) -> str:
+    if not _inspector_enabled():
+        return ""
+    return _directory_recovery_advice(tracker, tools, choice)
+
+
+def _directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
+                               choice: Any, stage_key: str = "") -> str:
     """Guide recovery using actual available definitions, not hypothetical tools.
 
     A reported directory-read error is operational evidence, not a security
     denial or authorization. Never infer read-only execution from a name.
     """
-    if (not _inspector_enabled() or tracker.last_policy_denial
-            or tracker.current_operation.split(":", 1)[0] not in {"read", "read_file"}
-            or not re.match(r"(?i)^EISDIR:\s", tracker.last_error)):
+    if (tracker.last_policy_denial
+            or tracker.current_operation.split(":", 1)[0] not in {
+                "read", "read_file", _INSPECTOR_LOCAL_PREFIX + "read_file",
+                _INSPECTOR_LOCAL_PREFIX + "search_file"}
+            or not re.match(r"(?i)^(?:Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\nOutput:\r?\n)?EISDIR:\s", tracker.last_error)):
         return ""
-    projected, _ = _inspector_project_tools(tools, choice)
+    if choice == "none" or (stage_key and not STAGES[stage_key].allow_tools):
+        projected = []
+    elif _inspector_enabled():
+        projected, _ = _inspector_project_tools(tools, choice)
+    elif AGENTIC_CODER_MODE and stage_key == "coder_planner":
+        projected = _coder_planner_tools(tools)
+    else:
+        projected = tools if isinstance(tools, list) else []
+    projected = [item for item in projected if isinstance(item, dict)
+                 and isinstance(item.get("function"), dict)
+                 and isinstance(item["function"].get("name"), str)]
+    if isinstance(choice, dict):
+        forced = choice.get("function")
+        if isinstance(forced, dict) and isinstance(forced.get("name"), str):
+            projected = [item for item in projected if item["function"]["name"] == forced["name"]]
     known_listing_names = {"ls", "list", "list_dir", "list_directory",
                            "glob", "find", "find_files"}
     listing = sorted({
@@ -6629,6 +6652,30 @@ def _inspector_directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
         "next action. Preserve completed evidence. This guidance does not "
         "grant any new authority or establish that a proposed tool will succeed."
     )
+
+
+def _known_legacy_tool_failure(call: Any, content: Any) -> bool:
+    """Recognize exact executor error contracts, only for an admitted call.
+
+    This is a reported operational failure, never a security verdict, proof
+    of execution or reason to change authority. Arbitrary output remains UNKNOWN.
+    """
+    if not isinstance(call, dict) or not isinstance(content, str):
+        return False
+    fn = call.get("function")
+    if not isinstance(fn, dict):
+        return False
+    name = fn.get("name")
+    value = content.strip()
+    if name == "update_goal":
+        return value == "cannot update goal because this thread has no goal"
+    if name in {_INSPECTOR_LOCAL_PREFIX + "read_file",
+                _INSPECTOR_LOCAL_PREFIX + "search_file"}:
+        # Codex wraps MCP text results in a fixed elapsed-time envelope.
+        # Pi or a flat-name MCP client can return the text directly.
+        value = re.sub(r"^Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\nOutput:\r?\n", "", value)
+        return value == "EISDIR: Jack inspection requires a file, not a directory."
+    return False
 
 
 def _tool_recovery_record_results(
@@ -7234,7 +7281,7 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
             lines.append("Other tools (see native descriptions): " + ", ".join(other))
     else:
         lines.append("Tools: none available in this request.")
-    lines.append("Use available capabilities; report missing ones rather than retry unrelated tools. Preserve useful work.")
+    lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer. Preserve useful work.")
     return "\n".join(lines)
 
 
@@ -14864,6 +14911,21 @@ class JackQwenKernel:
                 (m for m in tool_messages if m["tool_call_id"] in expected),
                 key=lambda m: m["tool_call_id"],
             ))
+            # Classify only the exact returned error of a bound, released call.
+            # Apply the same deterministic projection on transport retries.
+            admitted_calls = {
+                call.get("id"): call
+                for entry in state.history if isinstance(entry, dict)
+                for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
+                and call.get("id") in expected
+            }
+            for item in matched_messages:
+                if (item.get("_jack_tool_outcome", TOOL_UNKNOWN) == TOOL_UNKNOWN
+                        and _known_legacy_tool_failure(
+                            admitted_calls.get(item["tool_call_id"]), item.get("content"))):
+                    item["_jack_tool_outcome"] = TOOL_FAILED
+                    item["_jack_internal_tool_failed"] = True
+                    item["_jack_failure_carry_hops"] = 1
             if state.accepted_tool_results is None:
                 self._pending_authority.transition(state, in_flight=True,
                     accept=tuple(copy.deepcopy(matched_messages)),
@@ -14955,7 +15017,7 @@ class JackQwenKernel:
             # mismatch immediately. A second identical failure gets one reminder;
             # ordinary recovery ceilings and successful siblings are unchanged.
             directory_advice = (
-                _inspector_directory_recovery_advice(tracker, state.tools, state.tool_choice)
+                _directory_recovery_advice(tracker, state.tools, state.tool_choice, state.stage_key)
                 if tracker.same_operation_failures in (1, 2) else ""
             )
             advisory = directory_advice or tracker.advice()
@@ -16196,8 +16258,8 @@ class JackQwenKernel:
     @staticmethod
     def _tool_recovery_handoff_history(exc: ToolRecoveryExhausted) -> List[Dict[str, Any]]:
         history = list(exc.history)
-        advice = (_inspector_directory_recovery_advice(
-            exc.state, exc.pending_state.tools, exc.pending_state.tool_choice)
+        advice = (_directory_recovery_advice(
+            exc.state, exc.pending_state.tools, exc.pending_state.tool_choice, exc.stage_key)
             if exc.pending_state is not None else "")
         history.append({
             "role": "user",
@@ -19605,6 +19667,8 @@ def _inspector_local_execute(name, args):
         page = names[offset:offset + 200]
         return {"path": str(path), "entries": page, "total_entries": len(names),
                 "next_offset": offset + len(page) if offset + len(page) < len(names) else None}
+    if name in {"read_file", "search_file"} and stat.S_ISDIR(before.st_mode):
+        raise IsADirectoryError("inspection requires a regular file")
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
         raise PermissionError("regular unaliased file required")
     fd = os.open(path, flags)
@@ -19738,6 +19802,8 @@ async def _jack_inspector_mcp(request: Request, *, qualified: bool):
             result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
         except HTTPException:
             result = {"isError": True, "content": [{"type": "text", "text": "Jack inspection denied or no unique pending call. Do not bypass restrictions."}]}
+        except IsADirectoryError:
+            result = {"isError": True, "content": [{"type": "text", "text": "EISDIR: Jack inspection requires a file, not a directory."}]}
         except (OSError, ValueError):
             result = {"isError": True, "content": [{"type": "text", "text": "Jack could not inspect the specified object safely; correct the invocation or report the limitation."}]}
         except Exception as exc:

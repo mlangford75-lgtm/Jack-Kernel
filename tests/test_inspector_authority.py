@@ -477,3 +477,33 @@ def test_qualified_inspector_mcp_reuses_authority_and_exact_tool_names(monkeypat
     with pytest.raises(k.HTTPException) as exc:
         asyncio.run(k.jack_inspector_qualified_mcp(request("tools/list")))
     assert exc.value.status_code == 404
+
+
+def test_managed_directory_type_error_is_specific_and_catalog_aware(monkeypatch, tmp_path):
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    with pytest.raises(IsADirectoryError):
+        k._inspector_local_execute("read_file", {"path": str(tmp_path.resolve())})
+    read = k._INSPECTOR_LOCAL_PREFIX + "read_file"
+    listing = k._INSPECTOR_LOCAL_PREFIX + "list_directory"
+    error = "Wall time: 0.1143 seconds\nOutput:\nEISDIR: Jack inspection requires a file, not a directory."
+    assert k._known_legacy_tool_failure(call(read, {"path": str(tmp_path)}), error)
+    assert not k._known_legacy_tool_failure(call(listing, {"path": str(tmp_path)}), error)
+    tracker = k.ToolRecoveryState()
+    tracker.fail(read + ":fixture", error)
+    tools = [tool(read, {"path": "string"}), tool(listing, {"path": "string"})]
+    assert listing in k._directory_recovery_advice(tracker, tools, "auto", "extended_initial")
+    assert "No dedicated directory-listing" in k._directory_recovery_advice(tracker, tools, "none", "extended_initial")
+    assert "No dedicated directory-listing" in k._directory_recovery_advice(
+        tracker, tools, {"type": "function", "function": {"name": read}}, "extended_initial")
+    tracker.last_policy_denial = True
+    assert not k._directory_recovery_advice(tracker, tools, "auto", "extended_initial")
+
+
+def test_directory_guidance_is_not_inspector_specific(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, profile="balanced", reasoning_level="x-high")
+    tracker = k.ToolRecoveryState()
+    tracker.fail("read:fixture", "EISDIR: illegal operation on a directory, read")
+    tools = [READ, tool("ls", {"path": "string"})]
+    assert "tools: ls." in k._directory_recovery_advice(tracker, tools, "auto", "thesis")

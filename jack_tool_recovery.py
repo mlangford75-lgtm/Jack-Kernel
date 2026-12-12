@@ -1,7 +1,8 @@
 """Universal, turn-local tool recovery. Never grants tool execution authority.
 
-All counters are host-owned. A failed external tool counts only when Pi supplies
-an explicit FAILED outcome; unknown results are not guessed to be successes.
+All counters are host-owned. Failed external tools count on explicit reported
+outcomes or narrowly recognized admitted-call error contracts; unknown results
+are not guessed to be successes.
 The same object is checkpointed across tool-result API requests.
 """
 from __future__ import annotations
@@ -153,6 +154,18 @@ class ToolRecoveryState:
                 "access to the same restricted target. A genuinely different authorized "
                 "destination is valid if it fulfills the user's request. Preserve completed "
                 "work and continue authorized operations or report the restriction."
+            )
+        if (self.current_operation == "update_goal"
+                and self.last_error == "cannot update goal because this thread has no goal"
+                and self.same_operation_failures in (1, 2)):
+            return (
+                "Jack Kernel Message: Goal update failed because no goal exists. "
+                "Do not repeat update_goal without an existing goal or create a goal "
+                "merely to mark the current request complete. Continue the actual user "
+                "task using authorized available capabilities. If no relevant tool can "
+                "perform the requested action, explain the limitation and provide any "
+                "useful non-executing deliverable appropriate to this stage. Finish "
+                "the response when the available work is complete. Preserve evidence."
             )
         if self.native_edit_advisory_due:
             return (
