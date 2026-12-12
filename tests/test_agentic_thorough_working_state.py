@@ -112,7 +112,9 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
     payload = seen[0]
     wire_messages = payload["messages"]
     assert [m["role"] for m in wire_messages] == ["system", "user"]
-    assert wire_messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    header = k._jack_kernel_message(k.STAGES["extended_reflection"], {})
+    assert header.endswith("Tools: none in this stage.")
+    assert wire_messages[0]["content"] == header + "\n\n" + k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
     assert k.AGENTIC_SOURCE_ONLY_WORKING_STATE
     assert k.AGENTIC_STAGE2_WITHHOLD_A1
     assert k.AGENTIC_STAGE2_FROZEN_CONVERSATION

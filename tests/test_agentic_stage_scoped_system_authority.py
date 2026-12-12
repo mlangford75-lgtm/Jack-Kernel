@@ -37,7 +37,9 @@ def load(monkeypatch, tmp_path, *, cache_enabled=True, profile="thorough"):
 
 def assert_memory_wire(k, messages, *, user, answer, reasoning):
     assert [m["role"] for m in messages] == ["system", "user"]
-    assert messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    header = k._jack_kernel_message(k.STAGES["extended_reflection"], {})
+    assert header.endswith("Tools: none in this stage.")
+    assert messages[0]["content"] == header + "\n\n" + k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
     prefix = "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
     suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
     text = messages[1]["content"]
@@ -232,7 +234,9 @@ def test_same_turn_review_control_is_system_owned(monkeypatch, tmp_path, stream)
     assert len(received) == 1
     wire = received[0]["messages"]
     assert [m["role"] for m in wire] == ["system", "user"]
-    assert wire[0]["content"] == k.AGENTIC_FINAL_REVIEW_PROMPT
+    header = k._jack_kernel_message(k.STAGES["extended_initial"], {})
+    assert header.startswith("Jack Kernel Message:\n")
+    assert wire[0]["content"] == header + "\n\n" + k.AGENTIC_FINAL_REVIEW_PROMPT
     assert CALLER not in json.dumps(wire)
     assert wire[1]["content"] == (
         "JACK READ-ONLY COMPLETED RESPONSE FOR TRANSLATION. "

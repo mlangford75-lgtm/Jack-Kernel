@@ -174,20 +174,42 @@ class ToolRecoveryState:
                 "rather than repeating the same native edit approach. Preserve unrelated content "
                 "and verify the result. Do not bypass a denied target."
             )
-        if self.events:
+        if self.events and self.same_operation_failures in (1, 2):
             last = self.events[-1]
-            if last["operation"].split(":", 1)[0] in {"bash", "shell", "terminal", "command", "exec", "cmd", "powershell", "pwsh"}:
+            name = last["operation"].split(":", 1)[0]
+            if name in {"bash", "shell", "terminal", "command", "exec", "cmd",
+                        "powershell", "pwsh", "exec_command", "run_command",
+                        "execute_command", "shell_command", "terminal_command", "run_shell"}:
+                error = last["error"]
                 launcher_error = re.compile(
                     r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
                     r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"
                     r"\bpython was not found\b)"
                 )
-                if launcher_error.search(last["error"]):
+                if launcher_error.search(error):
                     return (
                         "The executor reported a Python launcher resolution failure. "
                         "Inspect interpreter availability in that executor and use an available "
                         "compatible launcher if it satisfies the task's version requirements. "
                         "Do not infer availability from Jack's host or rewrite unrelated command data."
+                    )
+                if re.search(r"(?m)^ModuleNotFoundError: No module named ['\"][A-Za-z0-9_.-]+['\"]\s*$", error):
+                    return (
+                        "The executor reported a Python import failure. Check the "
+                        "selected interpreter, environment and declared dependencies "
+                        "using authorized diagnostics. A missing import is not proof "
+                        "that the source code is defective or that package installation "
+                        "is authorized. Use an existing compatible environment if "
+                        "available, or report the missing prerequisite."
+                    )
+                if re.search(r"(?im)^(?:[^:\r\n]{1,100}: )?[A-Za-z0-9_.-]+: command not found\s*$", error) or re.search(
+                        r"(?im)^The term '[A-Za-z0-9_.-]+' is not recognized as (?:an internal|the name of)", error):
+                    return (
+                        "The executor reported an unavailable command. Check the "
+                        "actual executor's shell and installed commands before changing "
+                        "the invocation. Use only a compatible authorized alternative "
+                        "that satisfies the task. Do not assume a command exists on "
+                        "another host or install software without authority."
                     )
         n = self.consecutive_failures
         if n == SOFT_ATTEMPTS:

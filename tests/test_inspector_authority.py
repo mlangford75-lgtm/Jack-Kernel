@@ -507,3 +507,54 @@ def test_directory_guidance_is_not_inspector_specific(monkeypatch, tmp_path):
     tracker.fail("read:fixture", "EISDIR: illegal operation on a directory, read")
     tools = [READ, tool("ls", {"path": "string"})]
     assert "tools: ls." in k._directory_recovery_advice(tracker, tools, "auto", "thesis")
+
+
+def test_acg_managed_error_contract_and_file_directory_correction(monkeypatch, tmp_path):
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    fixture = tmp_path.resolve() / "fixture.txt"
+    fixture.write_text("fixture", encoding="utf-8")
+    with pytest.raises(k._InspectorDirectoryTypeMismatch):
+        k._inspector_local_execute("list_directory", {"path": str(fixture)})
+    listing = k._INSPECTOR_LOCAL_PREFIX + "list_directory"
+    reader = k._INSPECTOR_LOCAL_PREFIX + "read_file"
+    error = "ENOTDIR: Jack inspection requires a directory, not a file."
+    assert k._known_legacy_tool_failure(call(listing, {"path": str(fixture)}), error)
+    assert not k._known_legacy_tool_failure(call(reader, {"path": str(fixture)}), error)
+    generic = "Jack could not inspect the specified object safely; correct the invocation or report the limitation."
+    assert k._known_legacy_tool_failure(call(reader, {"path": str(fixture)}), generic)
+    assert not k._known_legacy_tool_failure(call("read", {"path": str(fixture)}), generic)
+    assert not k._known_legacy_tool_failure(call(reader, {"path": str(fixture)}), json.dumps({"content": generic}))
+    tracker = k.ToolRecoveryState()
+    tracker.fail(listing + ":fixture", error)
+    catalog = [tool(listing, {"path": "string"}), tool(reader, {"path": "string"})]
+    assert reader in k._filesystem_recovery_advice(tracker, catalog, "auto", "extended_initial")
+    assert reader not in k._filesystem_recovery_advice(tracker, catalog, "none", "extended_initial")
+    assert reader not in k._filesystem_recovery_advice(tracker, catalog, {"type": "function", "function": {"name": listing}}, "extended_initial")
+    tracker.fail(reader + ":fixture", generic)
+    assert "does not prove" in k._filesystem_recovery_advice(tracker, catalog, "auto", "extended_initial")
+    tracker.fail("read:fixture", "ENOENT: no such file or directory")
+    assert "does not establish global nonexistence" in k._filesystem_recovery_advice(tracker, catalog, "auto", "extended_initial")
+    tracker.last_policy_denial = True
+    assert not k._filesystem_recovery_advice(tracker, catalog, "auto", "extended_initial")
+    assert fixture.read_text(encoding="utf-8") == "fixture"
+
+
+def test_acg_unknown_return_does_not_replay_old_guidance(monkeypatch, tmp_path):
+    k = inspector(monkeypatch, tmp_path)
+    tracker = k.ToolRecoveryState()
+    tracker.fail("update_goal", "cannot update goal because this thread has no goal", call_id="old")
+    pending = call("read", {"path": str(tmp_path)}, "new")
+    state = k.PendingToolResume(
+        resume_id="acg-new", stage_key="extended_initial",
+        history=[{"role": "user", "content": "Inspect"},
+                 {"role": "assistant", "content": "", "tool_calls": [pending]}],
+        secondary_system="", usage={}, tools=[READ], tool_choice="auto",
+        expected_tool_call_ids=("new",), created_at=0, tool_recovery=tracker,
+    )
+    result = {"role": "tool", "tool_call_id": "new", "content": "unclassified"}
+    history = k.JackQwenKernel._pending_tool_resume_history(state, [result])
+    assert history == state.history + [result]
+    assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == 1
+    assert tracker.seen_tool_ids == {"old"}

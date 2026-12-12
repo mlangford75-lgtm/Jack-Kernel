@@ -6593,19 +6593,8 @@ def _inspector_directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
     return _directory_recovery_advice(tracker, tools, choice)
 
 
-def _directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
-                               choice: Any, stage_key: str = "") -> str:
-    """Guide recovery using actual available definitions, not hypothetical tools.
-
-    A reported directory-read error is operational evidence, not a security
-    denial or authorization. Never infer read-only execution from a name.
-    """
-    if (tracker.last_policy_denial
-            or tracker.current_operation.split(":", 1)[0] not in {
-                "read", "read_file", _INSPECTOR_LOCAL_PREFIX + "read_file",
-                _INSPECTOR_LOCAL_PREFIX + "search_file"}
-            or not re.match(r"(?i)^(?:Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\nOutput:\r?\n)?EISDIR:\s", tracker.last_error)):
-        return ""
+def _recovery_catalog(tools: Any, choice: Any, stage_key: str = "") -> List[Dict[str, Any]]:
+    """Advisory catalog only; never creates authority or edits schemas."""
     if choice == "none" or (stage_key and not STAGES[stage_key].allow_tools):
         projected = []
     elif _inspector_enabled():
@@ -6621,6 +6610,23 @@ def _directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
         forced = choice.get("function")
         if isinstance(forced, dict) and isinstance(forced.get("name"), str):
             projected = [item for item in projected if item["function"]["name"] == forced["name"]]
+    return projected
+
+
+def _directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
+                               choice: Any, stage_key: str = "") -> str:
+    """Guide recovery using actual available definitions, not hypothetical tools.
+
+    A reported directory-read error is operational evidence, not a security
+    denial or authorization. Never infer read-only execution from a name.
+    """
+    if (tracker.last_policy_denial
+            or tracker.current_operation.split(":", 1)[0] not in {
+                "read", "read_file", _INSPECTOR_LOCAL_PREFIX + "read_file",
+                _INSPECTOR_LOCAL_PREFIX + "search_file"}
+            or not re.match(r"(?i)^(?:Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\nOutput:\r?\n)?EISDIR:\s", tracker.last_error)):
+        return ""
+    projected = _recovery_catalog(tools, choice, stage_key)
     known_listing_names = {"ls", "list", "list_dir", "list_directory",
                            "glob", "find", "find_files"}
     listing = sorted({
@@ -6669,13 +6675,75 @@ def _known_legacy_tool_failure(call: Any, content: Any) -> bool:
     value = content.strip()
     if name == "update_goal":
         return value == "cannot update goal because this thread has no goal"
-    if name in {_INSPECTOR_LOCAL_PREFIX + "read_file",
-                _INSPECTOR_LOCAL_PREFIX + "search_file"}:
-        # Codex wraps MCP text results in a fixed elapsed-time envelope.
-        # Pi or a flat-name MCP client can return the text directly.
-        value = re.sub(r"^Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\nOutput:\r?\n", "", value)
-        return value == "EISDIR: Jack inspection requires a file, not a directory."
+    if name in {_INSPECTOR_LOCAL_PREFIX + op for op in _INSPECTOR_LOCAL_SPECS}:
+        # Managed success results are JSON objects, never these exact texts.
+        value = _managed_inspection_result_text(value)
+        if value == "Jack could not inspect the specified object safely; correct the invocation or report the limitation.":
+            return True
+        if name in {_INSPECTOR_LOCAL_PREFIX + "read_file", _INSPECTOR_LOCAL_PREFIX + "search_file"}:
+            return value == "EISDIR: Jack inspection requires a file, not a directory."
+        if name in {_INSPECTOR_LOCAL_PREFIX + "list_directory", _INSPECTOR_LOCAL_PREFIX + "find_files"}:
+            return value == "ENOTDIR: Jack inspection requires a directory, not a file."
     return False
+
+
+def _managed_inspection_result_text(value: str) -> str:
+    """Remove only the observed, fixed Codex elapsed-time envelope."""
+    return re.sub(r"^Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\nOutput:\r?\n", "", value)
+
+
+def _filesystem_recovery_advice(tracker: ToolRecoveryState, tools: Any,
+                                choice: Any, stage_key: str = "") -> str:
+    """Guide an explicitly reported failure; do not infer missing objects."""
+    if tracker.last_policy_denial:
+        return ""
+    directory = _directory_recovery_advice(tracker, tools, choice, stage_key)
+    if directory:
+        return directory
+    name = tracker.current_operation.split(":", 1)[0]
+    managed = name in {_INSPECTOR_LOCAL_PREFIX + op for op in _INSPECTOR_LOCAL_SPECS}
+    known = {"read", "read_file", "ls", "list", "list_dir", "list_directory",
+             "find", "find_files", "glob", "grep", "search_file", "file_metadata",
+             "stat", "edit", "write", "write_file", "edit_file", "apply_patch"}
+    if name not in known and not managed:
+        return ""
+    error = _managed_inspection_result_text(tracker.last_error) if managed else tracker.last_error
+    if managed and error == "Jack could not inspect the specified object safely; correct the invocation or report the limitation.":
+        return (
+            "Jack inspection failed without an established cause. This does not prove "
+            "that the file or directory is missing. Review the invocation and known "
+            "evidence; if access remains uncertain, report the limitation. Do not "
+            "attempt alternate access to a denied object or treat the failure as "
+            "permission to create or modify it. Preserve completed evidence."
+        )
+    if re.match(r"(?i)^ENOENT:\s", error):
+        return (
+            "The executor reported a path-resolution failure (ENOENT). Check the "
+            "intended spelling, executor working directory and authorized parent "
+            "using an advertised inspection capability where available. The error "
+            "alone does not establish global nonexistence or grant creation "
+            "authority. If the path cannot be established, report the limitation."
+        )
+    if not re.match(r"(?i)^ENOTDIR:\s", error):
+        return ""
+    names = {item["function"]["name"] for item in _recovery_catalog(tools, choice, stage_key)}
+    readers = sorted(names & {"read", "read_file", "file_metadata", "stat",
+                              _INSPECTOR_LOCAL_PREFIX + "read_file",
+                              _INSPECTOR_LOCAL_PREFIX + "file_metadata"})
+    advice = (
+        "The executor reported ENOTDIR: a required directory component was not "
+        "a directory. Verify the intended target and its parent; do not repeat "
+        "the same directory invocation unchanged. "
+    )
+    if readers:
+        advice += (
+            "Potential file inspection tools in the current catalog: " +
+            ", ".join(readers) + ". Use the actual schema and existing authority "
+            "if inspecting the file would answer the request. "
+        )
+    else:
+        advice += "No dedicated file inspection tool is recognized in the current catalog. "
+    return advice + "Never bypass a denied target. Preserve completed evidence."
 
 
 def _tool_recovery_record_results(
@@ -15013,14 +15081,20 @@ class JackQwenKernel:
                 )
             )
         if tracker.consecutive_failures and not state.deferred_tool_rejection_errors:
-            # First reported directory-read failure: explain the capability
-            # mismatch immediately. A second identical failure gets one reminder;
-            # ordinary recovery ceilings and successful siblings are unchanged.
-            directory_advice = (
-                _directory_recovery_advice(tracker, state.tools, state.tool_choice, state.stage_key)
-                if tracker.same_operation_failures in (1, 2) else ""
+            # Only a newly returned failure can trigger a new advisory. An
+            # UNKNOWN return must not replay stale failure guidance.
+            new_failure = any(
+                isinstance(item, dict) and item.get("_jack_tool_outcome") == TOOL_FAILED
+                and item.get("tool_call_id") in state.expected_tool_call_ids
+                and (state.tool_recovery is None
+                     or item.get("tool_call_id") not in state.tool_recovery.seen_tool_ids)
+                for item in tool_messages
             )
-            advisory = directory_advice or tracker.advice()
+            filesystem_advice = (
+                _filesystem_recovery_advice(tracker, state.tools, state.tool_choice, state.stage_key)
+                if new_failure and tracker.same_operation_failures in (1, 2) else ""
+            )
+            advisory = (filesystem_advice or tracker.advice()) if new_failure else ""
             if advisory:
                 history.append({
                     "role": "user",
@@ -16258,7 +16332,7 @@ class JackQwenKernel:
     @staticmethod
     def _tool_recovery_handoff_history(exc: ToolRecoveryExhausted) -> List[Dict[str, Any]]:
         history = list(exc.history)
-        advice = (_directory_recovery_advice(
+        advice = (_filesystem_recovery_advice(
             exc.state, exc.pending_state.tools, exc.pending_state.tool_choice, exc.stage_key)
             if exc.pending_state is not None else "")
         history.append({
@@ -19632,6 +19706,10 @@ def _inspector_local_metadata(path, before, flags):
         os.close(fd)
 
 
+class _InspectorDirectoryTypeMismatch(NotADirectoryError):
+    """The authorized target was observed as a regular file, not a directory."""
+
+
 def _inspector_local_execute(name, args):
     """Fixed read operations only; no shell, write, delete or rename."""
     import fnmatch
@@ -19645,6 +19723,8 @@ def _inspector_local_execute(name, args):
     if name == "file_metadata":
         return _inspector_local_metadata(path, before, flags)
     if name in {"list_directory", "find_files"}:
+        if stat.S_ISREG(before.st_mode):
+            raise _InspectorDirectoryTypeMismatch("inspection requires a directory")
         if not stat.S_ISDIR(before.st_mode):
             raise ValueError("directory required")
         if os.name == "nt":
@@ -19804,6 +19884,8 @@ async def _jack_inspector_mcp(request: Request, *, qualified: bool):
             result = {"isError": True, "content": [{"type": "text", "text": "Jack inspection denied or no unique pending call. Do not bypass restrictions."}]}
         except IsADirectoryError:
             result = {"isError": True, "content": [{"type": "text", "text": "EISDIR: Jack inspection requires a file, not a directory."}]}
+        except _InspectorDirectoryTypeMismatch:
+            result = {"isError": True, "content": [{"type": "text", "text": "ENOTDIR: Jack inspection requires a directory, not a file."}]}
         except (OSError, ValueError):
             result = {"isError": True, "content": [{"type": "text", "text": "Jack could not inspect the specified object safely; correct the invocation or report the limitation."}]}
         except Exception as exc:

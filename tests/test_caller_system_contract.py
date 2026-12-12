@@ -157,9 +157,11 @@ def test_actual_backend_payload_begins_with_stable_caller_prefix(monkeypatch):
     expected_system = CALLER if not original_stage else CALLER + DELIMITER + original_stage
     # The full caller/stage contract is preserved, with the authenticated
     # tool-result provenance instruction added once on the FIRST inference.
-    assert outbound[0]["content"] == expected_system + mod.TOOL_RESUME_PROVENANCE_NOTE
+    header = mod._jack_kernel_message(profile, client.payloads[0])
+    assert header.startswith("Jack Kernel Message:\n")
+    assert outbound[0]["content"] == header + "\n\n" + expected_system + mod.TOOL_RESUME_PROVENANCE_NOTE
     assert outbound[0]["content"].count("[JACK HOST TOOL-RESULT PROVENANCE]") == 1
-    assert outbound[0]["content"].startswith(CALLER)
+    assert outbound[0]["content"].startswith(header + "\n\n" + CALLER)
     assert outbound[1] == {"role": "user", "content": "x"}
 
 

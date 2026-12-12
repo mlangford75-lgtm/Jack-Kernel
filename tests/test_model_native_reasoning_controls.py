@@ -107,7 +107,9 @@ def test_muse_uses_its_template_max_without_generic_effort(monkeypatch, tmp_path
         k.AGENTIC_STAGE1_PROMPT + k.TOOL_RESUME_PROVENANCE_NOTE
         if stage == "extended_initial" else k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
     )
-    assert p["messages"][0]["content"] == expected_system
+    header = k._jack_kernel_message(k.STAGES[stage], p)
+    assert header.startswith("Jack Kernel Message:\n")
+    assert p["messages"][0]["content"] == header + "\n\n" + expected_system
     assert p["messages"][0]["content"].count("[JACK HOST TOOL-RESULT PROVENANCE]") == (
         1 if stage == "extended_initial" else 0
     )
