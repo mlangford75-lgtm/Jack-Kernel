@@ -170,3 +170,48 @@ def test_inspector_stage_catalog_and_direct_answer(monkeypatch, tmp_path, stream
                 assert result["choices"][0]["message"]["content"] == "Answer directly."
             assert seen[-1] == (expected, "auto" if expected else "none")
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("names,expected", [
+    (["read", "bash", "edit", "write"], "No dedicated directory-listing"),
+    (["read", "ls", "find", "grep", "bash"], "find, ls"),
+    (["read", "glob", "grep"], "glob"),
+    (["read_file", "list_dir", "find_files", "shell"], "find_files, list_dir"),
+])
+def test_inspector_directory_read_recovery_uses_projected_catalog(monkeypatch, tmp_path, names, expected):
+    k = inspector(monkeypatch, tmp_path, "thorough")
+    import copy
+    failed = call("read_file" if "read_file" in names else "read",
+                  {"path": str(tmp_path)}, "read-directory")
+    tools = [tool(name, {"path": "string"}) for name in names]
+    state = k.PendingToolResume(
+        resume_id="inspection-resume", stage_key="extended_initial",
+        history=[{"role": "user", "content": "List directory"},
+                 {"role": "assistant", "content": "", "tool_calls": [failed]}],
+        secondary_system="", usage={}, tools=tools, tool_choice="auto",
+        expected_tool_call_ids=("read-directory",), created_at=0,
+        tool_recovery=k.ToolRecoveryState(),
+    )
+    saved = copy.deepcopy(state.history)
+    result = {"role": "tool", "tool_call_id": "read-directory",
+              "content": "EISDIR: illegal operation on a directory, read",
+              "_jack_tool_outcome": k.TOOL_FAILED}
+    history = k.JackQwenKernel._pending_tool_resume_history(state, [result])
+    assert history[:-1] == saved + [result]
+    assert state.history == saved and state.tool_recovery.consecutive_failures == 0
+    assert expected in history[-1]["content"]
+    assert "Do not repeat it unchanged" in history[-1]["content"]
+    assert "Do not recommend withheld shell" in history[-1]["content"]
+    assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == 1
+    assert not k._TOOL_RECOVERY_STATE.get().exhausted
+    tracker = k._TOOL_RECOVERY_STATE.get()
+    assert "No dedicated directory-listing" in k._inspector_directory_recovery_advice(
+        tracker, tools, "none")
+    tracker.last_error = "Permission denied"
+    assert not k._inspector_directory_recovery_advice(tracker, tools, "auto")
+    tracker.last_error = "EISDIR: illegal operation on a directory, read"
+    tracker.last_policy_denial = True
+    assert not k._inspector_directory_recovery_advice(tracker, tools, "auto")
+    monkeypatch.setattr(k, "_inspector_enabled", lambda: False)
+    tracker.last_policy_denial = False
+    assert not k._inspector_directory_recovery_advice(tracker, tools, "auto")

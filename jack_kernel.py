@@ -6538,6 +6538,49 @@ def _tool_recovery_check(
     return repaired
 
 
+def _inspector_directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
+                                         choice: Any) -> str:
+    """Guide recovery using actual available definitions, not hypothetical tools.
+
+    A reported directory-read error is operational evidence, not a security
+    denial or authorization. Never infer read-only execution from a name.
+    """
+    if (not _inspector_enabled() or tracker.last_policy_denial
+            or tracker.current_operation.split(":", 1)[0] not in {"read", "read_file"}
+            or not re.match(r"(?i)^EISDIR:\s", tracker.last_error)):
+        return ""
+    projected, _ = _inspector_project_tools(tools, choice)
+    known_listing_names = {"ls", "list", "list_dir", "list_directory",
+                           "glob", "find", "find_files"}
+    listing = sorted({
+        item["function"]["name"] for item in projected
+        if item["function"]["name"] in known_listing_names
+    })
+    guidance = (
+        "The executor reported EISDIR: this file-read invocation cannot list "
+        "the directory. Do not repeat it unchanged. "
+    )
+    if listing:
+        guidance += (
+            "The current projected catalog contains potential directory "
+            "inspection tools: " + ", ".join(listing) + ". "
+            "Use an appropriate advertised tool according to its schema and "
+            "existing authority, if it can answer the request. "
+        )
+    else:
+        guidance += (
+            "No dedicated directory-listing or discovery tool is recognized "
+            "in the current projected catalog. Use another genuinely available "
+            "authorized inspection capability only if it supports the operation; "
+            "otherwise report the missing capability. "
+        )
+    return guidance + (
+        "Do not recommend withheld shell or mutation tools as an available "
+        "next action. Preserve completed evidence. This guidance does not "
+        "grant any new authority or establish that a proposed tool will succeed."
+    )
+
+
 def _tool_recovery_record_results(
     state: "PendingToolResume", results: List[Dict[str, Any]],
     *, tracker: Optional[ToolRecoveryState] = None,
@@ -14598,7 +14641,14 @@ class JackQwenKernel:
                 )
             )
         if tracker.consecutive_failures and not state.deferred_tool_rejection_errors:
-            advisory = tracker.advice()
+            # First reported directory-read failure: explain the capability
+            # mismatch immediately. A second identical failure gets one reminder;
+            # ordinary recovery ceilings and successful siblings are unchanged.
+            directory_advice = (
+                _inspector_directory_recovery_advice(tracker, state.tools, state.tool_choice)
+                if tracker.same_operation_failures in (1, 2) else ""
+            )
+            advisory = directory_advice or tracker.advice()
             if advisory:
                 history.append({
                     "role": "user",
@@ -15836,9 +15886,13 @@ class JackQwenKernel:
     @staticmethod
     def _tool_recovery_handoff_history(exc: ToolRecoveryExhausted) -> List[Dict[str, Any]]:
         history = list(exc.history)
+        advice = (_inspector_directory_recovery_advice(
+            exc.state, exc.pending_state.tools, exc.pending_state.tool_choice)
+            if exc.pending_state is not None else "")
         history.append({
             "role": "user",
-            "content": exc.state.handoff_instruction(),
+            "content": exc.state.handoff_instruction() + (
+                "\n[JACK AVAILABLE-CAPABILITY GUIDANCE]\n" + advice if advice else ""),
             "_jack_internal_tool_validation_rejection": True,
         })
         return history
