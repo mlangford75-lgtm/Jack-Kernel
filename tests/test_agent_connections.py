@@ -812,15 +812,14 @@ def test_windows_codex_console_missing_shell_is_explicit(monkeypatch):
         connections._windows_codex_console(["codex"], {})
 
 
-def test_codex_inspector_requests_native_read_only_without_disabling_web_mcp():
+def test_codex_inspector_preserves_native_permissions_and_web_mcp():
     import dataclasses
     import tomllib
     runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
                                        reasoning_profile="inspector")
     args = connections._codex_overrides(runtime, "jack_test", "test-token", isolated=False)
     config = tomllib.loads("\n".join(args[1::2]))
-    assert config["sandbox_mode"] == "read-only"
-    assert config["approval_policy"] == "never"
+    assert "sandbox_mode" not in config and "approval_policy" not in config
     assert "web_search" not in config and "features" not in config
     assert "mcp_servers" not in config
     assert config["shell_environment_policy"]["set"]["JACK_CODEX_API_TOKEN"] == ""

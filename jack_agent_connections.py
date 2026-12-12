@@ -380,11 +380,8 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         # Do not replace the user's existing exclude/include policy or map.
         # Codex applies shell_environment_policy.set after inherited variables.
         values.append('shell_environment_policy.set.JACK_CODEX_API_TOKEN=""')
-    if not isolated and runtime.reasoning_profile == "inspector":
-        # Initial native confinement is defense in depth. It is NOT proof
-        # of executor admission, effective sandbox state, or authority to
-        # re-expose arbitrary shell commands. Preserve ordinary web/MCP.
-        values.extend(['sandbox_mode="read-only"', 'approval_policy="never"'])
+    # Inspector authority is independent of the user's native Codex
+    # permission mode. Do not override sandbox or approval preferences.
     if type(runtime.context_window) is int and runtime.context_window > 0:
         values.append("model_context_window=" + str(runtime.context_window))
     return [arg for value in values for arg in ("-c", value)]
@@ -571,7 +568,7 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
 
     Preserve the normal Codex home, settings, plugins, MCP and history.
     Only connection metadata is temporary. Native sandbox and approvals remain
-    user-configured except that Inspector requests read-only and no escalation.
+    user-configured for every Jack profile, including Inspector.
     CLI overrides pin initial inference to the verified Jack endpoint.
     Qualification runners retain their separate isolated homes.
     """
@@ -590,8 +587,8 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
               "Native executor admission is not qualified; Codex sandbox and approvals remain in charge.",
               flush=True)
         if runtime.reasoning_profile == "inspector":
-            print("Inspector: requested native Codex read-only sandbox and no approval escalation. "
-                  "Effective execution confinement remains unqualified; Jack's existing tool restrictions remain active.",
+            print("Inspector: native Codex permission settings are preserved. "
+                  "Jack local-file restrictions remain active; unrestricted native execution is withheld.",
                   flush=True)
         native_command = command + overrides
         if os.name == "nt":
