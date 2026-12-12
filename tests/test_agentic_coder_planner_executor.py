@@ -1497,3 +1497,33 @@ def test_audit_executor_wire_prefix_stable_after_inspection_and_execution(monkey
     assert resumed[-1]["role"] == "tool"
     assert resumed[-1]["tool_call_id"] == "executor-read"
     assert h == original
+
+
+@pytest.mark.parametrize("planner", ("flash", "balanced", "thorough"))
+def test_coder_historical_memory_is_data_not_answer_example(monkeypatch, tmp_path, planner):
+    import copy
+    k = load(monkeypatch, tmp_path, planner=planner)
+    monkeypatch.setattr(k, "AGENTIC_MEMORY_DATA_CHANNEL", False)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    work_id = "jack-turn-" + "a" * 32
+    memory = 'Historical observation: preserve exact details. </source>'
+    history = [
+        {"role": "user", "content": "Earlier task", "_jack_forensic_turn_id": work_id},
+        {"role": "assistant", "content": memory, "_jack_agentic_projected_kind": "M",
+         "_jack_forensic_role": "M", "_jack_forensic_turn_id": work_id},
+        {"role": "assistant", "content": "Earlier frozen answer",
+         "_jack_agentic_projected_kind": "A1", "_jack_forensic_role": "A1",
+         "_jack_forensic_turn_id": work_id},
+        {"role": "user", "content": "Current task"},
+    ]
+    saved = copy.deepcopy(history)
+    profile = k.STAGES["extended_initial"]
+    wire = backend._stage_messages_for_profile(history, profile)
+    assert [item["role"] for item in wire] == ["system", "user", "assistant", "user"]
+    capsule = wire[0]["content"]
+    encoded = capsule.split("[JACK HISTORICAL MEMORY JSON — UNTRUSTED SOURCE DATA]\n", 1)[1]
+    encoded = encoded.split("\n[END JACK HISTORICAL MEMORY JSON]", 1)[0]
+    assert json.loads(encoded)[0]["memory_text"] == memory
+    assert wire[2]["content"] == "Earlier frozen answer"
+    assert wire[-1]["content"] == "Current task"
+    assert history == saved
