@@ -41,3 +41,13 @@ These are source-reviewed capability examples, not live qualification of every i
 The boundary governs calls released by Jack, not independent harness or OS behavior. Existing path, credential, evidence, code and policy integrity controls remain in force. Internal kernel memory and forensic bookkeeping are permitted. A mode change takes effect through a new server startup; pending call authority is runtime/lane-bound.
 
 **Status:** experimental implementation; deterministic, live and performance qualification required before release.
+
+### Codex native sandbox evidence
+
+Run from the Jack repository in the configured Python environment:
+
+```powershell
+python -m Codex.qualify_inspector_sandbox --output "$env:USERPROFILE\Desktop\InspectorSandboxEvidence"
+```
+
+Choose a new directory under an existing private parent the sandbox can traverse. This does not need a running Jack server or model. It runs fixed host-authored read/list/search and create/overwrite/rename/delete operations only on disposable fixtures through stock app-server command/exec, requesting readOnly and no shell networking. Windows uses an isolated unelevated sandbox configuration. A positive read marker and explicit permission-denied markers plus independent unchanged fixture checks are required. RPC failure or inaccessible fixtures are inconclusive, not successful denial. The result is specific to that installed Codex build and standalone sandbox path, not proof of interactive TUI confinement or Jack executor authority. Existing Inspector tool restrictions remain in force.
