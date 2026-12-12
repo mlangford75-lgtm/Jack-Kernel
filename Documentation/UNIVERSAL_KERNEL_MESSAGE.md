@@ -1,0 +1,7 @@
+# Universal Jack Kernel Message
+
+The shared streaming/nonstreaming backend request builder prepends a short host-owned synopsis to the existing system envelope. It reports startup-selected mode, actual stage, applicable authority, bound filesystem protection and Workspace Lock state (when bound), and the backend-projected tool catalog. Named selections and tools-off stages are represented faithfully. The text is deterministic for identical mode, policy and effective catalog; it does not depend on user text, tool results, timestamps or turn identifiers.
+
+Known tool hints are fixed, concise usage guidance, not grants of authority. Unfamiliar tools retain their native descriptions and schemas; their names are listed as catalog data, never interpreted as authority or promoted into instructions. This mechanism does not create tools, rewrite their schemas, relax enforcement, or alter the agent prompts or canonical history. Inspector retains explicit read-only refusal guidance; Architect remains non-executing. Tool-free memory/review stages receive only mode/stage and a no-tools declaration, leaving their cognitive contracts intact.
+
+The added system prefix changes the cold prompt once. Measure actual prefill, cache reuse, stage behavior and context-budget impact across supported modes before release. No backend cache-hit guarantee is made. Existing specific Jack failure messages and rejection/recovery boundaries remain unchanged.

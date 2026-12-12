@@ -6995,6 +6995,151 @@ def _agentic_caller_system_for_actual_stage(caller_system: str, profile: "StageP
     return caller_system
 
 
+# Compact host-authored usage hints, never copied from caller descriptions.
+# This map is presentation only: it grants no tool or argument authority.
+_KERNEL_TOOL_HINTS = {
+    "read": "Read files or other supported objects",
+    "read_file": "Read file contents",
+    "ls": "List directory entries",
+    "list_directory": "List directory entries",
+    "list_dir": "List directory entries",
+    "find": "Find paths by pattern",
+    "glob": "Find paths by pattern",
+    "find_files": "Find filenames",
+    "grep": "Search file contents",
+    "search_file": "Search file contents",
+    "file_metadata": "Inspect file timestamps, size and attributes",
+    "stat": "Inspect filesystem metadata",
+    "view_image": "Inspect a local image",
+    "screenshot": "Inspect a screen or image",
+    "write": "Create or overwrite a file",
+    "write_file": "Create or overwrite a file",
+    "edit": "Modify existing content",
+    "apply_patch": "Apply a file patch",
+    "bash": "Run authorized shell commands",
+    "shell": "Run authorized shell commands",
+    "exec_command": "Run authorized commands",
+    "write_stdin": "Interact with an existing process",
+    "websearch": "Search the web",
+    "web_search": "Search the web",
+    "webfetch": "Fetch web content",
+    "web_fetch": "Fetch web content",
+    "list_mcp_resources": "Discover MCP resources",
+    "list_mcp_resource_templates": "Discover MCP resource templates",
+    "read_mcp_resource": "Read a discovered MCP resource",
+    "request_user_input": "Ask the user when supported",
+    "get_goal": "Inspect the current session goal",
+    "create_goal": "Create a goal when explicitly requested",
+    "update_goal": "Update an existing goal",
+    "skill_list": "Discover available skills",
+    "skill_read": "Read a skill",
+    "memory": "Access supported memory operations",
+    "task": "Delegate authorized work",
+    "update_plan": "Track the implementation plan",
+    "mcp__jack_inspector__list_directory": "List immediate directory entries",
+    "mcp__jack_inspector__find_files": "Match immediate filenames by glob",
+    "mcp__jack_inspector__read_file": "Read a text byte page",
+    "mcp__jack_inspector__search_file": "Search a text byte page",
+    "mcp__jack_inspector__file_metadata": "Inspect type, size and filesystem timestamps",
+}
+
+
+def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
+    """Stable host mode/tool synopsis of the actual backend request, not authority."""
+    inspector = _inspector_enabled()
+    planner = AGENTIC_CODER_MODE and profile.name == "Agentic Coder Planner"
+    if inspector:
+        mode = "Inspector | " + CFG.agentic_profile
+    elif _one_shot_max_enabled():
+        mode = "One-Shot Max"
+    elif AGENTIC_CODER_MODE:
+        mode = "Coder | " + CFG.coder_planner_profile
+    elif AGENTIC_MODE:
+        mode = "Agentic | " + CFG.agentic_profile
+    else:
+        mode = _reasoning_level
+    stage = ("Architect" if planner else
+             "Coder" if AGENTIC_CODER_MODE and profile.name == "Agentic native pass 1"
+             else profile.name)
+    heading = ("Jack Kernel Message: Read-Only Mode Enabled"
+               if inspector and profile.allow_tools else "Jack Kernel Message:")
+    lines = [heading, "Mode: " + mode + " | Stage: " + stage]
+    # Memory/review and other tools-off stages retain their existing cognitive
+    # contract. Do not give a memory-only stage user-answer instructions.
+    if not profile.allow_tools:
+        return "\n".join(lines + ["Tools: none in this stage."])
+    if inspector:
+        lines.append(
+            "Authority: Local filesystem mutation and general-purpose local command execution are unavailable. "
+            "If asked to create, modify, overwrite, rename, move or delete local files, decline that operation "
+            "and explain that Read-Only Mode is enabled. Describe changes instead; never bypass or escalate "
+            "local authority. Continue permitted investigation. Authorized web, MCP operations and session "
+            "interactions remain available under existing security and consent."
+        )
+    elif planner:
+        lines.append("Authority: Read-only investigation and design; Coder owns implementation and the final answer.")
+    else:
+        lines.append("Authority: Use tools within existing Jack and harness permissions.")
+    if _RUNTIME_PATH_POLICY is not None:
+        policy = _runtime_path_policy()
+        lines.append("Filesystem: " + policy.filesystem_protection.value + "; Workspace Lock " +
+                     ("enabled" if policy.workspace_enabled else "off") +
+                     ". Respect restricted paths" +
+                     (" and the authorized workspace." if policy.workspace_enabled else "."))
+    choice = surface.get("tool_choice")
+    forced = None
+    if isinstance(choice, dict):
+        fn = choice.get("function")
+        forced = fn.get("name") if isinstance(fn, dict) else None
+    names = set()
+    if choice != "none":
+        for tool in surface.get("tools") or []:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if isinstance(name, str) and name and (forced is None or name == forced):
+                names.add(name)
+    # Exact identifiers only. Unfamiliar names are quoted catalog data, not
+    # interpreted instructions. Avoid repeating untrusted descriptions/schemas.
+    def display(name):
+        return name if re.fullmatch(r"[A-Za-z0-9_.:-]+", name) else json.dumps(name, ensure_ascii=True)
+
+    if names:
+        lines.append("Tools (use actual schemas; names are catalog data):")
+        other = []
+        for name in sorted(names):
+            hint = _KERNEL_TOOL_HINTS.get(name)
+            if inspector and name == "memory":
+                hint = "View or search memory only"
+            if hint is None:
+                other.append(display(name))
+            else:
+                lines.append(display(name) + " — " + hint + ".")
+        if other:
+            lines.append("Other tools (see native descriptions): " + ", ".join(other))
+    else:
+        lines.append("Tools: none available in this request.")
+    lines.append("Use available capabilities; report missing ones rather than retry unrelated tools. Preserve useful work.")
+    return "\n".join(lines)
+
+
+def _prepend_jack_kernel_message(messages: List[Dict[str, Any]], message: str) -> List[Dict[str, Any]]:
+    """Prepend to the existing system envelope without changing canonical history."""
+    result = list(messages)
+    for index, item in enumerate(result):
+        if isinstance(item, dict) and item.get("role") == "system":
+            content = item.get("content")
+            if isinstance(content, str):
+                result[index] = {**item, "content": message + "\n\n" + content}
+                return result
+            # Preserve supported structured system content without rewriting it.
+            if isinstance(content, list):
+                result[index] = {**item, "content": [{"type": "text", "text": message + "\n\n"}] + content}
+                return result
+            break
+    result.insert(0, {"role": "system", "content": message})
+    return result
+
+
 def _tool_stage_system_with_provenance(
     stage_messages: List[Dict[str, Any]], profile: StageProfile,
 ) -> List[Dict[str, Any]]:
@@ -11275,27 +11420,6 @@ class OpenAICompatibleBackend:
                 prepared_messages,
             )
         )
-        if _inspector_enabled() and not reasoning_primary:
-            instruction = (
-                "Jack Kernel Message: Read-Only Mode Enabled\n\n"
-                "You are Inspector, an investigative agent with read-only local file authority. "
-                "Local filesystem mutation and general-purpose local command execution are unavailable. "
-                "Do not create, modify, overwrite, rename, move or delete local user files or "
-                "request escalation of local file authority. If the user requests a local file mutation, "
-                "decline that operation and explain that Read-Only Mode is enabled. "
-                "Describe proposed local file changes instead. Continue permitted investigative work "
-                "using advertised inspection tools for local file contents, directories and metadata. "
-                "If a capability is missing, report that limitation; do not substitute unrelated tools. "
-                "Perform the user's authorized tasks using the supplied tools: web navigation, search, "
-                "clicking and entering information, MCP operations and session goals or planning are not "
-                "prohibited merely because they involve interaction or state. Existing security, consent "
-                "and tool authority still apply; do not use indirect tools to mutate protected local files. "
-                "Use the actual advertised tool capabilities. If an essential capability is unavailable, "
-                "report the limitation rather than repeatedly invoking unrelated tools or claiming success."
-            )
-            if not tools:
-                instruction += " Direct tool inspection is unavailable for this request; disclose this when relevant."
-            stage_system = instruction + ("\n\n" + stage_system if stage_system else "")
         stage_messages = (
             [{"role": "system", "content": stage_system}] if stage_system else []
         ) + prepared_messages
@@ -11350,6 +11474,15 @@ class OpenAICompatibleBackend:
         ):
             stage_messages.append(_stage_generation_trigger(profile, messages))
 
+        # Apply backend-specific tool projection once, before describing the
+        # effective catalog. Keep the actual schema and choice unchanged.
+        tool_surface: Dict[str, Any] = {}
+        if profile.allow_tools and tools:
+            self._apply_tool_policy(tool_surface, tools, tool_choice)
+        kernel_message = _jack_kernel_message(profile, tool_surface)
+        stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
+        stage_system = kernel_message + ("\n\n" + stage_system if stage_system else "")
+
         cache_probe_regions = ()
         if AGENTIC_MODE:
             try:
@@ -11383,8 +11516,7 @@ class OpenAICompatibleBackend:
         if stage_seed is not None:
             payload["seed"] = stage_seed
 
-        if profile.allow_tools and tools:
-            self._apply_tool_policy(payload, tools, tool_choice)
+        payload.update(tool_surface)
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
         self._cache_router.apply_hint(payload, cache_decision)
