@@ -558,3 +558,55 @@ def test_acg_unknown_return_does_not_replay_old_guidance(monkeypatch, tmp_path):
     assert history == state.history + [result]
     assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == 1
     assert tracker.seen_tool_ids == {"old"}
+
+
+def test_architect_reuses_guarded_inspection_without_mutation_authority(monkeypatch, tmp_path):
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    k = load(monkeypatch, tmp_path, profile="coder")
+    k._bind_runtime_path_policy()
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    assert k._inspector_local_mcp_enabled() and not k._inspector_enabled()
+    managed = k._INSPECTOR_LOCAL_PREFIX + "list_directory"
+    offered = [READ, WRITE, SHELL, tool(managed, {"path": "string"}, ["path"])]
+    projected = k._coder_planner_tools_for_attempt([], offered)
+    assert [x["function"]["name"] for x in projected] == ["read", managed]
+    assert not k._coder_planner_tool_errors([call(managed, {"path": str(tmp_path)})])
+    assert k._coder_planner_tool_errors([call("write", {"path": "x", "content": "x"})])
+    assert k._coder_planner_tool_errors([call(managed, {"path": str(tmp_path), "command": "write"})])
+    assert k._inspector_local_execute("list_directory", {"path": str(tmp_path)})["entries"] is not None
+    with pytest.raises(k.HTTPException) as exc:
+        asyncio.run(k._inspector_local_pending_execute("list_directory", {"path": str(tmp_path)}))
+    assert exc.value.status_code == 409
+    for level, profile in (("one-shot-max", "coder"), ("x-high", "balanced")):
+        other = load(monkeypatch, tmp_path, profile=profile, reasoning_level=level)
+        other._bind_runtime_path_policy()
+        monkeypatch.setattr(other, "_secured_serving_ready", lambda: True)
+        assert not other._inspector_local_mcp_enabled()
+
+
+def test_architect_recovery_guidance_is_stage_local_and_evidence_is_retained(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, profile="coder")
+    user = {"role": "user", "content": "Inspect then repair"}
+    pending = call("read", {"path": "fixture"}, "r")
+    state = k.PendingToolResume(
+        resume_id="architect-acg", stage_key="coder_planner",
+        history=[user, {"role": "assistant", "content": "", "tool_calls": [pending],
+                       "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner"}],
+        secondary_system="", usage={}, tools=[READ, WRITE, tool("ls", {"path": "string"})],
+        tool_choice="auto", expected_tool_call_ids=("r",), created_at=0,
+    )
+    result = {"role": "tool", "tool_call_id": "r", "_jack_tool_outcome": k.TOOL_FAILED,
+              "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner",
+              "content": "EISDIR: cannot read directory"}
+    history = k.JackQwenKernel._pending_tool_resume_history(state, [result])
+    assert history[-2] == result
+    assert history[-1]["_jack_internal_coder_planner_advisory"] is True
+    assert "Architect: remain read-only" in history[-1]["content"]
+    assert "tools: ls." in history[-1]["content"]
+    assert "Coder: independently evaluate" in k._stage_recovery_advice("Reported failure.", "extended_initial")
+    assert k._stage_recovery_advice("", "extended_initial") == ""
+    assert k._stage_recovery_advice("Reported failure.", "extended_reflection") == "Reported failure."
+    k._coder_append_plan(history, {"choices": [{"message": {"role": "assistant", "content": "Inspect the directory using ls."}}]})
+    wire = k.BACKEND._stage_messages_for_profile(history, k.STAGES["extended_initial"])
+    assert any(m.get("role") == "tool" and "EISDIR:" in m.get("content", "") for m in wire)
+    assert not any("Architect: remain read-only" in str(m.get("content")) for m in wire)

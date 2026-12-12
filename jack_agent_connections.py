@@ -387,7 +387,7 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         values.append('shell_environment_policy.set.JACK_CODEX_API_TOKEN=""')
     # Preserve the user's native permission mode. Register a real local
     # inspection service only after the verified runtime advertises it.
-    if not isolated and runtime.reasoning_profile == "inspector" and runtime.inspector_mcp:
+    if not isolated and runtime.inspector_mcp:
         fields = ["url = " + quoted(f"http://{authority}:{port}/jack/inspector/mcp")]
         if token:
             fields.append('bearer_token_env_var = "JACK_CODEX_API_TOKEN"')
@@ -782,7 +782,10 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
     env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
                 "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
     env.pop("JACK_INSPECTOR_LOCAL_WORKSPACE", None)
-    if str(env.get("JACK_REASONING_LEVEL", "")).strip().lower() == "inspector":
+    level = str(env.get("JACK_REASONING_LEVEL", "")).strip().lower()
+    profile = str(env.get("JACK_AGENTIC_PROFILE", "")).strip().lower()
+    if level == "inspector" or (profile == "coder" and level in {
+            "local agentic (preserve thinking)", "agentic", "local-agentic", "local_agentic"}):
         env["JACK_INSPECTOR_LOCAL_WORKSPACE"] = str(workspace)
     # Windows harnesses open a separate PowerShell console. Keep the serving
     # child's independent signal group and existing ownership lifecycle.

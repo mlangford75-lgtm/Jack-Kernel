@@ -1237,6 +1237,9 @@ def test_planner_forbidden_write_edit_feedback_prevents_retry_loop(monkeypatch, 
         assert "Do not retry a forbidden mutation" in notice["content"]
         assert "for Coder" in notice["content"]
         history.append(notice)
+        if action == "write":
+            assert [t["function"]["name"] for t in
+                    k._coder_planner_tools_for_attempt(history, offered)] == ["read"]
 
     # Two ignored denials remove the Planner's tool surface on the next
     # continuation, preserving the evidence and allowing the spec to finish.

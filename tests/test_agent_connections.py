@@ -451,7 +451,7 @@ def test_managed_runtime_refuses_exited_child(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("harness", ["Pi", "Codex CLI"])
-@pytest.mark.parametrize("reasoning_level", ["inspector", "x-high"])
+@pytest.mark.parametrize("reasoning_level", ["inspector", "x-high", "Local Agentic (Preserve Thinking)"])
 @pytest.mark.parametrize("launch_fails", [False])
 def test_managed_harness_uses_owned_runtime_and_stops_it(
         monkeypatch, tmp_path, harness, launch_fails, reasoning_level):
@@ -466,7 +466,7 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
         assert env["JACK_RUNTIME_ID"] == env["JACK_LANE_ID"]
         assert env["JACK_RUNTIME_ID"] != "stale"
         assert env["JACK_RUNTIME_REGISTRY_DIR"] == str(tmp_path)
-        assert env.get("JACK_INSPECTOR_LOCAL_WORKSPACE") == (str(tmp_path.resolve()) if reasoning_level == "inspector" else None)
+        assert env.get("JACK_INSPECTOR_LOCAL_WORKSPACE") == (str(tmp_path.resolve()) if reasoning_level != "x-high" else None)
         events.append("start")
         return process
 
@@ -493,7 +493,8 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
                         else pytest.fail("unowned child"))
     def run():
         return connections.run_managed_harness(
-            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale", "JACK_REASONING_LEVEL": reasoning_level},
+            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale", "JACK_REASONING_LEVEL": reasoning_level,
+                                      "JACK_AGENTIC_PROFILE": "coder"},
             installation, tmp_path, tmp_path, "selected", tmp_path)
     if launch_fails:
         with pytest.raises(OSError):
@@ -840,9 +841,10 @@ def test_codex_inspector_preserves_native_permissions_and_web_mcp():
     assert "sandbox_mode" not in isolated and "approval_policy" not in isolated
 
 
-def test_managed_inspector_mcp_registration_preserves_permission_modes():
+@pytest.mark.parametrize("profile", ["inspector", "Local Agentic (Preserve Thinking)"])
+def test_managed_inspector_mcp_registration_preserves_permission_modes(profile):
     runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
-                                       reasoning_profile="inspector", inspector_mcp=True)
+                                       reasoning_profile=profile, inspector_mcp=True)
     config = tomllib.loads("\n".join(connections._codex_overrides(
         runtime, "jack_test", "secret", isolated=False)[1::2]))
     assert config["mcp_servers"]["jack_inspector"] == {

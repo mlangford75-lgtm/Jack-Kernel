@@ -496,7 +496,7 @@ def _bind_runtime_path_policy() -> Any:
         ),
     )
 
-    if _inspector_enabled() and _INSPECTOR_LOCAL_WORKSPACE:
+    if _managed_inspection_mode() and _INSPECTOR_LOCAL_WORKSPACE:
         # Bind exact adapter contracts into the existing immutable measured
         # registry before any release/admission guard is installed.
         contracts = _inspector_local_contracts()
@@ -3987,8 +3987,13 @@ def _inspector_local_contracts():
     )
 
 
+def _managed_inspection_mode() -> bool:
+    """Startup-selected Inspector or two-agent Coder runtime; never request-owned."""
+    return _inspector_enabled() or (AGENTIC_CODER_MODE and not _one_shot_max_enabled())
+
+
 def _inspector_local_mcp_enabled() -> bool:
-    return bool(_inspector_enabled() and _INSPECTOR_LOCAL_WORKSPACE and _secured_serving_ready()
+    return bool(_managed_inspection_mode() and _INSPECTOR_LOCAL_WORKSPACE and _secured_serving_ready()
                 and _RUNTIME_PATH_POLICY is not None
                 and all(item in _runtime_path_policy().custom_tool_contracts
                         for item in _inspector_local_contracts()))
@@ -4109,7 +4114,10 @@ def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, An
 
 
 def _coder_planner_rejection_count(history: List[Dict[str, Any]]) -> int:
-    """Host-owned Planner denials in the active authentic turn, including bash."""
+    """Host-owned Planner role denials in the active authentic turn.
+
+    Ordinary schema errors use the shared bounded recovery tracker instead.
+    """
     target = active_response_target(history)
     if target is None:
         return 0
@@ -4118,6 +4126,7 @@ def _coder_planner_rejection_count(history: List[Dict[str, Any]]) -> int:
         if isinstance(item, dict)
         and item.get("_jack_internal_tool_validation_rejection") is True
         and item.get("_jack_internal_coder_planner_rejection") is True
+        and item.get("_jack_internal_coder_planner_mutation_rejected") is True
     )
 
 
@@ -4277,14 +4286,13 @@ def _coder_planner_mutation_rejected(history: List[Dict[str, Any]]) -> bool:
 def _coder_planner_tools_for_attempt(
     history: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]]
 ) -> List[Dict[str, Any]]:
-    """Retain authorized inspections after an ordinary correctable error.
+    """Retain authorized inspections while correcting an invalid operation.
 
-    Preserve the original tools-off recovery for an actual role violation or
-    a demonstrated stalled inspection, and the existing bounded handoff.
-    Coder's full tool access and all stage authorization checks are unchanged.
+    Repeated role violations and demonstrated stalled inspections retain the
+    tools-off handoff. Ordinary validation errors use shared bounded recovery.
+    Coder's tool access and all stage authorization checks are unchanged.
     """
-    if (_coder_planner_mutation_rejected(history)
-            or _coder_planner_rejection_count(history) >= 2
+    if (_coder_planner_rejection_count(history) >= 2
             or _coder_planner_repeated_inspection_pending(history)):
         return []
     return _coder_planner_tools(tools)
@@ -6421,7 +6429,9 @@ def _tool_rejection_notice(
     items = [str(item) for item in errors if str(item).strip()]
     is_planner = stage_name == "Agentic Coder Planner"
     rejected_planner_mutation = is_planner and any(
-        "tool is not read-only" in item for item in items
+        "tool is not read-only" in item
+        or "shell command is outside the inspection-only grammar" in item
+        for item in items
     )
     if _inspector_enabled() and any("Inspector " in item for item in items):
         guidance = (
@@ -6438,11 +6448,9 @@ def _tool_rejection_notice(
             guidance = (
                 "This shell command was rejected, not executed. Any file creation, "
                 "change, or deletion must be specified for Coder, never retried in "
-                "Planner through bash or another tool. Planner may inspect "
-                "using permitted read-only commands such as 'ls -la', 'find', "
-                "'rg', 'git status', and 'wc -l'. Safe inspection pipelines "
-                "are allowed, but scripts, mutations, and output redirection "
-                "remain prohibited. Finish the plan for Coder "
+                "Planner through bash or another tool. Use only the currently "
+                "advertised authorized read-only inspection tools. "
+                "Finish the plan for Coder "
                 "once the available evidence is sufficient."
             )
         else:
@@ -6548,7 +6556,7 @@ def _tool_recovery_check(
         policy_key = _sha256_text(json.dumps(signatures, sort_keys=True, ensure_ascii=True))
     count = tracker.fail(operation, "; ".join(errors),
                          policy_denial=immutable_denial, policy_key=policy_key)
-    advisory = tracker.advice()
+    advisory = _stage_recovery_advice(tracker.advice(), stage_key)
     if advisory and not immutable_denial:
         repaired[-1]["content"] += "\n[JACK TOOL RECOVERY GUIDANCE]\n" + advisory
     # Early operational help for repeated native authority gaps. Do not
@@ -6584,6 +6592,23 @@ def _tool_recovery_check(
         )
     LOG.warning("Stage %s tool recovery attempt %d; operation=%s", STAGES[stage_key].name, count, operation)
     return repaired
+
+
+def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
+    """Add role guidance only to an existing, evidence-driven recovery notice."""
+    if not advisory or not AGENTIC_CODER_MODE or _one_shot_max_enabled():
+        return advisory
+    if stage_key == "coder_planner":
+        return advisory + (
+            " Architect: remain read-only. Record consequential findings and unresolved "
+            "prerequisites in the specification for Coder; do not implement or answer the user."
+        )
+    if stage_key == "extended_initial":
+        return advisory + (
+            " Coder: independently evaluate the evidence, choose an authorized method "
+            "that satisfies the actual request, and verify the result before claiming completion."
+        )
+    return advisory
 
 
 def _inspector_directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
@@ -10945,9 +10970,14 @@ class OpenAICompatibleBackend:
                 continue
             # Planner is disposable work preparation. In a later authenticated
             # turn, never replay its stage transcript or spec to the model.
-            # During the current Coder turn, retain the ENTIRE unchanged prefix
-            # (including plan and read-only evidence) for cache and recovery.
-            # Canonical history and the durable goal checkpoint are untouched.
+            # During Coder execution, preserve the plan and read-only evidence.
+            # Planner-only repair directives are not Coder instructions. The
+            # same-stage projection is stable and canonical history is untouched.
+            if (AGENTIC_CODER_MODE
+                    and profile.name == "Agentic native pass 1"
+                    and (message.get("_jack_internal_coder_planner_rejection") is True
+                         or message.get("_jack_internal_coder_planner_advisory") is True)):
+                continue
             if (
                 AGENTIC_CODER_MODE
                 and message_index < active_user_index
@@ -13559,8 +13589,7 @@ class JackQwenKernel:
         # Never interpret raw tool-shaped text as executor authority.
         if not message["content"].strip() and not tool_state:
             if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
-                    and (_coder_planner_mutation_rejected(history)
-                         or _coder_planner_rejection_count(history) >= 2
+                    and (_coder_planner_rejection_count(history) >= 2
                          or _coder_planner_repeated_inspection_pending(history))):
                 # No more wasted empty-stream retries after Jack has already
                 # removed Planner's unsafe tools. Preserve prior observations
@@ -15090,17 +15119,28 @@ class JackQwenKernel:
                      or item.get("tool_call_id") not in state.tool_recovery.seen_tool_ids)
                 for item in tool_messages
             )
+            recovery_tools, recovery_choice = state.tools, state.tool_choice
+            is_planner = AGENTIC_CODER_MODE and state.stage_key == "coder_planner"
+            if is_planner:
+                recovery_tools = (_coder_planner_tools_for_attempt(history, state.tools)
+                                  if state.tool_choice != "none" else [])
+                recovery_choice = "auto" if recovery_tools else "none"
             filesystem_advice = (
-                _filesystem_recovery_advice(tracker, state.tools, state.tool_choice, state.stage_key)
+                _filesystem_recovery_advice(tracker, recovery_tools, recovery_choice, state.stage_key)
                 if new_failure and tracker.same_operation_failures in (1, 2) else ""
             )
-            advisory = (filesystem_advice or tracker.advice()) if new_failure else ""
+            advisory = _stage_recovery_advice(
+                filesystem_advice or tracker.advice(), state.stage_key
+            ) if new_failure else ""
             if advisory:
-                history.append({
+                notice = {
                     "role": "user",
                     "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n" + advisory,
                     "_jack_internal_tool_validation_rejection": True,
-                })
+                }
+                if is_planner:
+                    notice["_jack_internal_coder_planner_advisory"] = True
+                history.append(notice)
         return history
 
     async def _retire_pending_tool_resume(self, state: PendingToolResume) -> None:
@@ -19786,7 +19826,10 @@ async def _inspector_local_pending_execute(name, args):
         await KERNEL._expire_pending_tool_resumes_locked()
         matching = []
         for call_id, state in KERNEL._pending_tool_resumes.items():
-            if state.in_flight or state.accepted_tool_results is not None or call_id not in state.expected_tool_call_ids:
+            if (state.stage_key not in {"coder_planner", "extended_initial"}
+                    or (state.stage_key == "coder_planner" and not AGENTIC_CODER_MODE)
+                    or state.in_flight or state.accepted_tool_results is not None
+                    or call_id not in state.expected_tool_call_ids):
                 continue
             for message in reversed(state.history):
                 calls = message.get("tool_calls") if isinstance(message, dict) else None

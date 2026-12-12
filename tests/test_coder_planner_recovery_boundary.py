@@ -153,53 +153,48 @@ def test_flash_disables_thinking_without_forcing_zero_budget_or_output_limit():
     assert '"dynamic_generation_percent": 150' not in source
 
 
-def test_rejected_mutation_gets_one_tools_off_spec_chance():
+def test_role_denials_are_bounded_but_one_keeps_authorized_inspection():
     functions = _load_isolated(
-        "_coder_planner_mutation_rejected", "_coder_planner_tools_for_attempt"
+        "_coder_planner_mutation_rejected", "_coder_planner_rejection_count",
+        "_coder_planner_tools_for_attempt"
     )
     functions.update({
-        "_coder_planner_rejection_count": lambda h: 1,
         "_coder_planner_repeated_inspection_pending": lambda h: False,
         "_coder_planner_tools": lambda available: available,
         "active_response_target": lambda h: {"history_index": 0},
     })
-    history = [
-        {"role": "user", "content": "Make an SVG"},
-        {"role": "user", "content": "Planner write rejected",
-         "_jack_internal_coder_planner_mutation_rejected": True},
-    ]
-    assert functions["_coder_planner_tools_for_attempt"](
-        history, [{"type": "function", "function": {"name": "bash"}}]
-    ) == []
-    assert not functions["_coder_planner_mutation_rejected"](
-        [{"role": "user", "content": "Make an SVG"}]
-    )
-
-
-def test_correctable_inspection_retains_one_retry_then_hands_off():
-    functions = _load_isolated(
-        "_coder_planner_mutation_rejected", "_coder_planner_tools_for_attempt"
-    )
-    functions.update({
-        "_coder_planner_rejection_count": lambda h: sum(
-            bool(item.get("_jack_internal_coder_planner_rejection")) for item in h
-        ),
-        "_coder_planner_repeated_inspection_pending": lambda h: False,
-        "_coder_planner_tools": lambda available: available,
-        "active_response_target": lambda h: {"history_index": 0},
-    })
-    offered = [{"type": "function", "function": {"name": "bash"}}]
-    history = [
-        {"role": "user", "content": "Inspect"},
-        {"role": "user", "content": "Inspection rejected",
-         "_jack_internal_coder_planner_rejection": True},
-    ]
+    history = [{"role": "user", "content": "Make an SVG"}]
+    denied = {"role": "user", "content": "Planner write rejected",
+              "_jack_internal_tool_validation_rejection": True,
+              "_jack_internal_coder_planner_rejection": True,
+              "_jack_internal_coder_planner_mutation_rejected": True}
+    offered = [{"type": "function", "function": {"name": "read"}}]
+    history.append(denied)
     assert functions["_coder_planner_tools_for_attempt"](history, offered) == offered
-    history.append(dict(history[-1]))
+    history.append(dict(denied))
     assert functions["_coder_planner_tools_for_attempt"](history, offered) == []
-    assert functions["_coder_planner_tools_for_attempt"](
-        [{"role": "user", "content": "Inspect"}], offered
-    ) == offered
+    assert not functions["_coder_planner_mutation_rejected"](history[:1])
+
+
+def test_correctable_inspection_uses_shared_recovery_without_catalog_loss():
+    functions = _load_isolated(
+        "_coder_planner_rejection_count", "_coder_planner_tools_for_attempt"
+    )
+    functions.update({
+        "_coder_planner_repeated_inspection_pending": lambda h: False,
+        "_coder_planner_tools": lambda available: available,
+        "active_response_target": lambda h: {"history_index": 0},
+    })
+    offered = [{"type": "function", "function": {"name": "read"}}]
+    history = [{"role": "user", "content": "Inspect"}]
+    for _ in range(3):
+        history.append({"role": "user", "content": "Inspection schema rejected",
+                        "_jack_internal_tool_validation_rejection": True,
+                        "_jack_internal_coder_planner_rejection": True})
+        assert functions["_coder_planner_tools_for_attempt"](history, offered) == offered
+    assert functions["_coder_planner_rejection_count"](history) == 0
+    functions["_coder_planner_repeated_inspection_pending"] = lambda h: True
+    assert functions["_coder_planner_tools_for_attempt"](history, offered) == []
 
 
 def test_host_instruction_is_not_accepted_as_planner_spec():
