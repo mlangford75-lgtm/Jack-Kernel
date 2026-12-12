@@ -13,6 +13,7 @@ def test_phase7_live_ledger_and_exact_credential_resource_containment(tmp_path):
 import asyncio
 import json
 import ntpath
+import os
 
 import httpx
 import jack_authority_ledger as authority_ledger
@@ -110,6 +111,22 @@ assert "exact protected credential resource" in protected_decision.reason
 assert parent_decision.outcome.value == "ALLOW"
 assert adjacent_decision.outcome.value == "ALLOW"
 
+# The operator-selected Pi configuration can have any filename. Only that
+# exact path is protected, alongside the existing default resource.
+override = next(item for item in resource_policy.resources
+                if item.resource_id == "resource:pi-config-override")
+assert any(item.resource_id == "resource:pi-config" for item in resource_policy.resources)
+with authority_ledger.live_ledger_scope(ledger):
+    assert path_policy.authorize_represented_path(
+        runtime_path_policy, override.canonical_path
+    ).outcome.value == "DENY_AND_CONTINUE"
+    assert path_policy.authorize_represented_path(
+        runtime_path_policy, os.path.dirname(override.canonical_path)
+    ).outcome.value == "ALLOW"
+    assert path_policy.authorize_represented_path(
+        runtime_path_policy, os.path.join(os.path.dirname(override.canonical_path), "ordinary.json")
+    ).outcome.value == "ALLOW"
+
 # Unknown shell commands remain ambiguous, but a literal credential-resource
 # operand must still reach the shared Phase-5/6/7 represented-path authority.
 for dialect in ("bash", "powershell"):
@@ -150,6 +167,26 @@ async def blocked_model_input():
 asyncio.run(blocked_model_input())
 assert len(fake.posts) == before_posts
 
+# Private rejected tool proposals are screened before they can become model
+# recovery context or an executable call. Check raw values and JSON escapes,
+# including a duplicate key whose first value would otherwise be lost.
+from jack_credential_guard import ProtectedCredentialInterrupt
+escaped = "".join("\\u%04x" % ord(ch) for ch in secret)
+for raw in (json.dumps({"path": secret}),
+            '{"path":"' + escaped + '","path":"ordinary.txt"}'):
+    calls = [{"id": "private-call", "type": "function", "function": {
+        "name": "read", "arguments": raw}}]
+    try:
+        kernel._screen_private_tool_recovery(calls)
+    except ProtectedCredentialInterrupt as exc:
+        assert exc.match.boundary == "private_tool_proposal"
+        assert exc.match.direction == "caller_bound"
+        assert secret not in str(exc)
+    else:
+        raise AssertionError("private credential proposal was not blocked")
+assert kernel._screen_private_tool_recovery([{"function": {
+    "name": "read", "arguments": '{"path":"ordinary.txt"}'}}])
+
 assert ledger.wait_for_projection(timeout=5.0)
 records = []
 for path in sorted(ledger.records_dir.glob("*.json")):
@@ -179,6 +216,13 @@ assert credential_records
 assert credential_records[-1]["outcome"] == "HARD_INTERRUPT"
 assert credential_records[-1]["payload"]["boundary"] == "model_input_dispatch"
 assert credential_records[-1]["payload"]["direction"] == "model_bound"
+private_records = [record for record in records
+                   if record["event_type"] == "PROTECTED_CREDENTIAL_MATCH"
+                   and record["boundary"] == "private_tool_proposal"]
+assert len(private_records) == 2
+assert all(record["outcome"] == "HARD_INTERRUPT"
+           and record["payload"]["direction"] == "caller_bound"
+           for record in private_records)
 
 # Neither credential bytes nor protected absolute resource paths belong in the
 # Phase-7 ledger payload/projection.
@@ -186,6 +230,10 @@ serialized = "\n".join(json.dumps(record, sort_keys=True) for record in records)
 for item in credential_policy.credentials:
     assert item.value not in serialized
 assert protected not in serialized
+assert override.canonical_path not in serialized
+assert any(record["event_type"] == "PROTECTED_CREDENTIAL_RESOURCE_BLOCKED"
+           and record["payload"] == {"resource_id": "resource:pi-config-override"}
+           for record in records)
 
 ledger.close()
 '''
@@ -198,6 +246,7 @@ ledger.close()
             "HOME": str(home),
             "USERPROFILE": str(home),
             "APPDATA": str(appdata),
+            "JACK_PI_CONTROL_CONFIG": str(tmp_path / "custom-pi" / "connection.json"),
             "JACK_RUNTIME_ID": "phase7-final-runtime",
             "JACK_LANE_ID": "phase7-final-lane",
             "JACK_API_KEY": "phase7-final-jack-secret-12345",

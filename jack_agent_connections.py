@@ -37,6 +37,8 @@ class LocalRuntime:
     port: int
     model: str
     context_window: int | None = None
+    reasoning_profile: str | None = None
+    inspector_mcp: bool = False
 
 
 def _registered_codex_executable() -> str | None:
@@ -207,7 +209,10 @@ def verify_runtime(manifest: Mapping[str, Any], token: str) -> LocalRuntime:
     context = policy.get("context_length") if isinstance(policy, dict) else None
     if type(context) is not int or context <= 0:
         context = None
-    return LocalRuntime(runtime_id, lane_id, host, port, model, context)
+    profile = details.get("reasoning_profile") if isinstance(details, dict) else None
+    return LocalRuntime(runtime_id, lane_id, host, port, model, context,
+                        profile if isinstance(profile, str) else None,
+                        isinstance(details, dict) and details.get("inspector_local_mcp") is True)
 
 
 def _pi_environment(token: str) -> dict[str, str]:
@@ -223,10 +228,10 @@ def _pi_environment(token: str) -> dict[str, str]:
 def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
               registry: Path, workspace: Path, token: str,
               package_root: Path) -> int:
-    """Run stock Pi in a fresh session with the bundled provider.
+    """Launch normal configured Pi with a session-local Jack connection.
 
-    Interactive provider admission is distinct from privileged worker
-    control. No private bridge token is granted by this connection.
+    Preserve native settings, extensions, MCP and persistent sessions. The
+    separate portable launcher remains available for isolated qualification.
     """
     if installation.name != "Pi":
         raise ValueError("Only the Pi connection is implemented.")
@@ -239,37 +244,45 @@ def launch_pi(installation: AgentInstallation, runtime: LocalRuntime,
     if not provider.is_file():
         raise ValueError("Jack's bundled Pi provider is missing.")
     env = _pi_environment(token)
-    env["JACK_PI_MANAGED_LOCAL"] = "1"
-    env["JACK_PI_EXPECTED_LANE_ID"] = runtime.lane_id
-    # On Windows use the bundled PowerShell launcher rather than constructing
-    # a cmd.exe command string around an npm shim and user paths.
-    if os.name == "nt":
-        shell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
-        script = package_root / "Pi" / "start-pi-portable.ps1"
-        if not shell or not script.is_file():
-            raise ValueError("The portable Windows Pi launcher is unavailable.")
-        args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                str(script), "-JackRuntimeId", runtime.runtime_id,
-                "-Model", runtime.model, "-Workspace", str(workspace),
-                "-JackRuntimeRegistryDir", str(registry),
-                "-PiExecutable", installation.executable]
-        return subprocess.run(args, cwd=workspace, env=env, check=False,
-                              creationflags=subprocess.CREATE_NEW_CONSOLE).returncode
+    env.update({
+        "JACK_PI_MANAGED_LOCAL": "1",
+        "JACK_PI_EXPECTED_LANE_ID": runtime.lane_id,
+        "JACK_PI_JACK_RUNTIME_ID": runtime.runtime_id,
+        "JACK_PI_JACK_RUNTIME_REGISTRY_DIR": str(registry),
+    })
 
-    with tempfile.TemporaryDirectory(prefix="jack-pi-") as temporary:
-        root = Path(temporary)
-        agent_dir = root / "agent"
-        agent_dir.mkdir()
-        env.update({
-            "PI_CODING_AGENT_DIR": str(agent_dir),
-            "PI_CODING_AGENT_SESSION_DIR": str(agent_dir / "sessions"),
-            "JACK_PI_CONTROL_CONFIG": str(root / "jack-kernel.json"),
-            "JACK_PI_JACK_RUNTIME_ID": runtime.runtime_id,
-            "JACK_PI_JACK_RUNTIME_REGISTRY_DIR": str(registry),
-        })
-        args = [installation.executable, "--no-extensions", "--no-mcp", "-e", str(provider),
-                "--no-session", "--provider", "jack-kernel", "--model", runtime.model,
-                "--models", "jack-kernel/*"]
+    # Pi deduplicates explicit/discovered extensions by path. Use the already
+    # installed Jack extension when identical, not a second provider instance.
+    agent_dir = Path(env.get("PI_CODING_AGENT_DIR") or
+                     (Path.home() / ".pi" / "agent")).expanduser()
+    if not agent_dir.is_absolute():
+        agent_dir = workspace / agent_dir
+    installed = agent_dir / "extensions" / "jack-kernel.ts"
+    if installed.is_file():
+        if installed.read_text(encoding="utf-8-sig") != provider.read_text(encoding="utf-8-sig"):
+            raise ValueError(
+                "The installed Pi Jack provider differs from this checkout. "
+                "Refresh it with Pi/install-jack-kernel-extension.ps1, or remove "
+                "only the stale Jack extension from the selected Pi profile: " + str(installed)
+            )
+        provider = installed.resolve()
+
+    # Isolate only Jack connection configuration, not the user's Pi home.
+    # Do not borrow the legacy provider token or grant private worker control.
+    with tempfile.TemporaryDirectory(prefix="jack-pi-connection-") as temporary:
+        env["JACK_PI_CONTROL_CONFIG"] = str(Path(temporary) / "jack-kernel.json")
+        if os.name == "nt":
+            shell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+            script = package_root / "Pi" / "start-pi-interactive.ps1"
+            if not shell or not script.is_file():
+                raise ValueError("The interactive Windows Pi launcher is unavailable.")
+            args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    str(script), "-PiExecutable", installation.executable,
+                    "-Provider", str(provider), "-Model", runtime.model]
+            return subprocess.run(args, cwd=workspace, env=env, check=False,
+                                  creationflags=subprocess.CREATE_NEW_CONSOLE).returncode
+        args = [installation.executable, "-e", str(provider),
+                "--provider", "jack-kernel", "--model", runtime.model]
         return subprocess.run(args, cwd=workspace, env=env, check=False).returncode
 
 
@@ -296,25 +309,41 @@ def _codex_command(installation: AgentInstallation) -> list[str]:
     return [str(executable)]
 
 
-def _codex_environment(token: str, home: Path) -> dict[str, str]:
-    """Supply only the selected Jack credential, never backend or cloud auth."""
+def _codex_environment(token: str, home: Path | None) -> dict[str, str]:
+    """Supply Jack's selected credential; preserve normal home for interactive use.
+
+    A non-None home selects the existing isolated qualification environment.
+    """
     excluded = {
         "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
         "OPENAI_ACCESS_TOKEN", "OPENAI_ADMIN_KEY", "OPENAI_ORG_ID",
         "OPENAI_PROJECT_ID", "CHATGPT_ACCESS_TOKEN",
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     }
-    env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith(("JACK_", "CODEX_"))
-           and k.upper() not in excluded}
-    env["CODEX_HOME"] = str(home)
-    env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+    if home is None:
+        # Preserve the user's normal Codex home and network configuration.
+        # The selected local inference endpoint must still bypass proxies.
+        excluded.difference_update({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith("JACK_")
+               and (not k.upper().startswith("CODEX_") or k.upper() == "CODEX_HOME")
+               and k.upper() not in excluded}
+        proxy_exclusions = [v for k, v in env.items() if k.upper() == "NO_PROXY"]
+        env = {k: v for k, v in env.items() if k.upper() != "NO_PROXY"}
+        env["NO_PROXY"] = ",".join([*filter(None, proxy_exclusions), "127.0.0.1,localhost,::1"])
+    else:
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("JACK_", "CODEX_"))
+               and k.upper() not in excluded}
+        env["CODEX_HOME"] = str(home)
+        env["NO_PROXY"] = "127.0.0.1,localhost,::1"
     if token:
         env["JACK_CODEX_API_TOKEN"] = token
     return env
 
 
-def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[str]:
+def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
+                     *, isolated: bool = True) -> list[str]:
     """Use CLI precedence for the selected model and whole provider table.
 
     Per-session provider IDs avoid merging an unrelated project provider table.
@@ -342,16 +371,27 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str) -> list[s
         "model_provider=" + quoted(provider),
         "model=" + quoted(runtime.model),
         "model_providers." + provider + "={" + ", ".join(fields) + "}",
-        'web_search="disabled"',
-        # Ephemeral local sessions do not need remote plugin synchronization.
-        # This is session-local, not a global Codex feature change.
-        "features.plugins=false",
+        # Presentation only: Jack remains the sole reasoning authority.
+        "hide_agent_reasoning=false",
+        "show_raw_agent_reasoning=true",
     ]
-    # The fresh Windows Codex home otherwise defaults to a disabled sandbox
-    # backend in the qualified stock releases. Activate restricted tokens;
-    # leave the native sandbox scope and approval policy to Codex.
-    if os.name == "nt":
-        values.append('windows.sandbox="unelevated"')
+    if isolated:
+        # Retain the reproducible qualification profile, not the user's home.
+        values.extend(['web_search="disabled"', "features.plugins=false"])
+        if os.name == "nt":
+            values.append('windows.sandbox="unelevated"')
+    elif token:
+        # Override only the selected credential in native shell children.
+        # Do not replace the user's existing exclude/include policy or map.
+        # Codex applies shell_environment_policy.set after inherited variables.
+        values.append('shell_environment_policy.set.JACK_CODEX_API_TOKEN=""')
+    # Preserve the user's native permission mode. Register a real local
+    # inspection service only after the verified runtime advertises it.
+    if not isolated and runtime.inspector_mcp:
+        fields = ["url = " + quoted(f"http://{authority}:{port}/jack/inspector/mcp")]
+        if token:
+            fields.append('bearer_token_env_var = "JACK_CODEX_API_TOKEN"')
+        values.append("mcp_servers.jack_inspector={" + ", ".join(fields) + "}")
     if type(runtime.context_window) is int and runtime.context_window > 0:
         values.append("model_context_window=" + str(runtime.context_window))
     return [arg for value in values for arg in ("-c", value)]
@@ -390,7 +430,9 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
             "supported_in_api": True,
             "priority": 0,
             "support_verbosity": False,
-            "supports_reasoning_summary_parameter": False,
+            # Jack supplies reasoning telemetry; any requested summary/effort
+            # is ignored by the Responses-to-Chat authority boundary.
+            "supports_reasoning_summary_parameter": True,
             "supports_search_tool": False,
             "truncation_policy": truncation,
             "experimental_supported_tools": [],
@@ -411,14 +453,15 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
 
 
 def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
-                             provider: str, token: str, home: Path) -> list[str]:
+                             provider: str, token: str, home: Path,
+                             *, isolated: bool = True) -> list[str]:
     """Build session-local settings shared by launch and qualification.
 
     The bundled diagnostic is optional, bounded, credential-free and does
     not refresh a remote catalog. Unsupported clients keep inference using
     their native fallback metadata; do not invent a compatible tool profile.
     """
-    overrides = _codex_overrides(runtime, provider, token)
+    overrides = _codex_overrides(runtime, provider, token, isolated=isolated)
     if type(runtime.context_window) is not int or runtime.context_window <= 0:
         print("Codex tool catalog unavailable: Jack context window is not known; "
               "using native fallback metadata.", flush=True)
@@ -535,28 +578,32 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
                  workspace: Path, token: str) -> int:
     """Experimental inference connection, not a verified executor adapter.
 
-    Native Codex sandbox and approval enforcement remain in charge. The
-    temporary home avoids changing or importing the user's Codex configuration.
-    CLI overrides pin initial inference to the verified Jack endpoint. This is
-    not a confinement guarantee for a user who manually changes provider or for
-    arbitrary native tools, project hooks or subprocesses.
+    Preserve the normal Codex home, settings, plugins, MCP and history.
+    Only connection metadata is temporary. Native sandbox and approvals remain
+    user-configured for every Jack profile, including Inspector.
+    CLI overrides pin initial inference to the verified Jack endpoint.
+    Qualification runners retain their separate isolated homes.
     """
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
         raise ValueError("The workspace is not a directory.")
     command = _codex_command(installation)
     provider = "jack_local_" + uuid.uuid4().hex
-    with _codex_session_home() as home:
-        # Defense in depth for normal shell children; this is not a credential
-        # isolation claim for an arbitrary Codex extension or local process.
-        (home / "config.toml").write_text(
-            '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
-            encoding="utf-8")
-        overrides = _codex_session_overrides(command, runtime, provider, token, home)
-        env = _codex_environment(token, home)
+    with _codex_session_home("jack-codex-connection-") as home:
+        # Only the bundled-model diagnostic and optional catalog use this
+        # directory. The foreground harness keeps its ordinary CODEX_HOME.
+        overrides = _codex_session_overrides(
+            command, runtime, provider, token, home, isolated=False)
+        env = _codex_environment(token, None)
         print("Codex connection: inference and represented-path checks only. "
               "Native executor admission is not qualified; Codex sandbox and approvals remain in charge.",
               flush=True)
+        if runtime.reasoning_profile == "inspector":
+            print("Inspector: native Codex permission settings are preserved. "
+                  "Jack local-file restrictions remain active; unrestricted native execution is withheld.",
+                  flush=True)
+            if not runtime.inspector_mcp:
+                print("Inspector: managed local inspection service unavailable.", flush=True)
         native_command = command + overrides
         if os.name == "nt":
             native_command, env = _windows_codex_console(native_command, env)
@@ -734,6 +781,12 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
     env = dict(server_env)
     env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
                 "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
+    env.pop("JACK_INSPECTOR_LOCAL_WORKSPACE", None)
+    level = str(env.get("JACK_REASONING_LEVEL", "")).strip().lower()
+    profile = str(env.get("JACK_AGENTIC_PROFILE", "")).strip().lower()
+    if level == "inspector" or (profile == "coder" and level in {
+            "local agentic (preserve thinking)", "agentic", "local-agentic", "local_agentic"}):
+        env["JACK_INSPECTOR_LOCAL_WORKSPACE"] = str(workspace)
     # Windows harnesses open a separate PowerShell console. Keep the serving
     # child's independent signal group and existing ownership lifecycle.
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}

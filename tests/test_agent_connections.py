@@ -108,21 +108,29 @@ def test_discovery_reports_only_installed_commands(monkeypatch, tmp_path):
         connections.AgentInstallation("Pi", executable),)
 
 
-def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
+def test_interactive_launch_preserves_user_configuration(monkeypatch, tmp_path):
     package = tmp_path / "Jack package"
     pi_dir = package / "Pi"
     pi_dir.mkdir(parents=True)
-    (pi_dir / "jack-kernel.ts").write_text("// provider", encoding="utf-8")
-    (pi_dir / "start-pi-portable.ps1").write_text("# launcher", encoding="utf-8")
+    bundled = pi_dir / "jack-kernel.ts"
+    bundled.write_text("// provider\n", encoding="utf-8")
+    launcher = pi_dir / "start-pi-interactive.ps1"
+    launcher.write_text("# launcher", encoding="utf-8")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     registry = tmp_path / "runtimes"
     registry.mkdir()
     existing = tmp_path / "existing-pi"
     existing.mkdir()
+    extensions = existing / "extensions"
+    extensions.mkdir()
+    installed = extensions / "jack-kernel.ts"
     settings = existing / "settings.json"
     settings.write_bytes(b'{"preserve":true}')
+    sessions = existing / "sessions"
+    sessions.mkdir()
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(existing))
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(sessions))
     monkeypatch.setenv("JACK_BACKEND_API_KEY", "backend-secret")
     monkeypatch.setenv("JACK_PI_CONTROL_TOKEN", "worker-secret")
     executable = str(tmp_path / "stock-pi")
@@ -138,33 +146,50 @@ def test_portable_launch_preserves_user_configuration(monkeypatch, tmp_path):
         assert env["JACK_PI_JACK_TOKEN"] == "selected-token"
         assert env["JACK_PI_EXPECTED_LANE_ID"] == "lane-test"
         assert env["JACK_PI_MANAGED_LOCAL"] == "1"
+        assert env["JACK_PI_JACK_RUNTIME_ID"] == runtime.runtime_id
+        assert env["JACK_PI_JACK_RUNTIME_REGISTRY_DIR"] == str(registry.resolve())
         assert "JACK_BACKEND_API_KEY" not in env
         assert "JACK_PI_CONTROL_TOKEN" not in env
         assert "selected-token" not in args
+        assert env["PI_CODING_AGENT_DIR"] == str(existing)
+        assert env["PI_CODING_AGENT_SESSION_DIR"] == str(sessions)
+        config = Path(env["JACK_PI_CONTROL_CONFIG"])
+        assert config.parent.is_dir() and config.parent != existing
+        assert not config.exists()
+        provider = str(installed.resolve() if installed.is_file() else bundled)
+        assert not {"--no-session", "--no-mcp", "--no-extensions", "--models"} & set(args)
         if connections.os.name == "nt":
+            assert args[args.index("-File") + 1] == str(launcher)
             assert args[args.index("-PiExecutable") + 1] == executable
-            assert args[args.index("-JackRuntimeId") + 1] == runtime.runtime_id
+            assert args[args.index("-Provider") + 1] == provider
             assert args[args.index("-Model") + 1] == runtime.model
         else:
             assert args[0] == executable
-            agent_dir = Path(env["PI_CODING_AGENT_DIR"])
-            assert agent_dir.is_dir() and agent_dir != existing
-            assert not Path(env["JACK_PI_CONTROL_CONFIG"]).exists()
-            assert "--no-session" in args
-            assert args[args.index("-e") + 1] == str(pi_dir / "jack-kernel.ts")
+            assert args[args.index("-e") + 1] == provider
             assert args[args.index("--provider") + 1] == "jack-kernel"
             assert args[args.index("--model") + 1] == runtime.model
-            seen.append(agent_dir.parent)
+        seen.append(config.parent)
         return SimpleNamespace(returncode=17)
 
     monkeypatch.setattr(connections.shutil, "which", lambda name: str(tmp_path / name))
     monkeypatch.setattr(connections.subprocess, "run", run)
-    assert connections.launch_pi(
-        connections.AgentInstallation("Pi", executable), runtime, registry,
-        workspace, "selected-token", package) == 17
+
+    def launch():
+        return connections.launch_pi(
+            connections.AgentInstallation("Pi", executable), runtime, registry,
+            workspace, "selected-token", package)
+
+    assert launch() == 17
+    installed.write_bytes(b"// provider\r\n")
+    assert launch() == 17
+    assert installed.read_bytes() == b"// provider\r\n"
+    installed.write_text("// old provider", encoding="utf-8")
+    with pytest.raises(ValueError, match="installed Pi Jack provider differs"):
+        launch()
+    assert installed.read_text(encoding="utf-8") == "// old provider"
     assert settings.read_bytes() == b'{"preserve":true}'
-    for root in seen:
-        assert not root.exists()
+    assert sessions.is_dir()
+    assert len(seen) == 2 and all(not root.exists() for root in seen)
 
 
 def test_verified_context_window(monkeypatch, manifest):
@@ -180,15 +205,19 @@ def test_invalid_context_is_not_invented(monkeypatch, manifest, bad):
     assert connections.verify_runtime(manifest, "").context_window is None
 
 
-@pytest.mark.parametrize("token", [""])
+@pytest.mark.parametrize("token", ["selected-token"])
 @pytest.mark.parametrize("host,authority", [("127.0.0.1", "127.0.0.1")])
-def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, authority):
+def test_codex_launch_preserves_user_configuration_and_pins_provider(monkeypatch, tmp_path, token, host, authority):
     workspace = tmp_path / "work space"
     workspace.mkdir()
     existing = tmp_path / "personal codex"
     existing.mkdir()
     personal = existing / "config.toml"
-    personal.write_bytes(b'model = "personal"')
+    personal.write_bytes(b'model = "personal"\n[features]\nplugins = true\n')
+    auth = existing / "auth.json"
+    auth.write_bytes(b'{"fixture":true}')
+    sessions = existing / "sessions"
+    sessions.mkdir()
     executable = tmp_path / "codex.exe"
     executable.touch()
     monkeypatch.setenv("CODEX_HOME", str(existing))
@@ -206,6 +235,9 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
     def run(args, *, cwd, env, check, **kwargs):
         if "debug" in args:
             assert "JACK_CODEX_API_TOKEN" not in env
+            temporary = Path(env["CODEX_HOME"])
+            assert temporary != existing and temporary.is_dir()
+            homes.append(temporary)
             return SimpleNamespace(returncode=0, stdout='{"models":[]}')
         if connections.os.name == "nt":
             import ctypes
@@ -241,16 +273,18 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
         assert not provider["requires_openai_auth"]
         assert config["model"] == runtime.model
         assert config["model_context_window"] == 131072
-        assert config["web_search"] == "disabled"
-        assert config["features"]["plugins"] is False
-        if connections.os.name == "nt":
-            assert config["windows"]["sandbox"] == "unelevated"
-        else:
-            assert "windows" not in config
+        assert config["hide_agent_reasoning"] is False
+        assert config["show_raw_agent_reasoning"] is True
+        assert "model_reasoning_effort" not in config
+        assert "web_search" not in config
+        assert "features" not in config
+        assert "windows" not in config
+        assert config["shell_environment_policy"]["set"]["JACK_CODEX_API_TOKEN"] == ""
         assert "approval_policy" not in config
         assert "sandbox_mode" not in config
         assert not {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY",
-                    "JACK_BACKEND_API_KEY", "JACK_PI_CONTROL_TOKEN", "HTTPS_PROXY"} & env.keys()
+                    "JACK_BACKEND_API_KEY", "JACK_PI_CONTROL_TOKEN"} & env.keys()
+        assert env["HTTPS_PROXY"] == "https://example.invalid"
         assert "127.0.0.1" in env["NO_PROXY"]
         if token:
             assert env["JACK_CODEX_API_TOKEN"] == token
@@ -258,18 +292,17 @@ def test_codex_launch_isolated_and_pinned(monkeypatch, tmp_path, token, host, au
             assert token not in " ".join(args)
         else:
             assert "JACK_CODEX_API_TOKEN" not in env and "env_key" not in provider
-        home = Path(env["CODEX_HOME"])
-        assert home != existing and home.is_dir()
-        assert token == "" or token not in (home / "config.toml").read_text()
-        assert not (home / "auth.json").exists()
-        homes.append(home)
+        assert Path(env["CODEX_HOME"]) == existing
+        assert auth.read_bytes() == b'{"fixture":true}'
         return SimpleNamespace(returncode=17)
 
     monkeypatch.setattr(connections.subprocess, "run", run)
     assert connections.launch_codex(connections.AgentInstallation(
         "Codex CLI", str(executable)), runtime, workspace, token) == 17
-    assert personal.read_bytes() == b'model = "personal"'
-    assert all(not home.exists() for home in homes)
+    assert personal.read_bytes() == b'model = "personal"\n[features]\nplugins = true\n'
+    assert auth.read_bytes() == b'{"fixture":true}'
+    assert sessions.is_dir()
+    assert homes and all(not home.exists() for home in homes)
 
 
 def test_codex_unknown_context_and_remote_endpoint():
@@ -302,15 +335,28 @@ def test_codex_cleanup_after_failed_launch(monkeypatch, tmp_path):
     executable = tmp_path / "codex.exe"
     executable.touch()
     runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    personal = tmp_path / "personal-codex"
+    personal.mkdir()
+    marker = personal / "config.toml"
+    marker.write_text("model = 'personal'", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(personal))
     homes = []
+    original = connections._codex_session_home
+    @connections.contextmanager
+    def tracked(*args, **kwargs):
+        with original(*args, **kwargs) as home:
+            homes.append(home)
+            yield home
     def fail(args, *, cwd, env, check, **kwargs):
-        homes.append(Path(env["CODEX_HOME"]))
+        assert Path(env["CODEX_HOME"]) == personal
         raise OSError("test launch failure")
+    monkeypatch.setattr(connections, "_codex_session_home", tracked)
     monkeypatch.setattr(connections.subprocess, "run", fail)
     with pytest.raises(OSError):
         connections.launch_codex(connections.AgentInstallation(
             "Codex CLI", str(executable)), runtime, tmp_path, "")
     assert homes and not homes[0].exists()
+    assert marker.read_text(encoding="utf-8") == "model = 'personal'"
 
 
 
@@ -404,10 +450,11 @@ def test_managed_runtime_refuses_exited_child(monkeypatch, tmp_path):
         connections.wait_for_managed_runtime(process, tmp_path, "r", "")
 
 
-@pytest.mark.parametrize("harness", ["Pi"])
+@pytest.mark.parametrize("harness", ["Pi", "Codex CLI"])
+@pytest.mark.parametrize("reasoning_level", ["inspector", "x-high", "Local Agentic (Preserve Thinking)"])
 @pytest.mark.parametrize("launch_fails", [False])
 def test_managed_harness_uses_owned_runtime_and_stops_it(
-        monkeypatch, tmp_path, harness, launch_fails):
+        monkeypatch, tmp_path, harness, launch_fails, reasoning_level):
     process = SimpleNamespace(pid=1234, poll=lambda: None)
     runtime = connections.LocalRuntime("r", "r", "127.0.0.1", 8124, "jack")
     events = []
@@ -419,6 +466,7 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
         assert env["JACK_RUNTIME_ID"] == env["JACK_LANE_ID"]
         assert env["JACK_RUNTIME_ID"] != "stale"
         assert env["JACK_RUNTIME_REGISTRY_DIR"] == str(tmp_path)
+        assert env.get("JACK_INSPECTOR_LOCAL_WORKSPACE") == (str(tmp_path.resolve()) if reasoning_level != "x-high" else None)
         events.append("start")
         return process
 
@@ -445,7 +493,8 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
                         else pytest.fail("unowned child"))
     def run():
         return connections.run_managed_harness(
-            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale"},
+            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale", "JACK_REASONING_LEVEL": reasoning_level,
+                                      "JACK_AGENTIC_PROFILE": "coder"},
             installation, tmp_path, tmp_path, "selected", tmp_path)
     if launch_fails:
         with pytest.raises(OSError):
@@ -521,6 +570,8 @@ def test_codex_catalog_derives_local_identity_and_direct_tools():
     assert entry["shell_type"] == "unified_exec"
     assert entry["apply_patch_tool_type"] == "freeform"
     assert entry["default_reasoning_level"] is None
+    assert entry["supported_reasoning_levels"] == []
+    assert entry["supports_reasoning_summary_parameter"] is True
     assert entry["experimental_supported_tools"] == []
     assert not entry["supports_search_tool"]
     assert "upgrade" not in entry
@@ -767,3 +818,38 @@ def test_windows_codex_console_missing_shell_is_explicit(monkeypatch):
     monkeypatch.setattr(connections.shutil, "which", lambda name: None)
     with pytest.raises(ValueError, match="PowerShell launcher is unavailable"):
         connections._windows_codex_console(["codex"], {})
+
+
+def test_codex_inspector_preserves_native_permissions_and_web_mcp():
+    import dataclasses
+    import tomllib
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
+                                       reasoning_profile="inspector")
+    args = connections._codex_overrides(runtime, "jack_test", "test-token", isolated=False)
+    config = tomllib.loads("\n".join(args[1::2]))
+    assert "sandbox_mode" not in config and "approval_policy" not in config
+    assert "web_search" not in config and "features" not in config
+    assert "mcp_servers" not in config
+    assert config["shell_environment_policy"]["set"]["JACK_CODEX_API_TOKEN"] == ""
+    for profile in (None, "agentic", "coder"):
+        ordinary = dataclasses.replace(runtime, reasoning_profile=profile)
+        config = tomllib.loads("\n".join(connections._codex_overrides(
+            ordinary, "jack_test", "", isolated=False)[1::2]))
+        assert "sandbox_mode" not in config and "approval_policy" not in config
+    isolated = tomllib.loads("\n".join(connections._codex_overrides(
+        runtime, "jack_test", "", isolated=True)[1::2]))
+    assert "sandbox_mode" not in isolated and "approval_policy" not in isolated
+
+
+@pytest.mark.parametrize("profile", ["inspector", "Local Agentic (Preserve Thinking)"])
+def test_managed_inspector_mcp_registration_preserves_permission_modes(profile):
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
+                                       reasoning_profile=profile, inspector_mcp=True)
+    config = tomllib.loads("\n".join(connections._codex_overrides(
+        runtime, "jack_test", "secret", isolated=False)[1::2]))
+    assert config["mcp_servers"]["jack_inspector"] == {
+        "url": "http://127.0.0.1:8001/jack/inspector/mcp",
+        "bearer_token_env_var": "JACK_CODEX_API_TOKEN"}
+    assert "sandbox_mode" not in config and "approval_policy" not in config
+    assert "web_search" not in config and "features" not in config
+    assert "secret" not in str(config)

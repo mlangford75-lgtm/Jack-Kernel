@@ -17,6 +17,7 @@ const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
   : path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
 const EXECUTOR_ADMISSION_PROTOCOL_VERSION = 1;
 const STRUCTURED_PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
+const INSPECTOR_METADATA_TOOL = "mcp__jack_inspector__file_metadata";
 const COMMAND_DIALECT_BY_TOOL = new Map([
   ["bash", "bash"],
   ["powershell", "powershell"],
@@ -292,10 +293,70 @@ async function fetchJackModels(url, token, health) {
   });
 }
 
+// Pi's Chat Completions adapter lifts the images from a contiguous tool-result
+// batch into a synthetic user message. Recover the original tool ownership
+// using the session's actual ToolResultMessage data, not the heading alone.
+// Never consume a genuine user message or guess at an unmatched image.
+export function restoreToolResultImages(messages, results) {
+  if (!Array.isArray(messages) || !results || !results.size) return messages;
+  let changed = false;
+  const output = [];
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (message?.role !== "tool") {
+      output.push(message);
+      continue;
+    }
+    const batch = [message];
+    while (messages[i + 1]?.role === "tool") batch.push(messages[++i]);
+    const attachment = messages[i + 1];
+    const content = attachment?.content;
+    if (attachment?.role !== "user" || !Array.isArray(content) ||
+        content.length < 2 || content[0]?.type !== "text" ||
+        content[0]?.text !== "Attached image(s) from tool result:" ||
+        !content.slice(1).every(block => block?.type === "image_url" &&
+          typeof block.image_url?.url === "string")) {
+      output.push(...batch);
+      continue;
+    }
+    const expected = batch.map(tool => results.get(String(tool.tool_call_id || "")));
+    // Every returned result must be accounted for, including text-only
+    // siblings. One source image is one attachment block, in source order.
+    if (expected.some(result => !Array.isArray(result)) ||
+        batch.some(tool => typeof tool.content !== "string")) {
+      output.push(...batch);
+      continue;
+    }
+    const urls = expected.flatMap(parts => parts.filter(block => block?.type === "image")
+      .map(block => typeof block.mimeType === "string" && typeof block.data === "string"
+        ? `data:${block.mimeType};base64,${block.data}` : null));
+    const images = content.slice(1);
+    if (!urls.length || urls.length !== images.length ||
+        urls.some((url, index) => url === null || url !== images[index].image_url.url)) {
+      output.push(...batch);
+      continue;
+    }
+    let offset = 0;
+    for (let j = 0; j < batch.length; j++) {
+      const count = expected[j].filter(block => block?.type === "image").length;
+      output.push(count ? { ...batch[j], content: [
+        { type: "text", text: batch[j].content },
+        ...images.slice(offset, offset + count),
+      ] } : batch[j]);
+      offset += count;
+    }
+    i++; // consume only the verified synthetic attachment; later U stays U
+    changed = true;
+  }
+  return changed ? output : messages;
+}
+
 export default async function (pi) {
   let activeRuntimeBinding = null;
   let managedProviderReady = false;
-  let coderInspectionEnabled = false;
+  let nativeInspectionEnabled = false;
+  let metadataRegistered = false;
+  let metadataBinding = null;
   const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
@@ -309,7 +370,69 @@ export default async function (pi) {
     return providerRefresh;
   }
 
+  // Only a verified managed local Inspector may expose the existing guarded
+  // metadata service. No second filesystem implementation or shell access.
+  async function syncInspectorMetadata(identity, binding) {
+    metadataBinding = null;
+    if (!MANAGED_LOCAL || identity?.reasoning_profile !== "inspector" ||
+        identity?.inspector_local_mcp !== true || !binding ||
+        typeof pi.registerTool !== "function" || typeof pi.getAllTools !== "function") return;
+    if (metadataRegistered) {
+      metadataBinding = binding;
+      return;
+    }
+    if ((pi.getAllTools() || []).some(entry => entry?.name === INSPECTOR_METADATA_TOOL)) return;
+    const endpoint = binding.root + "/jack/inspector/mcp";
+    const reply = await postJson(endpoint, binding.token, {
+      jsonrpc: "2.0", id: 1, method: "tools/list",
+    });
+    const matches = (reply?.result?.tools || []).filter(tool => tool?.name === "file_metadata");
+    if (matches.length !== 1) return;
+    const definition = matches[0];
+    const schema = definition.inputSchema;
+    // Keep the server's exact fixed path-only contract, not a generic MCP proxy.
+    if (schema?.type !== "object" || schema?.additionalProperties !== false ||
+        JSON.stringify(schema.required) !== '["path"]' ||
+        Object.keys(schema.properties || {}).length !== 1 ||
+        schema.properties?.path?.type !== "string") return;
+    pi.registerTool({
+      name: INSPECTOR_METADATA_TOOL,
+      label: "File metadata",
+      description: "Inspect file or directory type, size, attributes and filesystem timestamps (creation time where supported). Does not read file contents.",
+      parameters: schema,
+      defaultActive: false,
+      async execute(toolCallId, params, signal, onUpdate, ctx) {
+        const selected = metadataBinding;
+        if (!selected || selected !== activeRuntimeBinding ||
+            String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted ||
+            typeof params?.path !== "string" || !params.path ||
+            Object.keys(params).length !== 1) {
+          throw new Error("Jack metadata inspection is unavailable for this session.");
+        }
+        let response;
+        try {
+          response = await postJson(selected.root + "/jack/inspector/mcp", selected.token, {
+            jsonrpc: "2.0", id: String(toolCallId), method: "tools/call",
+            params: {name: "file_metadata", arguments: {path: params.path}},
+          });
+        } catch {
+          throw new Error("Jack metadata inspection failed; report the limitation or correct the authorized path.");
+        }
+        if (signal?.aborted || selected !== metadataBinding || selected !== activeRuntimeBinding ||
+            response?.id !== String(toolCallId) || response?.result?.isError ||
+            !Array.isArray(response?.result?.content) ||
+            !response.result.content.every(block => block?.type === "text" && typeof block.text === "string")) {
+          throw new Error("Jack metadata inspection was not authorized or could not be completed.");
+        }
+        return {content: response.result.content, details: {}};
+      },
+    });
+    metadataRegistered = true;
+    metadataBinding = binding;
+  }
+
   async function refreshProvider() {
+    metadataBinding = null;
     let verifiedSameBinding = false;
     if (MANAGED_LOCAL) managedProviderReady = false;
     try {
@@ -322,7 +445,10 @@ export default async function (pi) {
         activeRuntimeBinding = null;
       }
       const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
-      coderInspectionEnabled = health?.runtime_identity?.stage_controls?.coder_planner?.allow_tools === true;
+      const identity = health?.runtime_identity;
+      nativeInspectionEnabled = identity?.stage_controls?.coder_planner?.allow_tools === true ||
+        (identity?.reasoning_profile === "inspector" &&
+         identity?.stage_controls?.extended_initial?.allow_tools === true);
       const runtimeId = String(health?.runtime_id || "");
       const laneId = String(health?.lane_id || "");
       if (!laneId) {
@@ -333,6 +459,12 @@ export default async function (pi) {
       if (!verifiedSameBinding) activeRuntimeBinding = { root, token, runtimeId, laneId };
       // Optional model metadata must not retire independently reverified authority.
       verifiedSameBinding = true;
+      try {
+        await syncInspectorMetadata(identity, activeRuntimeBinding);
+      } catch {
+        metadataBinding = null;
+        console.error("[jack-kernel] Guarded Inspector metadata capability unavailable.");
+      }
       const models = await fetchJackModels(url, token, health);
       if (!models.length) return;
       const provider = {
@@ -346,7 +478,7 @@ export default async function (pi) {
     } catch (error) {
       if (!verifiedSameBinding) {
         activeRuntimeBinding = null;
-        coderInspectionEnabled = false;
+        nativeInspectionEnabled = false;
       }
       if (MANAGED_LOCAL) {
         console.error("[jack-kernel] Managed runtime or model metadata unavailable.");
@@ -384,9 +516,9 @@ export default async function (pi) {
     "authorized patch/script tool, then read the file back to verify. Do not " +
     "retry Pi's built-in edit. Third-party replacement edit tools are allowed.";
   let editHiddenByJack = false;
-  // Local operator-controlled experiment, disabled by default. This changes
-  // availability only; all execution authority remains with Jack admission.
-  const nativeEditExperiment = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT === "1";
+  // Native edit is available by default when selected by Pi. Retain the
+  // previous operator switch as an explicit opt-out, not an authority grant.
+  const nativeEditEnabled = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT !== "0";
   function editToolOrigin() {
     if (typeof pi.getAllTools !== "function") return "unknown";
     try {
@@ -413,7 +545,7 @@ export default async function (pi) {
     // Native-only: never impose this instruction on third-party/SDK editors.
     const shouldGuide =
       String(ctx?.model?.provider || "") === PROVIDER_NAME &&
-      editToolOrigin() === "builtin" && !nativeEditExperiment();
+      editToolOrigin() === "builtin" && !nativeEditEnabled();
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines)) {
       const next = guidelines.filter((line) => line !== NATIVE_EDIT_ALTERNATIVE);
@@ -437,7 +569,7 @@ export default async function (pi) {
     const active = pi.getActiveTools();
     if (!Array.isArray(active)) return;
     const origin = editToolOrigin();
-    if (provider === PROVIDER_NAME && !nativeEditExperiment()) {
+    if (provider === PROVIDER_NAME && !nativeEditEnabled()) {
       if (origin === "builtin" && active.includes("edit")) {
         pi.setActiveTools(active.filter((name) => name !== "edit"));
         editHiddenByJack = true;
@@ -613,6 +745,12 @@ export default async function (pi) {
   // Both are observational and bound to tool-call ID and Pi session.
   const failedToolCalls = new Map();
   const successfulToolCalls = new Map();
+  // Current live results complement persisted session history (which may not
+  // yet have flushed when Pi starts the next provider request).
+  const liveToolResultContent = new Map();
+  pi.on("agent_start", () => liveToolResultContent.clear());
+  pi.on("agent_end", () => liveToolResultContent.clear());
+  pi.on("session_shutdown", () => liveToolResultContent.clear());
   // Exact, admitted native-origin invocations only. Classifications are
   // advisory executor reports, never security authority or success evidence.
   const nativeEditAdmissions = new Map();
@@ -647,14 +785,20 @@ export default async function (pi) {
     if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== activeRuntimeBinding) {
       failedToolCalls.clear();
       successfulToolCalls.clear();
+      liveToolResultContent.clear();
       outcomeSessionId = sessionId;
       outcomeRuntimeBinding = activeRuntimeBinding;
+    }
+    if (Array.isArray(event?.result?.content)) {
+      // Keep only the image blocks needed for provenance, not another copy of
+      // large text evidence. An empty array still accounts for a text-only sibling.
+      liveToolResultContent.set(callId, event.result.content.filter(block => block?.type === "image"));
     }
     const admittedEdit = nativeEditAdmissions.get(callId);
     nativeEditAdmissions.delete(callId);
     nativeEditMatchFailures.delete(callId);
     if (admittedEdit && admittedEdit.binding === activeRuntimeBinding &&
-        admittedEdit.session === sessionId && nativeEditExperiment() &&
+        admittedEdit.session === sessionId && nativeEditEnabled() &&
         editToolOrigin() === "builtin" && nativeEditMismatch(event, admittedEdit)) {
       nativeEditMatchFailures.set(callId, admittedEdit);
       while (nativeEditMatchFailures.size > 128) {
@@ -684,13 +828,35 @@ export default async function (pi) {
   pi.on("before_provider_request", (event, ctx) => {
     if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
-    if (!sessionId || sessionId !== outcomeSessionId || !activeRuntimeBinding ||
-        outcomeRuntimeBinding !== activeRuntimeBinding) return;
+    if (!sessionId || !activeRuntimeBinding) return;
     const payload = event?.payload;
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return;
-    let tagged = false;
-    const messages = payload.messages.map((message) => {
-      if (message?.role !== "tool") return message;
+    const sameOutcomeOwner = sessionId === outcomeSessionId &&
+      outcomeRuntimeBinding === activeRuntimeBinding;
+    let sourceMessages = payload.messages;
+    // Only inspect native session provenance for a potential split media
+    // envelope. No full-history processing on the normal text-only path.
+    if (sourceMessages.some(message => message?.role === "user" &&
+        Array.isArray(message.content) && message.content[0]?.text === "Attached image(s) from tool result:")) {
+      const results = new Map();
+      try {
+        for (const entry of ctx.sessionManager?.getBranch?.() || []) {
+          const message = entry?.message;
+          if (message?.role === "toolResult" && Array.isArray(message.content)) {
+            results.set(String(message.toolCallId || ""), message.content);
+          }
+        }
+      } catch {
+        // Live events can still establish exact image provenance.
+      }
+      if (sameOutcomeOwner) {
+        for (const [id, content] of liveToolResultContent) results.set(id, content);
+      }
+      sourceMessages = restoreToolResultImages(sourceMessages, results);
+    }
+    let tagged = sourceMessages !== payload.messages;
+    const messages = sourceMessages.map((message) => {
+      if (!sameOutcomeOwner || message?.role !== "tool") return message;
       const id = String(message.tool_call_id || "");
       if (!id) return message;
       if (failedToolCalls.get(id) === sessionId) {
@@ -698,7 +864,7 @@ export default async function (pi) {
         const nativeFailure = nativeEditMatchFailures.get(id);
         return { ...message, is_error: true,
           ...(nativeFailure?.session === sessionId && nativeFailure.binding === activeRuntimeBinding &&
-              nativeEditExperiment() && editToolOrigin() === "builtin"
+              nativeEditEnabled() && editToolOrigin() === "builtin"
               ? { jack_native_edit_match_failure: true } : {}) };
       }
       if (successfulToolCalls.get(id) === sessionId) {
@@ -751,9 +917,13 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
-    const nativeAtProposal = toolName === "edit" && nativeEditExperiment() &&
+    if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered &&
+        (!metadataBinding || metadataBinding !== activeRuntimeBinding)) {
+      return { block: true, reason: "Jack metadata inspection is unavailable for this session." };
+    }
+    const nativeAtProposal = toolName === "edit" && nativeEditEnabled() &&
       editToolOrigin() === "builtin";
-    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditExperiment()) {
+    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditEnabled()) {
       // Guard stale native calls even if a model still has an old declaration.
       // Never deny SDK, third-party or unidentifiable editors by name alone.
       return { block: true, reason: NATIVE_EDIT_ALTERNATIVE };
@@ -800,7 +970,7 @@ export default async function (pi) {
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
         const id = String(event?.toolCallId || "");
         const target = event?.input?.path;
-        if (nativeAtProposal && nativeEditExperiment() && editToolOrigin() === "builtin" &&
+        if (nativeAtProposal && nativeEditEnabled() && editToolOrigin() === "builtin" &&
             binding === activeRuntimeBinding && session && id &&
             typeof target === "string" && target.length > 0) {
           nativeEditAdmissions.set(id, { session, binding, path: target });
@@ -847,9 +1017,10 @@ export default async function (pi) {
   });
 
   // Use Pi's registered native inspection tools, not fabricated schemas.
-  // The Kernel selects the read-only subset for Architect and retains the
-  // existing admission policy for every invocation.
-  function reconcileCoderInspectionTools(ctx) {
+  // Architect and Inspector need the native inspection catalog even when
+  // Pi defaults to read/bash/edit/write. Jack still projects stage authority
+  // and enforces its existing admission policy for every invocation.
+  function reconcileNativeInspectionTools(ctx) {
     if (typeof pi.getAllTools !== "function" ||
         typeof pi.getActiveTools !== "function" ||
         typeof pi.setActiveTools !== "function") return;
@@ -859,7 +1030,7 @@ export default async function (pi) {
     const registered = pi.getAllTools();
     if (!Array.isArray(active) || !Array.isArray(registered)) return;
     const next = new Set(active);
-    if (provider === PROVIDER_NAME && coderInspectionEnabled) {
+    if (provider === PROVIDER_NAME && nativeInspectionEnabled) {
       for (const name of ["read", "ls", "find", "grep"]) {
         const matches = registered.filter((entry) => entry?.name === name);
         if (matches.length !== 1) continue;
@@ -875,6 +1046,13 @@ export default async function (pi) {
       for (const name of activatedInspectionTools) next.delete(name);
       activatedInspectionTools.clear();
     }
+    if (provider === PROVIDER_NAME && metadataRegistered && metadataBinding &&
+        metadataBinding === activeRuntimeBinding &&
+        registered.filter(entry => entry?.name === INSPECTOR_METADATA_TOOL).length === 1) {
+      next.add(INSPECTOR_METADATA_TOOL);
+    } else if (metadataRegistered) {
+      next.delete(INSPECTOR_METADATA_TOOL);
+    }
     if (next.size !== active.length || active.some((name) => !next.has(name))) {
       pi.setActiveTools([...next]);
     }
@@ -886,7 +1064,7 @@ export default async function (pi) {
     const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
     refreshedThisTurn = false;
     await syncProvider();
-    reconcileCoderInspectionTools(ctx);
+    reconcileNativeInspectionTools(ctx);
     return nativeEditPrompt;
   });
   pi.on("message_end", async (event) => {

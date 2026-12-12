@@ -699,7 +699,9 @@ def _run_microbench_worker(canary_count: int, iterations: int) -> int:
         sse_roundtrip_us = measure_us(lambda: ev._encode_sse_object(ev._parse_sse_object(sample_sse)), max(200, iterations * 4))
 
         # --- Subsystem 8: Core Streaming Scheduling Primitives ---
-        budget_mon = jk.GenerationBudgetMonitor(100000, 100000)
+        budget_mon = jk.GenerationBudgetMonitor()
+        budget_mon.reasoning_limit = 100000
+        budget_mon.combined_limit = 200000
         budget_observe_us = measure_us(lambda: budget_mon.observe("reasoning", "token "), max(200, iterations * 4))
 
         async def measure_scheduling() -> Tuple[float, float]:

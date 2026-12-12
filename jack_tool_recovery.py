@@ -1,7 +1,8 @@
 """Universal, turn-local tool recovery. Never grants tool execution authority.
 
-All counters are host-owned. A failed external tool counts only when Pi supplies
-an explicit FAILED outcome; unknown results are not guessed to be successes.
+All counters are host-owned. Failed external tools count on explicit reported
+outcomes or narrowly recognized admitted-call error contracts; unknown results
+are not guessed to be successes.
 The same object is checkpointed across tool-result API requests.
 """
 from __future__ import annotations
@@ -154,27 +155,61 @@ class ToolRecoveryState:
                 "destination is valid if it fulfills the user's request. Preserve completed "
                 "work and continue authorized operations or report the restriction."
             )
+        if (self.current_operation == "update_goal"
+                and self.last_error == "cannot update goal because this thread has no goal"
+                and self.same_operation_failures in (1, 2)):
+            return (
+                "Jack Kernel Message: Goal update failed because no goal exists. "
+                "Do not repeat update_goal without an existing goal or create a goal "
+                "merely to mark the current request complete. Continue the actual user "
+                "task using authorized available capabilities. If no relevant tool can "
+                "perform the requested action, explain the limitation and provide any "
+                "useful non-executing deliverable appropriate to this stage. Finish "
+                "the response when the available work is complete. Preserve evidence."
+            )
         if self.native_edit_advisory_due:
             return (
                 "Two native edit calls reported exact-text matching failures on the same target. "
-                "Inspect the current file, then consider a corrected edit or another authorized "
-                "patch/script or verified read-and-rewrite method. Preserve unrelated content "
+                "Inspect the current file, then switch to another available authorized editing method "
+                "rather than repeating the same native edit approach. Preserve unrelated content "
                 "and verify the result. Do not bypass a denied target."
             )
-        if self.events:
+        if self.events and self.same_operation_failures in (1, 2):
             last = self.events[-1]
-            if last["operation"].split(":", 1)[0] in {"bash", "shell", "terminal", "command", "exec", "cmd", "powershell", "pwsh"}:
+            name = last["operation"].split(":", 1)[0]
+            if name in {"bash", "shell", "terminal", "command", "exec", "cmd",
+                        "powershell", "pwsh", "exec_command", "run_command",
+                        "execute_command", "shell_command", "terminal_command", "run_shell"}:
+                error = last["error"]
                 launcher_error = re.compile(
                     r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
                     r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"
                     r"\bpython was not found\b)"
                 )
-                if launcher_error.search(last["error"]):
+                if launcher_error.search(error):
                     return (
                         "The executor reported a Python launcher resolution failure. "
                         "Inspect interpreter availability in that executor and use an available "
                         "compatible launcher if it satisfies the task's version requirements. "
                         "Do not infer availability from Jack's host or rewrite unrelated command data."
+                    )
+                if re.search(r"(?m)^ModuleNotFoundError: No module named ['\"][A-Za-z0-9_.-]+['\"]\s*$", error):
+                    return (
+                        "The executor reported a Python import failure. Check the "
+                        "selected interpreter, environment and declared dependencies "
+                        "using authorized diagnostics. A missing import is not proof "
+                        "that the source code is defective or that package installation "
+                        "is authorized. Use an existing compatible environment if "
+                        "available, or report the missing prerequisite."
+                    )
+                if re.search(r"(?im)^(?:[^:\r\n]{1,100}: )?[A-Za-z0-9_.-]+: command not found\s*$", error) or re.search(
+                        r"(?im)^The term '[A-Za-z0-9_.-]+' is not recognized as (?:an internal|the name of)", error):
+                    return (
+                        "The executor reported an unavailable command. Check the "
+                        "actual executor's shell and installed commands before changing "
+                        "the invocation. Use only a compatible authorized alternative "
+                        "that satisfies the task. Do not assume a command exists on "
+                        "another host or install software without authority."
                     )
         n = self.consecutive_failures
         if n == SOFT_ATTEMPTS:

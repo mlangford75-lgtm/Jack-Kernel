@@ -40,6 +40,8 @@ let configuredContext = 0;
 let configuredSource = "unknown";
 let virtualModel = "test-model";
 let legacyHealthRequests = 0;
+let managedMetadata = false;
+const metadataRequests = [];
 const lifecycleReports = [];
 const healthAuth = [];
 const server = http.createServer(async (req, res) => {
@@ -52,6 +54,15 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   res.setHeader("Content-Type", "application/json");
+  if (req.url === "/jack/inspector/mcp" && req.method === "POST") {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    metadataRequests.push({body, auth: req.headers.authorization});
+    const result = body.method === "tools/list" ? {tools: [{name: "file_metadata", inputSchema: {type: "object", properties: {path: {type: "string"}}, required: ["path"], additionalProperties: false}}]} : {content: [{type: "text", text: JSON.stringify({size_bytes: 7699})}]};
+    res.end(JSON.stringify({jsonrpc: "2.0", id: body.id, result}));
+    return;
+  }
   if (req.url === "/health" || req.url === "/jack/runtime-identity") {
     if (req.url === "/health") legacyHealthRequests++;
     if (req.url === "/jack/runtime-identity" && identityStatus !== 200) {
@@ -61,16 +72,19 @@ const server = http.createServer(async (req, res) => {
     }
     healthAuth.push(req.headers.authorization);
     res.end(JSON.stringify({
+      name: "Jack Kernel",
       runtime_id: healthRuntimeId,
       lane_id: "lane-agentic-01",
       virtual_model: virtualModel,
       reasoning_level: activeMode === "agentic" ? "Agentic" : activeMode,
       runtime_identity: {
-        mode: activeMode,
+        mode: activeMode === "inspector" ? "agentic" : activeMode,
+        reasoning_profile: activeMode,
+        inspector_local_mcp: managedMetadata,
         context_policy: {context_length: configuredContext, context_length_source: configuredSource},
         flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
         stage_controls: {
-          extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort },
+          extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort, allow_tools: true },
           ...(activeMode === "coder" ? { coder_planner: { thinking: false, allow_tools: true } } : {}),
         },
       },
@@ -139,7 +153,7 @@ const pi = {
   },
 };
 
-const { default: installProvider } = await import(pathToFileURL(modulePath).href + `?v=${Date.now()}`);
+const { default: installProvider, restoreToolResultImages } = await import(pathToFileURL(modulePath).href + `?v=${Date.now()}`);
 await installProvider(pi);
 
 assert.equal(registrations.length, 1);
@@ -231,6 +245,17 @@ assert.equal(new Set(activeTools).size, activeTools.length, "Repeated turns must
 activeMode = "agentic";
 for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
 assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original tool selection outside Coder");
+// Inspector shares the same verified native catalog, irrespective of
+// Flash/Balanced/Thorough (all have extended_initial.allow_tools).
+activeMode = "inspector";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find", "grep"],
+  "Inspector must not be stranded with read-only file contents and no listing/search");
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.equal(new Set(activeTools).size, activeTools.length);
+activeMode = "agentic";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original catalog outside inspection modes");
 toolRegistry = toolRegistry.map(tool => tool.name === "grep"
   ? {...tool, sourceInfo: {source: "extension", path: "/custom/grep.ts"}} : tool);
 activeMode = "coder";
@@ -239,8 +264,14 @@ assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
   "Do not auto-activate unknown or third-party tools by name");
 for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
 assert.deepEqual(activeTools, ["read", "bash", "write"], "Do not alter other providers");
+activeMode = "inspector";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
+  "Inspector must not auto-activate third-party tools by name");
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original catalog for other providers");
 activeMode = "agentic";
-console.log("Pi Coder native inspection availability: PASS");
+console.log("Pi Architect and Inspector native inspection availability: PASS");
 
 // Provider refresh follows host-owned stage capability, not display label.
 activeThinking = false;
@@ -407,5 +438,118 @@ identityStatus = 404;
 for (const fn of handlers.get("before_agent_start") || []) await fn({});
 assert.equal(legacyHealthRequests, priorLegacy + 1);
 assert.equal(registrations.length, priorRegistrations + 1);
+// Exercise the separate image session after the existing runtime/outcome
+// lifecycle assertions; a real session transition must clear old ownership.
+// Multimodal tool envelopes must retain the original result identity, not
+// become a new user task. Exercise the installed provider hook as well as
+// the pure adapter, including negative and replay cases.
+const nativeImage = {type: "image", mimeType: "image/png", data: "AA=="};
+const nativeImage2 = {type: "image", mimeType: "image/png", data: "AQ=="};
+const wireImage = {type: "image_url", image_url: {url: "data:image/png;base64,AA=="}};
+const wireImage2 = {type: "image_url", image_url: {url: "data:image/png;base64,AQ=="}};
+const newUser = {role: "user", content: [{type: "text", text: "Inspect this image too"}, wireImage]};
+const attachment = {role: "user", content: [
+  {type: "text", text: "Attached image(s) from tool result:"}, wireImage, wireImage2]};
+const batch = [
+  {role: "user", content: "Verify the rendering"},
+  {role: "assistant", tool_calls: [{id: "image-a"}, {id: "text-b"}, {id: "image-c"}]},
+  {role: "tool", tool_call_id: "image-a", content: "first"},
+  {role: "tool", tool_call_id: "text-b", content: "second"},
+  {role: "tool", tool_call_id: "image-c", content: "third"},
+  attachment,
+];
+const resultMap = new Map([["image-a", [nativeImage]], ["text-b", []], ["image-c", [nativeImage2]]]);
+const beforeImages = JSON.stringify(batch);
+const normalized = restoreToolResultImages(batch, resultMap);
+assert.equal(normalized.length, 5);
+assert.deepEqual(normalized[2].content, [{type: "text", text: "first"}, wireImage]);
+assert.deepEqual(normalized[3], batch[3]);
+assert.deepEqual(normalized[4].content, [{type: "text", text: "third"}, wireImage2]);
+assert.equal(JSON.stringify(batch), beforeImages);
+assert.equal(restoreToolResultImages(normalized, resultMap), normalized);
+assert.deepEqual(restoreToolResultImages([...batch, newUser], resultMap).at(-1), newUser);
+assert.deepEqual(restoreToolResultImages([...batch, attachment], resultMap).at(-1), attachment,
+  "A second identical user image must survive normalization");
+const incomplete = new Map(resultMap); incomplete.delete("text-b");
+assert.equal(restoreToolResultImages(batch, incomplete), batch);
+const mismatched = new Map(resultMap); mismatched.set("image-c", [nativeImage]);
+assert.equal(restoreToolResultImages(batch, mismatched), batch);
+const bareUser = [batch[0], newUser];
+assert.equal(restoreToolResultImages(bareUser, resultMap), bareUser);
+const unfamiliar = [...batch.slice(0, -1), newUser];
+assert.equal(restoreToolResultImages(unfamiliar, resultMap), unfamiliar);
+const imageCtx = {...outcomeCtx, sessionManager: {getSessionId: () => "image-session", getBranch: () => []}};
+for (const [id, content] of resultMap) {
+  for (const fn of handlers.get("tool_execution_end") || []) {
+    fn({toolCallId: id, isError: false, result: {content}}, imageCtx);
+  }
+}
+const normalizedProposals = (handlers.get("before_provider_request") || [])
+  .map(fn => fn({payload: {messages: batch}}, imageCtx)).filter(Boolean);
+assert.equal(normalizedProposals.length, 1);
+assert.equal(normalizedProposals[0].messages.at(-1).role, "tool");
+assert.deepEqual(normalizedProposals[0].messages[2].content, normalized[2].content);
+assert.deepEqual(normalizedProposals[0].messages[4].content, normalized[4].content);
+assert.equal(normalizedProposals[0].messages[4].is_error, false);
+assert.equal((handlers.get("before_provider_request") || [])
+  .map(fn => fn({payload: {messages: batch}}, otherSession)).filter(Boolean).length, 0,
+  "Another session cannot borrow live image provenance");
+console.log("Pi multimodal tool result ownership: PASS");
+
+// Independently load a managed provider instance and use the real extension
+// registration/activation and authenticated MCP dispatch hooks.
+identityStatus = 200;
+activeMode = "inspector";
+managedMetadata = true;
+process.env.JACK_PI_MANAGED_LOCAL = "1";
+process.env.JACK_PI_EXPECTED_LANE_ID = "lane-agentic-01";
+process.env.JACK_PI_JACK_TOKEN = "metadata-test-token";
+fs.writeFileSync(path.join(runtimeRegistry, "runtime-agentic-01.json"), JSON.stringify({
+  runtime_id: "runtime-agentic-01", lane_id: "lane-agentic-01",
+  endpoint: {actual_host: "127.0.0.1", actual_port: actualPort},
+}));
+healthRuntimeId = "runtime-agentic-01";
+const managedHandlers = new Map();
+const managedTools = new Map();
+let selectedTools = ["read", "bash"];
+const metadataName = "mcp__jack_inspector__file_metadata";
+const managedPi = {
+  getActiveTools: () => [...selectedTools],
+  getAllTools: () => [...["read", "ls", "find", "grep", "bash"].map(name => ({
+    name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
+  })), ...managedTools.values()],
+  setActiveTools(names) { selectedTools = [...names]; },
+  registerTool(definition) { assert(!managedTools.has(definition.name)); managedTools.set(definition.name, definition); },
+  registerProvider() {},
+  on(name, handler) {
+    if (!managedHandlers.has(name)) managedHandlers.set(name, []);
+    managedHandlers.get(name).push(handler);
+  },
+};
+const {default: managedInstall} = await import(pathToFileURL(modulePath).href + "?managed-metadata");
+await managedInstall(managedPi);
+const managedCtx = {...outcomeCtx, model: {provider: "jack-kernel", id: "test-model"}};
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+assert(selectedTools.includes(metadataName));
+assert(["read", "ls", "find", "grep"].every(name => selectedTools.includes(name)));
+assert.equal(managedTools.size, 1);
+const definition = managedTools.get(metadataName);
+assert.deepEqual(definition.parameters.required, ["path"]);
+const result = await definition.execute("metadata-call", {path: "clock.html"}, undefined, undefined, managedCtx);
+assert.equal(JSON.parse(result.content[0].text).size_bytes, 7699);
+assert.equal(metadataRequests.at(-1).body.params.name, "file_metadata");
+assert.equal(metadataRequests.at(-1).auth, "Bearer metadata-test-token");
+assert.equal(metadataRequests.filter(r => r.body.method === "tools/list").length, 1);
+await assert.rejects(() => definition.execute("wrong-provider", {path: "clock.html"}, undefined, undefined, {...managedCtx, model: {provider: "other"}}));
+await assert.rejects(() => definition.execute("bad-args", {path: "clock.html", command: "write"}, undefined, undefined, managedCtx));
+managedMetadata = false;
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+assert(!selectedTools.includes(metadataName));
+await assert.rejects(() => definition.execute("stale", {path: "clock.html"}, undefined, undefined, managedCtx));
+delete process.env.JACK_PI_MANAGED_LOCAL;
+delete process.env.JACK_PI_EXPECTED_LANE_ID;
+delete process.env.JACK_PI_JACK_TOKEN;
+console.log("Managed Pi Inspector guarded metadata routing: PASS");
+
 await new Promise((resolve) => server.close(resolve));
 console.log("Pi provider runtime binding harness: PASS");

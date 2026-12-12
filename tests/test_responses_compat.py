@@ -141,7 +141,18 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
 
     events = asyncio.run(collect())
     kinds = [event["type"] for event in events]
-    assert "response.reasoning_summary_text.delta" in kinds
+    assert kinds.index("response.reasoning_summary_part.added") < kinds.index("response.reasoning_summary_text.delta") < kinds.index("response.reasoning_summary_text.done") < kinds.index("response.reasoning_summary_part.done")
+    added = next(e for e in events if e["type"] == "response.reasoning_summary_part.added")
+    done = next(e for e in events if e["type"] == "response.reasoning_summary_part.done")
+    assert added["item_id"] == done["item_id"]
+    assert added["summary_index"] == done["summary_index"] == 0
+    assert added["part"] == {"type": "summary_text", "text": ""}
+    assert done["part"] == {"type": "summary_text", "text": "think"}
+    assert "response.reasoning_text.delta" not in kinds
+    assert "".join(e["delta"] for e in events if e["type"] == "response.reasoning_summary_text.delta") == "think"
+    reasoning_item = next(item for item in events[-1]["response"]["output"] if item["type"] == "reasoning")
+    assert reasoning_item["summary"] == [{"type": "summary_text", "text": "think"}]
+    assert reasoning_item["content"] == []
     assert "response.output_text.delta" in kinds
     assert kinds[-1] == "response.completed"
     completed = events[-1]["response"]
@@ -437,3 +448,126 @@ def test_shell_guidance_does_not_invent_login_parameter():
     assert function["parameters"] == shell["parameters"]
     assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in function["description"]
     assert "Set login to false." not in function["description"]
+
+
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_audit_linked_multimodal_output(kind, wrapped):
+    blocks = [
+        {"type": "input_text", "text": "before"},
+        {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ==", "detail": "high"}},
+        {"type": "output_text", "text": "after"},
+    ]
+    output = {"body": blocks} if wrapped else blocks
+    original = json.dumps(output)
+    messages = compat._messages({"input": [{"type": kind, "call_id": "image-call", "output": output}]})
+    assert messages == [{"role": "tool", "tool_call_id": "image-call", "content": [
+        {"type": "text", "text": "before"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ==", "detail": "high"}},
+        {"type": "text", "text": "after"},
+    ]}]
+    assert json.dumps(output) == original
+
+
+@pytest.mark.parametrize("namespace", ["mcp__jack_inspector", "jack_inspector"])
+def test_managed_inspector_namespace_round_trip(namespace):
+    operations = ("list_directory", "find_files", "read_file", "search_file", "file_metadata")
+    schema = {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"], "additionalProperties": False}
+    body = {
+        "input": "List the workspace",
+        "tools": [
+            {"type": "function", "name": "get_goal", "parameters": {"type": "object"}},
+            {"type": "namespace", "name": namespace, "tools": [
+                {"type": "function", "name": name, "parameters": schema}
+                for name in operations
+            ]},
+            {"type": "namespace", "name": "mcp__node_repl", "tools": [
+                {"type": "function", "name": "js", "parameters": {"type": "object"}}
+            ]},
+        ],
+    }
+    chat, kinds = compat._chat_body(body, managed_inspector=True)
+    assert [item["function"]["name"] for item in chat["tools"]] == [
+        "get_goal", *["mcp__jack_inspector__" + name for name in operations]]
+    assert chat["tools"][1]["function"]["parameters"] == schema
+    alias = "mcp__jack_inspector__list_directory"
+    call = {"id": "call-native", "function": {"name": alias, "arguments": '{"path":"C:\\\\Workspace"}'}}
+    item = compat._tool_item(call, kinds)
+    assert item["namespace"] == namespace and item["name"] == "list_directory"
+    assert item["call_id"] == call["id"] and item["arguments"] == call["function"]["arguments"]
+    chat2, _ = compat._chat_body({**body, "input": [
+        item, {"type": "function_call_output", "call_id": "call-native", "output": "[]"}
+    ]}, managed_inspector=True)
+    assert chat2["messages"][0]["tool_calls"][0]["function"] == call["function"]
+    assert chat2["messages"][1]["tool_call_id"] == call["id"]
+    normal, _ = compat._chat_body(body)
+    assert [item["function"]["name"] for item in normal["tools"]] == ["get_goal"]
+    forced, _ = compat._chat_body({**body, "tool_choice": {
+        "type": "function", "name": "list_directory", "namespace": namespace}},
+        managed_inspector=True)
+    assert forced["tool_choice"] == "required"
+    assert [item["function"]["name"] for item in forced["tools"]] == [alias]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_managed_inspector_namespace_collision_fails_closed(reverse):
+    schema = {"type": "object"}
+    definitions = [
+        {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+            {"type": "function", "name": "list_directory", "parameters": schema}]},
+        {"type": "function", "name": "mcp__jack_inspector__list_directory", "parameters": schema},
+    ]
+    if reverse:
+        definitions.reverse()
+    with pytest.raises(HTTPException, match="Ambiguous Inspector tool identity"):
+        compat._chat_body({"tools": definitions}, managed_inspector=True)
+
+
+def test_managed_inspector_missing_or_deferred_catalog_not_invented():
+    diagnostics = {}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+            {"type": "function", "name": "list_directory", "parameters": {"type": "object"},
+             "defer_loading": True},
+            {"type": "function", "name": "write_file", "parameters": {"type": "object"}},
+            {"type": "function", "name": "read_file"},
+        ]},
+    ]}, managed_inspector=True, diagnostics=diagnostics)
+    assert not kinds and "tools" not in chat
+    assert diagnostics["inspector_catalog_missing"] == 1
+
+
+def test_responses_reasoning_display_requests_do_not_change_jack_inference():
+    body = {"input": "Inspect the workspace", "stream": True}
+    baseline = compat._chat_body(body)
+    for effort in ("none", "low", "high", "xhigh"):
+        assert compat._chat_body({**body, "reasoning": {"effort": effort, "summary": "detailed"},
+                                  "max_output_tokens": 1, "temperature": 0.0}) == baseline
+
+
+def test_nonstream_reasoning_projection_preserves_committed_content():
+    from types import SimpleNamespace
+    committed = "distilled memory\n\n[Jack Tool History - Host-Recorded Receipt]\nreceipt\n\nFrozen answer\n\n[Agentic Turn ID: 1234567890123456789012]"
+    result = SimpleNamespace(reasoning_content="stage one and stage two", content=committed, tool_calls=[], usage={})
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
+    response = compat._nonstream(jk, result, {})
+    assert response["output_text"] == committed
+    assert response["output"][0]["summary"] == [{"type": "summary_text", "text": result.reasoning_content}]
+    assert response["output"][0]["content"] == []
+    assert response["output"][1]["content"][0]["text"] == committed
+
+
+def test_responses_explicit_executor_outcomes_preserved_but_transport_status_is_neutral():
+    import jack_responses_compat as compat
+    for kind in ("function_call_output", "custom_tool_call_output"):
+        def result(**fields):
+            return compat._messages({"input": [{"type": kind, "call_id": "bound",
+                "output": "ordinary text", **fields}]})[0]
+        assert result(is_error=True)["tool_outcome"] == "FAILED"
+        assert result(success=True)["tool_outcome"] == "SUCCESS"
+        assert result(exit_code=1)["tool_outcome"] == "FAILED"
+        assert "tool_outcome" not in result(status="completed")
+        assert "tool_outcome" not in result(output={"content": "error", "is_error": True})

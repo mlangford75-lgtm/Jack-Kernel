@@ -21,27 +21,30 @@ Server diagnostics are saved to a runtime-specific local log.
 The launcher verifies public and authenticated runtime/lane identity before
 starting Codex. It pins the selected virtual model and actual local listener
 using Codex's documented custom Responses provider configuration and CLI
-overrides. It uses HTTP SSE, not WebSockets, and disables unsupported hosted
-web search. The reported context window is passed when known at launch; this is
+overrides. It uses HTTP SSE, not WebSockets. The interactive launch preserves
+web and plugin settings; provider-hosted features still depend on actual local
+Responses compatibility. The reported context window is passed when known; this is
 not dynamic context synchronization. No automatic cloud/provider fallback is
 configured. Codex receives only the selected Jack API token from Jack, via a
 provider environment key, not argv or a settings file. Stock native sandbox
 and approval mechanisms are not disabled or bypassed.
 
-A unique temporary CODEX_HOME is cleaned up on normal exit or handled launch
-failure, with bounded retries and explicit reporting if native background
-processes still hold files open. This is a clean test session: existing personal settings, login and
-session history are not imported. Project and managed policy may still apply.
-Do not use this connector to bypass stricter organizational or personal
-requirements. A process crash may leave temporary state. A Windows npm shim
+Interactive launch retains the normal CODEX_HOME (including an explicitly
+configured home), personal settings, login, plugins, MCP, session history and
+native sandbox/approval policy. Temporary storage is used only for the local
+model-catalog diagnostic and metadata, not the user's session. Isolated homes
+and disabled hosted web/plugin settings remain available to the separate
+qualification runners. Do not use this connector to bypass organizational or
+personal requirements. A Windows npm shim
 is resolved to the installed Codex JS entrypoint and Node rather than
 interpolating model or workspace values into a batch command. Windows discovery
 also checks the current user's registered OpenAI Codex Appx package when no
 PATH installation is found; ambiguous or inaccessible packages remain undetected.
 
-The native shell environment excludes the selected credential in the temporary
-home as defense in depth; this does not establish credential isolation against
-arbitrary native tools, project hooks or processes. The local endpoint check
+The interactive launch clears the selected Jack API token in ordinary native
+shell children using a session-local keyed override; isolated qualification
+retains its explicit exclusion. Neither establishes credential isolation
+against arbitrary native tools, project hooks or processes. The local endpoint check
 is not remote attestation or a per-request identity guarantee. Do not claim
 that Codex's native tools are gated by Jack at execution time.
 

@@ -619,3 +619,25 @@ def test_literal_control_recovery_rejects_ambiguity_and_other_invalid_json(monke
     monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
     assert k._schema_retry_payload([proposal], k._tool_call_validation_errors([proposal], schema),
                                    screened=True) is None
+
+
+@pytest.mark.parametrize("operation,error,expected", [
+    ("exec_command:command:python", "python: command not found", "Python launcher resolution failure"),
+    ("shell:command:python", "ModuleNotFoundError: No module named 'fastapi'", "Python import failure"),
+    ("bash:command:rg", "bash: rg: command not found", "unavailable command"),
+    ("powershell:command:rg", "The term 'rg' is not recognized as the name of a cmdlet", "unavailable command"),
+])
+def test_acg_shared_command_guidance_is_immediate_bounded_and_not_authority(operation, error, expected):
+    from jack_tool_recovery import ToolRecoveryState
+    tracker = ToolRecoveryState()
+    for index in range(1, 4):
+        tracker.fail(operation, error, call_id=str(index))
+        assert (expected in tracker.advice()) is (index <= 2)
+        assert not tracker.exhausted
+    tracker.progress("read:fixture", call_id="success")
+    assert not tracker.advice()
+    tracker.fail("read:fixture", error, call_id="not-a-command")
+    assert expected not in tracker.advice()
+    tracker.fail(operation, error, call_id="denied", policy_denial=True, policy_key="fixed")
+    assert "Do not retry" in tracker.advice()
+    assert expected not in tracker.advice()

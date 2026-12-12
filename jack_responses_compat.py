@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from jack_tool_outcomes import reported_tool_outcome, UNKNOWN as TOOL_UNKNOWN
 from jack_evidence_guard import (
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
     merge_tool_argument_fragment, tool_argument_text,
@@ -54,12 +55,17 @@ def _message_content(value: Any) -> Any:
         if typ in {"input_text", "output_text", "text"}:
             text_buf.append(str(item.get("text") or ""))
         elif typ in {"input_image", "image_url"}:
-            url = item.get("image_url") or item.get("url")
-            if url:
+            image = item.get("image_url") or item.get("url")
+            url = image.get("url") if isinstance(image, dict) else image
+            if isinstance(url, str) and url:
                 if text_buf:
                     blocks.append({"type": "text", "text": "".join(text_buf)})
                     text_buf = []
-                blocks.append({"type": "image_url", "image_url": {"url": str(url)}})
+                image_url = {"url": url}
+                detail = image.get("detail") if isinstance(image, dict) else item.get("detail")
+                if isinstance(detail, str):
+                    image_url["detail"] = detail
+                blocks.append({"type": "image_url", "image_url": image_url})
     if text_buf:
         blocks.append({"type": "text", "text": "".join(text_buf)})
     if blocks and all(x.get("type") == "text" for x in blocks):
@@ -67,8 +73,37 @@ def _message_content(value: Any) -> Any:
     return blocks or ""
 
 
+def _tool_output_content(value: Any) -> Any:
+    """Keep supported image evidence and preserve text-only output semantics."""
+    if isinstance(value, dict):
+        for key in ("body", "content"):
+            if key in value:
+                return _tool_output_content(value[key])
+    if isinstance(value, list):
+        projected = _message_content(value)
+        if isinstance(projected, list):
+            return projected
+    return _text(value)
+
+
+# Only this startup-bound local service gains namespace compatibility here.
+# Do not promote an arbitrary namespace (including REPL or hosted services)
+# into previously unsupported local execution authority.
+_INSPECTOR_NAMESPACES = frozenset({"mcp__jack_inspector", "jack_inspector"})
+_INSPECTOR_OPERATIONS = frozenset({"list_directory", "find_files", "read_file", "search_file", "file_metadata"})
+_INSPECTOR_PREFIX = "mcp__jack_inspector__"
+
+
+def _inspector_namespace_alias(namespace: Any, name: Any) -> Optional[str]:
+    if (isinstance(namespace, str) and namespace in _INSPECTOR_NAMESPACES
+            and isinstance(name, str) and name in _INSPECTOR_OPERATIONS):
+        return _INSPECTOR_PREFIX + name
+    return None
+
+
 def _tools(
     value: Any, *, workspace_locked: bool = False,
+    managed_inspector: bool = False, diagnostics: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
@@ -78,6 +113,35 @@ def _tools(
         if not isinstance(tool, dict):
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
+        if typ == "namespace":
+            if diagnostics is not None:
+                diagnostics["namespace_definitions"] = diagnostics.get("namespace_definitions", 0) + 1
+            members = tool.get("tools")
+            if not (managed_inspector and name in _INSPECTOR_NAMESPACES and isinstance(members, list)):
+                continue
+            for member in members:
+                if not isinstance(member, dict) or member.get("type") != "function":
+                    continue
+                alias = _inspector_namespace_alias(name, member.get("name"))
+                params = member.get("parameters")
+                # Do not invent a schema or load tools that the native client
+                # has marked deferred. Only direct, advertised functions.
+                if alias is None or not isinstance(params, dict) or member.get("defer_loading") is True:
+                    continue
+                if alias in kinds:
+                    raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
+                out.append({"type": "function", "function": {
+                    "name": alias, "description": str(member.get("description") or ""),
+                    "parameters": params,
+                }})
+                # Request-local reversible mapping, never a model-supplied
+                # namespace or an implicit tool grant.
+                kinds[alias] = "namespace:" + name
+                if diagnostics is not None:
+                    diagnostics["inspector_namespace_functions"] = diagnostics.get("inspector_namespace_functions", 0) + 1
+            continue
+        if managed_inspector and name.startswith(_INSPECTOR_PREFIX) and name in kinds:
+            raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
         description = str(tool.get("description") or "")
         # Operational assistance is descriptive only, never execution authority.
         # Do not infer a shell from Jack's host or invent native tools.
@@ -151,6 +215,7 @@ def _tools(
 
 def _messages(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+    managed_inspector: bool = False,
 ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
@@ -191,6 +256,10 @@ def _messages(
         elif typ in {"function_call", "custom_tool_call"}:
             call_id = str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}")
             name = str(item.get("name") or "")
+            if managed_inspector and typ == "function_call":
+                alias = _inspector_namespace_alias(item.get("namespace"), name)
+                if alias is not None:
+                    name = alias
             args = item.get("arguments", "{}") if typ == "function_call" else json.dumps({"input": str(item.get("input") or "")}, separators=(",", ":"))
             if not isinstance(args, str):
                 args = json.dumps(args, separators=(",", ":"))
@@ -203,7 +272,17 @@ def _messages(
             # Kernel admission and content screening still apply.
             call_id = item.get("call_id")
             if isinstance(call_id, str) and call_id.strip():
-                out.append({"role": "tool", "tool_call_id": call_id, "content": _text(item.get("output"))})
+                result = {"role": "tool", "tool_call_id": call_id,
+                          "content": _tool_output_content(item.get("output"))}
+                # Responses item status describes transport lifecycle, not
+                # executor success. Preserve explicit outcome metadata only.
+                fields = ("is_error", "isError", "success", "tool_outcome",
+                          "error", "exit_code", "exitCode", "details")
+                signals = {key: item[key] for key in fields if key in item}
+                outcome = reported_tool_outcome(signals)
+                if outcome != TOOL_UNKNOWN:
+                    result["tool_outcome"] = outcome
+                out.append(result)
             else:
                 note("unlinked_tool_output")
                 output = _text(item.get("output"))
@@ -237,10 +316,15 @@ def _choice(value: Any) -> Any:
 def _chat_body(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
     workspace_locked: bool = False,
+    managed_inspector: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked)
+    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked,
+                          managed_inspector=managed_inspector, diagnostics=diagnostics)
+    if managed_inspector and diagnostics is not None:
+        if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
+            diagnostics["inspector_catalog_missing"] = 1
     chat: Dict[str, Any] = {
-        "messages": _messages(body, diagnostics=diagnostics),
+        "messages": _messages(body, diagnostics=diagnostics, managed_inspector=managed_inspector),
         "stream": bool(body.get("stream", False)),
     }
     if diagnostics is not None and body.get("previous_response_id"):
@@ -261,7 +345,13 @@ def _chat_body(
         ):
             requested_type = str(requested_choice["type"])
             requested_name = str(requested_choice["name"])
-            if kinds.get(requested_name) != requested_type:
+            expected_kind = requested_type
+            if managed_inspector and requested_type == "function":
+                namespace = requested_choice.get("namespace")
+                alias = _inspector_namespace_alias(namespace, requested_name)
+                if alias is not None:
+                    requested_name, expected_kind = alias, "namespace:" + namespace
+            if kinds.get(requested_name) != expected_kind:
                 raise HTTPException(status_code=400, detail="Responses named tool_choice does not match an available tool")
             selected = [
                 tool for tool in tools
@@ -301,7 +391,16 @@ def _tool_item(call: Dict[str, Any], kinds: Dict[str, str]) -> Dict[str, Any]:
         except Exception:
             pass
         return {"id": f"ctc_{uuid.uuid4().hex}", "type": "custom_tool_call", "call_id": call_id, "name": name, "input": raw, "status": "completed"}
-    return {"id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "call_id": call_id, "name": name, "arguments": args, "status": "completed"}
+    item = {"id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "call_id": call_id, "name": name, "arguments": args, "status": "completed"}
+    kind = kinds.get(name, "")
+    if kind.startswith("namespace:"):
+        namespace = kind.removeprefix("namespace:")
+        operation = name.removeprefix(_INSPECTOR_PREFIX)
+        if _inspector_namespace_alias(namespace, operation) != name:
+            raise HTTPException(status_code=502, detail="Invalid Inspector namespace projection")
+        item["namespace"] = namespace
+        item["name"] = operation
+    return item
 
 
 def _sse(kind: str, data: Dict[str, Any]) -> bytes:
@@ -378,10 +477,12 @@ async def _stream(
                             if rs_index is None:
                                 rs_index = int(msg_index is not None)
                                 yield _sse("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
+                                yield _sse("response.reasoning_summary_part.added", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": ""}})
                             r = str(r); reasoning.append(r)
-                            # Codex consumes reasoning_summary_text.delta as live reasoning telemetry.
+                            # Project each reasoning fragment once through the
+                            # Responses summary channel, not both summary and raw
+                            # channels. Jack owns the original reasoning and A1/M.
                             yield _sse("response.reasoning_summary_text.delta", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "delta": r})
-                            yield _sse("response.reasoning_text.delta", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "delta": r})
                         c = delta.get("content")
                         if c:
                             if msg_index is None:
@@ -425,6 +526,10 @@ async def _stream(
             else:
                 code = security[1] if security is not None else "jack_responses_stream_error"
                 message = security[2] if security is not None else "Jack Responses stream failed"
+                budget_error = getattr(jk, "GenerationBudgetExceeded", None)
+                if (security is None and isinstance(budget_error, type)
+                        and isinstance(exc, budget_error) and exc.admission_blocked):
+                    code, message = "jack_context_admission", exc.message
                 if isinstance(exc, HTTPException):
                     detail = exc.detail
                     if (
@@ -446,9 +551,10 @@ async def _stream(
         completed_items = {}
         if rs_index is not None:
             text = "".join(reasoning)
-            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [{"type": "reasoning_text", "text": text}], "status": "completed"}
+            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [], "status": "completed"}
             completed_items[rs_index] = item
             yield _sse("response.reasoning_summary_text.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "text": text})
+            yield _sse("response.reasoning_summary_part.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": text}})
         if msg_index is not None:
             text = "".join(visible)
             item = {"id": msg_id, "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": text, "annotations": []}]}
@@ -474,7 +580,7 @@ def _nonstream(jk: Any, result: Any, kinds: Dict[str, str]) -> Dict[str, Any]:
     reasoning = str(getattr(result, "reasoning_content", "") or "")
     content = str(getattr(result, "content", "") or "")
     if reasoning:
-        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [{"type": "reasoning_text", "text": reasoning}], "status": "completed"})
+        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [], "status": "completed"})
     if content:
         output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": content, "annotations": []}]})
     for call in getattr(result, "tool_calls", None) or []:
@@ -486,25 +592,6 @@ def _nonstream(jk: Any, result: Any, kinds: Dict[str, str]) -> Dict[str, Any]:
 
 _CALLER_SYSTEM_STAGE_DELIMITER = "\n\n--- JACK RUNTIME STAGE CONTRACT ---\n"
 _CALLER_SYSTEM_COMPAT_MARKER = "_JACK_CALLER_SYSTEM_CONTRACT_COMPAT_INSTALLED"
-
-
-def _leading_caller_system_contract(jk: Any, messages: Any) -> str:
-    """Return only the leading caller-owned system contract.
-
-    Pi projects its current rendered system prompt as the leading provider-facing
-    ``system`` message. Jack deliberately does not promote caller ``developer``
-    material into this contract: developer/internal scaffolding remains outside
-    the caller-owned cognitive surface.
-    """
-    if not isinstance(messages, list) or not messages:
-        return ""
-    first = messages[0]
-    if not isinstance(first, dict) or first.get("role") != "system":
-        return ""
-    content = first.get("content")
-    if isinstance(content, str):
-        return content
-    return jk._content_to_text(content)
 
 
 def _install_caller_system_contract_compat(jk: Any) -> None:
@@ -520,15 +607,6 @@ def _install_caller_system_contract_compat(jk: Any) -> None:
         return
 
     original_build_stage_system_prompt = jk.build_stage_system_prompt
-
-    def merged_caller_system_prompt(messages: List[Dict[str, Any]]) -> str:
-        contract = _leading_caller_system_contract(jk, messages)
-        if contract:
-            jk.LOG.info(
-                "Preserving leading caller system contract for backend stages (chars=%d)",
-                len(contract),
-            )
-        return contract
 
     def build_stage_system_prompt(
         caller_system: str,
@@ -548,7 +626,6 @@ def _install_caller_system_contract_compat(jk: Any) -> None:
             return caller_contract
         return caller_contract + _CALLER_SYSTEM_STAGE_DELIMITER + stage_contract
 
-    jk.merged_secondary_system_prompt = merged_caller_system_prompt
     jk.build_stage_system_prompt = build_stage_system_prompt
     setattr(jk, _CALLER_SYSTEM_COMPAT_MARKER, True)
 
@@ -571,6 +648,7 @@ def register(jk: Any) -> None:
         chat, kinds = _chat_body(
             body, diagnostics=diagnostics,
             workspace_locked=bool(getattr(active_policy, "workspace_enabled", False)),
+            managed_inspector=bool(getattr(jk, "_inspector_local_mcp_enabled", lambda: False)()),
         )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.

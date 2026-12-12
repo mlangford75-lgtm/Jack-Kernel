@@ -15,8 +15,8 @@ PREFIX = ("Reasoning effort is set to xhigh. Please think carefully through the 
           "correctness, consistency, and clarity in the final answer.")
 
 
-def load(monkeypatch, tmp_path, profile="coder", planner="thorough"):
-    monkeypatch.setenv("JACK_REASONING_LEVEL", "Local Agentic (Preserve Thinking)")
+def load(monkeypatch, tmp_path, profile="coder", planner="thorough", reasoning_level="Local Agentic (Preserve Thinking)"):
+    monkeypatch.setenv("JACK_REASONING_LEVEL", reasoning_level)
     monkeypatch.setenv("JACK_AGENTIC_PROFILE", profile)
     monkeypatch.setenv("JACK_CODER_PLANNER_PROFILE", planner)
     monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
@@ -75,8 +75,10 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert len(payloads) == 1
                 wire = payloads[0]
                 assert wire["messages"][0]["role"] == "system"
-                assert wire["messages"][0]["content"].startswith(k.STAGES["coder_planner"].prompt)
-                assert wire["messages"][0]["content"] == k.STAGES["coder_planner"].prompt
+                header = k._jack_kernel_message(k.STAGES["coder_planner"], wire)
+                assert header.startswith("Jack Kernel Message:\n") and "Stage: Architect" in header
+                assert wire["messages"][0]["content"] == (
+                    header + "\n\n" + k.STAGES["coder_planner"].prompt + k.TOOL_RESUME_PROVENANCE_NOTE)
                 assert "You have read-only inspection authority" in wire["messages"][0]["content"]
                 assert "Verify workspace is empty" in wire["messages"][-1]["content"]
                 assert wire["messages"][-1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
@@ -87,11 +89,11 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
                 assert "thinking_budget" not in wire["chat_template_kwargs"]
                 if selected != "thorough":
-                    assert wire["messages"][0]["content"].startswith("You are Architect")
+                    assert wire["messages"][0]["content"].startswith(header + "\n\nYou are Architect")
                     assert k.CODER_PLANNER_THOROUGH_PREFIX not in str(wire["messages"])
                     assert wire["chat_template_kwargs"]["preserve_thinking"] is (selected != "flash")
                 else:
-                    assert wire["messages"][0]["content"].startswith(PREFIX)
+                    assert wire["messages"][0]["content"].startswith(header + "\n\n" + PREFIX)
                 assert k.STAGES["extended_reflection"].thinking is (selected == "thorough")
                 assert not k.STAGES["extended_reflection"].allow_tools
                 assert k.STAGES["extended_initial"].thinking is True
@@ -776,6 +778,7 @@ def test_executor_wire_projection_does_not_add_user_authority(monkeypatch, tmp_p
     wire2 = [{"role": x["role"], "content": x["content"]} for x in h]
     k._coder_project_executor_request(wire2, h)
     assert wire2[-1]["role"] == "tool"
+    assert wire2[:-1] == wire
 
 
 def test_thorough_is_unchanged(monkeypatch, tmp_path):
@@ -832,7 +835,9 @@ def test_backend_planner_read_tools_executor_full_tools(monkeypatch, tmp_path):
             assert [t["function"]["name"] for t in first["tools"]] == ["read"]
             assert set(x["function"]["name"] for x in second["tools"]) == {"read", "bash", "write"}
             assert [m["role"] for m in first["messages"]] == ["system", "user"]
-            assert first["messages"][0]["content"].startswith(k.CODER_PLANNER_PROMPT)
+            header = k._jack_kernel_message(k.STAGES["coder_planner"], first)
+            assert header.startswith("Jack Kernel Message:\n") and "Stage: Architect" in header
+            assert first["messages"][0]["content"].startswith(header + "\n\n" + k.CODER_PLANNER_PROMPT)
             assert "You have read-only inspection authority" in first["messages"][0]["content"]
             assert "User-defined stable system" not in first["messages"][0]["content"]
             assert "User-defined stable system" in second["messages"][0]["content"]
@@ -952,8 +957,11 @@ def test_streaming_tool_resume_skips_planner_and_preserves_tool_checkpoint(monke
         k._coder_stage_sequence("extended_initial", [h[0]])
 
 
-def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
-    """Host lifecycle test reproducing Planner -> bash -> tool receipt -> Executor."""
+@pytest.mark.parametrize("with_image", [False, True])
+def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path, with_image):
+    """Host lifecycle test reproducing Planner -> tool receipt -> Executor."""
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    result = [{"type": "text", "text": "(no output)"}, image] if with_image else "(no output)"
     async def run():
         k = load(monkeypatch, tmp_path)
         class Backend:
@@ -990,7 +998,9 @@ def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
                     assert profile.name == "Agentic native pass 1"
                     assert any(item.get("_jack_coder_plan") for item in messages)
                     assert any(item.get("role") == "tool" and
-                               item.get("content") == "(no output)" for item in messages)
+                               item.get("content") == result for item in messages)
+                    assert profile.thinking
+                    assert k.active_response_target(messages)["content"] == "Verify the workspace is empty"
                     yield {"choices": [{"index": 0, "delta": {
                         "reasoning_content": "EXECUTOR_AFTER_TOOL"}, "finish_reason": None}]}
                     yield {"choices": [{"index": 0, "delta": {
@@ -1021,7 +1031,7 @@ def test_streamed_real_tool_resume_never_replans(monkeypatch, tmp_path):
         assert backend.stages == ["Agentic Coder Planner", "Agentic native pass 1"]
         resumed = {"messages": [
             {"role": "user", "content": "Verify the workspace is empty"},
-            {"role": "tool", "tool_call_id": "coder-test-call", "content": "(no output)"}],
+            {"role": "tool", "tool_call_id": "coder-test-call", "content": result}],
             "tools": tools, "stream": True}
         frames = [part.decode("utf-8") async for part in kernel.stream(resumed)]
         assert "Coder Planner cannot be repeated" not in "".join(frames)
@@ -1227,6 +1237,9 @@ def test_planner_forbidden_write_edit_feedback_prevents_retry_loop(monkeypatch, 
         assert "Do not retry a forbidden mutation" in notice["content"]
         assert "for Coder" in notice["content"]
         history.append(notice)
+        if action == "write":
+            assert [t["function"]["name"] for t in
+                    k._coder_planner_tools_for_attempt(history, offered)] == ["read"]
 
     # Two ignored denials remove the Planner's tool surface on the next
     # continuation, preserving the evidence and allowing the spec to finish.
@@ -1379,3 +1392,114 @@ def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, s
         assert calls == ["Agentic Coder Planner", "Agentic Coder Planner",
                          "Agentic native pass 1", "Agentic native pass 2"]
     asyncio.run(run())
+
+
+def test_image_tool_wire_projection_preserves_batch_and_source(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    source = [
+        {"role": "user", "content": "Inspect the workspace"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+        {"role": "tool", "tool_call_id": "a", "content": [{"type": "text", "text": "screenshot"}, image]},
+        {"role": "tool", "tool_call_id": "b", "content": "other evidence"},
+        {"role": "user", "content": "A genuine new request"},
+    ]
+    original = json.dumps(source)
+    wire = k._project_tool_images_for_chat_completions(source)
+    assert [item["role"] for item in wire] == ["user", "assistant", "tool", "tool", "user", "user"]
+    assert wire[2]["content"] == "screenshot"
+    assert wire[3] == source[3]
+    assert wire[4]["content"][1] == image
+    assert wire[-1] == source[-1]
+    assert json.dumps(source) == original
+    assert k.active_response_target(source)["content"] == "A genuine new request"
+    capsule = {"events": [{"type": "returned_result", "call_id": "a", "content": source[2]["content"]}]}
+    memory = k._working_evidence_capsule_content(capsule)
+    assert memory[-1] == image
+    assert '"attached_image_reference"' in memory[0]["text"]
+    assert "data:image" not in memory[0]["text"]
+    assert capsule["events"][0]["content"] == source[2]["content"]
+
+
+def test_audit_cross_origin_completion_request_has_no_primary_credentials(monkeypatch, tmp_path):
+    async def run():
+        from types import SimpleNamespace
+        k = load(monkeypatch, tmp_path)
+        backend = k.OpenAICompatibleBackend(k.CFG)
+        backend.cfg = SimpleNamespace(backend_base_url="https://primary.example/v1")
+        backend._headers = lambda: {"Content-Type": "application/json",
+                                     "Authorization": "Bearer synthetic",
+                                     "X-Custom-Secret": "synthetic-extra"}
+        backend._client.cookies.set("session", "synthetic-cookie", domain="primary.example")
+        try:
+            same = backend._completion_backend_request("https://primary.example:443/v1/chat/completions", {})
+            assert same.headers["authorization"] == "Bearer synthetic"
+            assert same.headers["x-custom-secret"] == "synthetic-extra"
+            for url in ("https://aux.example/v1/chat/completions",
+                        "http://primary.example/v1/chat/completions",
+                        "https://primary.example:8443/v1/chat/completions"):
+                request = backend._completion_backend_request(url, {})
+                assert "authorization" not in request.headers
+                assert "x-custom-secret" not in request.headers
+                assert "cookie" not in request.headers
+        finally:
+            await backend.close()
+    asyncio.run(run())
+
+
+def test_audit_stream_failure_does_not_fabricate_success(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        class FailingKernel:
+            async def stream(self, body):
+                yield b'data: {"choices":[{"delta":{"content":"partial work"}}]}\n\n'
+                raise k.HTTPException(status_code=502, detail="synthetic backend failure")
+        monkeypatch.setattr(k, "KERNEL", FailingKernel())
+        frames = [frame async for frame in k._safe_public_stream({"messages": []})]
+        assert b"partial work" in frames[0]
+        error = json.loads(frames[1].decode().splitlines()[0][6:])["error"]
+        assert error["status"] == 502
+        assert error["code"] == "jack_stage_failure"
+        assert error["type"] == "server_error"
+        assert "synthetic backend failure" in error["message"]
+        assert b'"finish_reason": "stop"' not in b"".join(frames)
+        assert frames[-1] == b"data: [DONE]\n\n"
+    asyncio.run(run())
+
+
+def test_audit_executor_wire_prefix_stable_after_inspection_and_execution(monkeypatch, tmp_path):
+    import copy
+    k = load(monkeypatch, tmp_path)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    h = [{"role": "user", "content": "Inspect then implement"}]
+    planner_call = {"id": "architect-read", "type": "function",
+                    "function": {"name": "read", "arguments": '{"path":"file.txt"}'}}
+    h.extend([
+        {"role": "assistant", "content": "", "tool_calls": [planner_call],
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner"},
+        {"role": "tool", "tool_call_id": "architect-read", "content": "original file",
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner"},
+    ])
+    k._coder_append_plan(h, response("Implement and verify"))
+    profile = k.STAGES["extended_initial"]
+    def wire(history):
+        payload, _ = backend._build_stage_request(
+            model="test-model", messages=history, secondary_system="",
+            profile=profile, tools=None, tool_choice=None, streamed=False)
+        return payload["messages"]
+    first = copy.deepcopy(wire(h))
+    assert first[-1] == {"role": "user", "content": "Inspect then implement"}
+    executor_call = {"id": "executor-read", "type": "function",
+                     "function": {"name": "read", "arguments": '{"path":"file.txt"}'}}
+    h.extend([
+        {"role": "assistant", "content": "", "tool_calls": [executor_call],
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "extended_initial"},
+        {"role": "tool", "tool_call_id": "executor-read", "content": "current file",
+         "_jack_internal_tool_exchange": True},
+    ])
+    original = copy.deepcopy(h)
+    resumed = wire(h)
+    assert resumed[:len(first)] == first
+    assert resumed[-1]["role"] == "tool"
+    assert resumed[-1]["tool_call_id"] == "executor-read"
+    assert h == original

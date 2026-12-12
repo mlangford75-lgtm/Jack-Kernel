@@ -128,6 +128,8 @@ class RuntimeCredentialPolicy:
     lane_id: str
     credentials: Tuple[ProtectedCredential, ...]
     protected_resources: Tuple[str, ...] = ()
+    # Explicit runtime-owned override; never selected from model/tool metadata.
+    pi_config_override: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.runtime_id, str) or not self.runtime_id:
@@ -138,6 +140,8 @@ class RuntimeCredentialPolicy:
             raise TypeError("credentials must be a tuple")
         if not isinstance(self.protected_resources, tuple):
             raise TypeError("protected_resources must be a tuple")
+        if not isinstance(self.pi_config_override, str):
+            raise TypeError("pi_config_override must be a string")
 
         ids = set()
         values = set()
@@ -463,11 +467,15 @@ def build_runtime_credential_policy(jk: Any) -> RuntimeCredentialPolicy:
             )
         )
 
+    # Match Pi's path.resolve semantics without requiring the file to exist.
+    # Capture once with the other host-owned credential resources.
+    explicit_pi = os.getenv("JACK_PI_CONTROL_CONFIG", "").strip()
     return RuntimeCredentialPolicy(
         runtime_id=runtime_id,
         lane_id=lane_id,
         credentials=tuple(credentials),
         protected_resources=_credential_resource_paths(),
+        pi_config_override=os.path.abspath(explicit_pi) if explicit_pi else "",
     )
 
 
