@@ -66,11 +66,12 @@ const server = http.createServer(async (req, res) => {
       virtual_model: virtualModel,
       reasoning_level: activeMode === "agentic" ? "Agentic" : activeMode,
       runtime_identity: {
-        mode: activeMode,
+        mode: activeMode === "inspector" ? "agentic" : activeMode,
+        reasoning_profile: activeMode,
         context_policy: {context_length: configuredContext, context_length_source: configuredSource},
         flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
         stage_controls: {
-          extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort },
+          extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort, allow_tools: true },
           ...(activeMode === "coder" ? { coder_planner: { thinking: false, allow_tools: true } } : {}),
         },
       },
@@ -231,6 +232,17 @@ assert.equal(new Set(activeTools).size, activeTools.length, "Repeated turns must
 activeMode = "agentic";
 for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
 assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original tool selection outside Coder");
+// Inspector shares the same verified native catalog, irrespective of
+// Flash/Balanced/Thorough (all have extended_initial.allow_tools).
+activeMode = "inspector";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find", "grep"],
+  "Inspector must not be stranded with read-only file contents and no listing/search");
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.equal(new Set(activeTools).size, activeTools.length);
+activeMode = "agentic";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original catalog outside inspection modes");
 toolRegistry = toolRegistry.map(tool => tool.name === "grep"
   ? {...tool, sourceInfo: {source: "extension", path: "/custom/grep.ts"}} : tool);
 activeMode = "coder";
@@ -239,8 +251,14 @@ assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
   "Do not auto-activate unknown or third-party tools by name");
 for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
 assert.deepEqual(activeTools, ["read", "bash", "write"], "Do not alter other providers");
+activeMode = "inspector";
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
+assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
+  "Inspector must not auto-activate third-party tools by name");
+for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
+assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original catalog for other providers");
 activeMode = "agentic";
-console.log("Pi Coder native inspection availability: PASS");
+console.log("Pi Architect and Inspector native inspection availability: PASS");
 
 // Provider refresh follows host-owned stage capability, not display label.
 activeThinking = false;
