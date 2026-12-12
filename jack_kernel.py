@@ -3967,6 +3967,7 @@ _INSPECTOR_LOCAL_SPECS = {
     "list_directory": ("List immediate directory entries, including hidden files; offset is an entry index.", None),
     "find_files": ("Filter immediate directory names by filename glob; inspect returned subdirectories separately. Offset is an entry index.", "pattern"),
     "read_file": ("Read a UTF-8 text byte page. Continue at next_offset.", None),
+    "file_metadata": ("Inspect file or directory type, size, attributes and filesystem timestamps (creation time where supported). Does not read file contents.", None),
     "search_file": ("Find literal text within a UTF-8 byte page. Continue at next_offset; page-boundary matches may require adjacent reads.", "query"),
 }
 _INSPECTOR_LOCAL_PREFIX = "mcp__jack_inspector__"
@@ -3977,8 +3978,9 @@ def _inspector_local_contracts():
     return tuple(
         StructuredToolPathContract(
             _INSPECTOR_LOCAL_PREFIX + name, ("path",), False, "inspect",
-            (("path", "string"), ("offset", "integer")) + ((extra, "string"),) if extra
-            else (("path", "string"), ("offset", "integer")),
+            (("path", "string"),) if name == "file_metadata" else
+            ((("path", "string"), ("offset", "integer")) + ((extra, "string"),) if extra
+             else (("path", "string"), ("offset", "integer"))),
             ("path", extra) if extra else ("path",),
         )
         for name, (_, extra) in _INSPECTOR_LOCAL_SPECS.items()
@@ -11276,6 +11278,9 @@ class OpenAICompatibleBackend:
                 "You are Inspector, an investigative agent with read-only local file authority. "
                 "Do not create, modify, overwrite, rename, move or delete local user files or "
                 "request escalation of local file authority. Describe proposed local file changes instead. "
+                "General-purpose local command execution is unavailable in Inspector. Use advertised "
+                "inspection tools for local file contents, directories and metadata. If a capability "
+                "is missing, report that limitation; do not substitute unrelated tools. "
                 "Perform the user's authorized tasks using the supplied tools: web navigation, search, "
                 "clicking and entering information, MCP operations and session goals or planning are not "
                 "prohibited merely because they involve interaction or state. Existing security, consent "
@@ -19070,8 +19075,9 @@ async def jack_tool_evidence(tool_call_id: str, request: Request) -> Dict[str, A
 def _inspector_local_tool_definitions():
     definitions = []
     for name, (description, extra) in _INSPECTOR_LOCAL_SPECS.items():
-        props = {"path": {"type": "string", "description": "Known authorized file or directory path"},
-                 "offset": {"type": "integer", "minimum": 0}}
+        props = {"path": {"type": "string", "description": "Known authorized file or directory path"}}
+        if name != "file_metadata":
+            props["offset"] = {"type": "integer", "minimum": 0}
         if extra:
             props[extra] = {"type": "string"}
         definitions.append({"name": name, "description": description,
@@ -19087,7 +19093,8 @@ def _inspector_local_args_valid(name, args):
         return False
     extra = _INSPECTOR_LOCAL_SPECS[name][1]
     required = {"path", extra} if extra else {"path"}
-    return (required.issubset(args) and set(args).issubset(required | {"offset"})
+    optional = set() if name == "file_metadata" else {"offset"}
+    return (required.issubset(args) and set(args).issubset(required | optional)
             and all(type(args[key]) is str and bool(args[key]) and "\x00" not in args[key]
                     for key in required)
             and type(args.get("offset", 0)) is int and args.get("offset", 0) >= 0)
@@ -19211,6 +19218,95 @@ def _inspector_local_windows_names(path):
         close(handle)
 
 
+def _inspector_local_metadata(path, before, flags):
+    """Collect metadata from the authorized opened object, not file contents."""
+    import stat
+    from datetime import datetime, timezone
+
+    def timestamp(seconds):
+        return datetime.fromtimestamp(seconds, timezone.utc).isoformat() if seconds is not None else None
+
+    directory = stat.S_ISDIR(before.st_mode)
+    if not directory and (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1):
+        raise PermissionError("regular unaliased file or directory required")
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class FileInfo(ctypes.Structure):
+            _fields_ = [
+                ("attributes", wintypes.DWORD),
+                ("creation", wintypes.FILETIME),
+                ("access", wintypes.FILETIME),
+                ("write", wintypes.FILETIME),
+                ("volume", wintypes.DWORD),
+                ("size_high", wintypes.DWORD),
+                ("size_low", wintypes.DWORD),
+                ("links", wintypes.DWORD),
+                ("index_high", wintypes.DWORD),
+                ("index_low", wintypes.DWORD),
+            ]
+
+        dll = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = dll.CreateFileW
+        create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        create.restype = wintypes.HANDLE
+        query = dll.GetFileInformationByHandle
+        query.argtypes = (wintypes.HANDLE, ctypes.POINTER(FileInfo))
+        query.restype = wintypes.BOOL
+        close = dll.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        close.restype = wintypes.BOOL
+        # FILE_READ_ATTRIBUTES only; OPEN_EXISTING; no delete sharing.
+        # BACKUP_SEMANTICS permits directory handles, OPEN_REPARSE_POINT avoids following the final alias.
+        handle = create(str(path), 0x80, 3, None, 3, 0x02200000, None)
+        if handle in (None, ctypes.c_void_p(-1).value):
+            raise OSError("metadata handle unavailable")
+        try:
+            _inspector_local_verify_opened_path(_inspector_local_handle_path(handle), path)
+            info = FileInfo()
+            if not query(handle, ctypes.byref(info)):
+                raise OSError("metadata unavailable")
+            if (info.attributes & (0x400 | 0x40)
+                    or bool(info.attributes & 0x10) != directory
+                    or (not directory and info.links != 1)):
+                raise PermissionError("metadata object changed or aliased")
+            _inspector_local_verify_opened_path(_inspector_local_handle_path(handle), path)
+
+            def filetime(value):
+                ticks = (value.dwHighDateTime << 32) | value.dwLowDateTime
+                return timestamp((ticks - 116444736000000000) / 10000000) if ticks else None
+
+            return {"path": str(path), "type": "directory" if directory else "file",
+                    "size_bytes": None if directory else (info.size_high << 32) | info.size_low,
+                    "creation_time_utc": filetime(info.creation),
+                    "modification_time_utc": filetime(info.write),
+                    "access_time_utc": filetime(info.access),
+                    "windows_file_attributes": info.attributes}
+        finally:
+            close(handle)
+
+    fd = os.open(path, flags | (getattr(os, "O_DIRECTORY", 0) if directory else 0))
+    try:
+        opened = os.fstat(fd)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or (not stat.S_ISDIR(opened.st_mode) if directory
+                    else not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1)):
+            raise PermissionError("metadata object identity changed")
+        _inspector_local_verify_fd(fd, path)
+        result = {"path": str(path), "type": "directory" if directory else "file",
+                  "size_bytes": None if directory else opened.st_size,
+                  "creation_time_utc": timestamp(getattr(opened, "st_birthtime", None)),
+                  "modification_time_utc": timestamp(opened.st_mtime),
+                  "access_time_utc": timestamp(opened.st_atime),
+                  "posix_mode": oct(stat.S_IMODE(opened.st_mode))}
+        _inspector_local_verify_fd(fd, path)
+        return result
+    finally:
+        os.close(fd)
+
+
 def _inspector_local_execute(name, args):
     """Fixed read operations only; no shell, write, delete or rename."""
     import fnmatch
@@ -19221,6 +19317,8 @@ def _inspector_local_execute(name, args):
     offset = args.get("offset", 0)
     before = path.lstat()
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if name == "file_metadata":
+        return _inspector_local_metadata(path, before, flags)
     if name in {"list_directory", "find_files"}:
         if not stat.S_ISDIR(before.st_mode):
             raise ValueError("directory required")

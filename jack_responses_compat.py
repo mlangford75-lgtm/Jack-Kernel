@@ -89,7 +89,7 @@ def _tool_output_content(value: Any) -> Any:
 # Do not promote an arbitrary namespace (including REPL or hosted services)
 # into previously unsupported local execution authority.
 _INSPECTOR_NAMESPACES = frozenset({"mcp__jack_inspector", "jack_inspector"})
-_INSPECTOR_OPERATIONS = frozenset({"list_directory", "find_files", "read_file", "search_file"})
+_INSPECTOR_OPERATIONS = frozenset({"list_directory", "find_files", "read_file", "search_file", "file_metadata"})
 _INSPECTOR_PREFIX = "mcp__jack_inspector__"
 
 

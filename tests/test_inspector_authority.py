@@ -224,7 +224,7 @@ def test_managed_local_inspection_contracts_and_operations(monkeypatch, tmp_path
     monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
     definitions = k._inspector_local_tool_definitions()
     assert {item["name"] for item in definitions} == {
-        "list_directory", "read_file", "find_files", "search_file"}
+        "list_directory", "read_file", "find_files", "search_file", "file_metadata"}
     for entry in definitions:
         name = entry["name"]
         args = {"path": str(tmp_path.resolve())}
@@ -254,6 +254,29 @@ def test_managed_local_inspection_contracts_and_operations(monkeypatch, tmp_path
     with pytest.raises(ValueError):
         k._inspector_local_execute("read_file", {"path": str(target), "offset": -1})
     assert target.read_bytes() == b"fixture text\nother line\n"
+    from datetime import datetime, timezone
+    import os
+    before = target.stat()
+    metadata = k._inspector_local_execute("file_metadata", {"path": str(target)})
+    assert metadata["type"] == "file" and metadata["size_bytes"] == before.st_size
+    actual = datetime.fromisoformat(metadata["modification_time_utc"]).timestamp()
+    assert actual == pytest.approx(before.st_mtime, abs=0.001, rel=0)
+    if os.name == "nt" or hasattr(before, "st_birthtime"):
+        expected = getattr(before, "st_birthtime", before.st_ctime)
+        assert datetime.fromisoformat(metadata["creation_time_utc"]).timestamp() == pytest.approx(expected, abs=0.001, rel=0)
+    else:
+        assert metadata["creation_time_utc"] is None
+    assert k._inspector_local_execute("file_metadata", {"path": str(folder)})["type"] == "directory"
+    assert not k._inspector_local_args_valid("file_metadata", {"path": str(target), "offset": 0})
+    assert target.stat().st_mtime_ns == before.st_mtime_ns
+    assert target.read_bytes() == b"fixture text\nother line\n"
+    alias = folder / "alias.txt"
+    os.link(target, alias)
+    try:
+        with pytest.raises(PermissionError):
+            k._inspector_local_execute("file_metadata", {"path": str(alias)})
+    finally:
+        alias.unlink()
     monkeypatch.setattr(k, "_secured_serving_ready", lambda: False)
     assert not k._inspector_call_allowed(call("mcp__jack_inspector__list_directory", {}))
 

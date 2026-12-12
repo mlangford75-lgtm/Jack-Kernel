@@ -473,7 +473,7 @@ def test_audit_linked_multimodal_output(kind, wrapped):
 
 @pytest.mark.parametrize("namespace", ["mcp__jack_inspector", "jack_inspector"])
 def test_managed_inspector_namespace_round_trip(namespace):
-    operations = ("list_directory", "find_files", "read_file", "search_file")
+    operations = ("list_directory", "find_files", "read_file", "search_file", "file_metadata")
     schema = {"type": "object", "properties": {"path": {"type": "string"}},
               "required": ["path"], "additionalProperties": False}
     body = {
