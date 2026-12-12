@@ -17,6 +17,7 @@ const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
   : path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
 const EXECUTOR_ADMISSION_PROTOCOL_VERSION = 1;
 const STRUCTURED_PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
+const INSPECTOR_METADATA_TOOL = "mcp__jack_inspector__file_metadata";
 const COMMAND_DIALECT_BY_TOOL = new Map([
   ["bash", "bash"],
   ["powershell", "powershell"],
@@ -354,6 +355,8 @@ export default async function (pi) {
   let activeRuntimeBinding = null;
   let managedProviderReady = false;
   let nativeInspectionEnabled = false;
+  let metadataRegistered = false;
+  let metadataBinding = null;
   const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
@@ -367,7 +370,69 @@ export default async function (pi) {
     return providerRefresh;
   }
 
+  // Only a verified managed local Inspector may expose the existing guarded
+  // metadata service. No second filesystem implementation or shell access.
+  async function syncInspectorMetadata(identity, binding) {
+    metadataBinding = null;
+    if (!MANAGED_LOCAL || identity?.reasoning_profile !== "inspector" ||
+        identity?.inspector_local_mcp !== true || !binding ||
+        typeof pi.registerTool !== "function" || typeof pi.getAllTools !== "function") return;
+    if (metadataRegistered) {
+      metadataBinding = binding;
+      return;
+    }
+    if ((pi.getAllTools() || []).some(entry => entry?.name === INSPECTOR_METADATA_TOOL)) return;
+    const endpoint = binding.root + "/jack/inspector/mcp";
+    const reply = await postJson(endpoint, binding.token, {
+      jsonrpc: "2.0", id: 1, method: "tools/list",
+    });
+    const matches = (reply?.result?.tools || []).filter(tool => tool?.name === "file_metadata");
+    if (matches.length !== 1) return;
+    const definition = matches[0];
+    const schema = definition.inputSchema;
+    // Keep the server's exact fixed path-only contract, not a generic MCP proxy.
+    if (schema?.type !== "object" || schema?.additionalProperties !== false ||
+        JSON.stringify(schema.required) !== '["path"]' ||
+        Object.keys(schema.properties || {}).length !== 1 ||
+        schema.properties?.path?.type !== "string") return;
+    pi.registerTool({
+      name: INSPECTOR_METADATA_TOOL,
+      label: "File metadata",
+      description: "Inspect file or directory type, size, attributes and filesystem timestamps (creation time where supported). Does not read file contents.",
+      parameters: schema,
+      defaultActive: false,
+      async execute(toolCallId, params, signal, onUpdate, ctx) {
+        const selected = metadataBinding;
+        if (!selected || selected !== activeRuntimeBinding ||
+            String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted ||
+            typeof params?.path !== "string" || !params.path ||
+            Object.keys(params).length !== 1) {
+          throw new Error("Jack metadata inspection is unavailable for this session.");
+        }
+        let response;
+        try {
+          response = await postJson(selected.root + "/jack/inspector/mcp", selected.token, {
+            jsonrpc: "2.0", id: String(toolCallId), method: "tools/call",
+            params: {name: "file_metadata", arguments: {path: params.path}},
+          });
+        } catch {
+          throw new Error("Jack metadata inspection failed; report the limitation or correct the authorized path.");
+        }
+        if (signal?.aborted || selected !== metadataBinding || selected !== activeRuntimeBinding ||
+            response?.id !== String(toolCallId) || response?.result?.isError ||
+            !Array.isArray(response?.result?.content) ||
+            !response.result.content.every(block => block?.type === "text" && typeof block.text === "string")) {
+          throw new Error("Jack metadata inspection was not authorized or could not be completed.");
+        }
+        return {content: response.result.content, details: {}};
+      },
+    });
+    metadataRegistered = true;
+    metadataBinding = binding;
+  }
+
   async function refreshProvider() {
+    metadataBinding = null;
     let verifiedSameBinding = false;
     if (MANAGED_LOCAL) managedProviderReady = false;
     try {
@@ -394,6 +459,12 @@ export default async function (pi) {
       if (!verifiedSameBinding) activeRuntimeBinding = { root, token, runtimeId, laneId };
       // Optional model metadata must not retire independently reverified authority.
       verifiedSameBinding = true;
+      try {
+        await syncInspectorMetadata(identity, activeRuntimeBinding);
+      } catch {
+        metadataBinding = null;
+        console.error("[jack-kernel] Guarded Inspector metadata capability unavailable.");
+      }
       const models = await fetchJackModels(url, token, health);
       if (!models.length) return;
       const provider = {
@@ -846,6 +917,10 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
+    if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered &&
+        (!metadataBinding || metadataBinding !== activeRuntimeBinding)) {
+      return { block: true, reason: "Jack metadata inspection is unavailable for this session." };
+    }
     const nativeAtProposal = toolName === "edit" && nativeEditEnabled() &&
       editToolOrigin() === "builtin";
     if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditEnabled()) {
@@ -970,6 +1045,13 @@ export default async function (pi) {
     } else {
       for (const name of activatedInspectionTools) next.delete(name);
       activatedInspectionTools.clear();
+    }
+    if (provider === PROVIDER_NAME && metadataRegistered && metadataBinding &&
+        metadataBinding === activeRuntimeBinding &&
+        registered.filter(entry => entry?.name === INSPECTOR_METADATA_TOOL).length === 1) {
+      next.add(INSPECTOR_METADATA_TOOL);
+    } else if (metadataRegistered) {
+      next.delete(INSPECTOR_METADATA_TOOL);
     }
     if (next.size !== active.length || active.some((name) => !next.has(name))) {
       pi.setActiveTools([...next]);

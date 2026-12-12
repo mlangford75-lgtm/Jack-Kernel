@@ -40,6 +40,8 @@ let configuredContext = 0;
 let configuredSource = "unknown";
 let virtualModel = "test-model";
 let legacyHealthRequests = 0;
+let managedMetadata = false;
+const metadataRequests = [];
 const lifecycleReports = [];
 const healthAuth = [];
 const server = http.createServer(async (req, res) => {
@@ -52,6 +54,15 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   res.setHeader("Content-Type", "application/json");
+  if (req.url === "/jack/inspector/mcp" && req.method === "POST") {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    metadataRequests.push({body, auth: req.headers.authorization});
+    const result = body.method === "tools/list" ? {tools: [{name: "file_metadata", inputSchema: {type: "object", properties: {path: {type: "string"}}, required: ["path"], additionalProperties: false}}]} : {content: [{type: "text", text: JSON.stringify({size_bytes: 7699})}]};
+    res.end(JSON.stringify({jsonrpc: "2.0", id: body.id, result}));
+    return;
+  }
   if (req.url === "/health" || req.url === "/jack/runtime-identity") {
     if (req.url === "/health") legacyHealthRequests++;
     if (req.url === "/jack/runtime-identity" && identityStatus !== 200) {
@@ -61,6 +72,7 @@ const server = http.createServer(async (req, res) => {
     }
     healthAuth.push(req.headers.authorization);
     res.end(JSON.stringify({
+      name: "Jack Kernel",
       runtime_id: healthRuntimeId,
       lane_id: "lane-agentic-01",
       virtual_model: virtualModel,
@@ -68,6 +80,7 @@ const server = http.createServer(async (req, res) => {
       runtime_identity: {
         mode: activeMode === "inspector" ? "agentic" : activeMode,
         reasoning_profile: activeMode,
+        inspector_local_mcp: managedMetadata,
         context_policy: {context_length: configuredContext, context_length_source: configuredSource},
         flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
         stage_controls: {
@@ -482,6 +495,61 @@ assert.equal((handlers.get("before_provider_request") || [])
   .map(fn => fn({payload: {messages: batch}}, otherSession)).filter(Boolean).length, 0,
   "Another session cannot borrow live image provenance");
 console.log("Pi multimodal tool result ownership: PASS");
+
+// Independently load a managed provider instance and use the real extension
+// registration/activation and authenticated MCP dispatch hooks.
+identityStatus = 200;
+activeMode = "inspector";
+managedMetadata = true;
+process.env.JACK_PI_MANAGED_LOCAL = "1";
+process.env.JACK_PI_EXPECTED_LANE_ID = "lane-agentic-01";
+process.env.JACK_PI_JACK_TOKEN = "metadata-test-token";
+fs.writeFileSync(path.join(runtimeRegistry, "runtime-agentic-01.json"), JSON.stringify({
+  runtime_id: "runtime-agentic-01", lane_id: "lane-agentic-01",
+  endpoint: {actual_host: "127.0.0.1", actual_port: actualPort},
+}));
+healthRuntimeId = "runtime-agentic-01";
+const managedHandlers = new Map();
+const managedTools = new Map();
+let selectedTools = ["read", "bash"];
+const metadataName = "mcp__jack_inspector__file_metadata";
+const managedPi = {
+  getActiveTools: () => [...selectedTools],
+  getAllTools: () => [...["read", "ls", "find", "grep", "bash"].map(name => ({
+    name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
+  })), ...managedTools.values()],
+  setActiveTools(names) { selectedTools = [...names]; },
+  registerTool(definition) { assert(!managedTools.has(definition.name)); managedTools.set(definition.name, definition); },
+  registerProvider() {},
+  on(name, handler) {
+    if (!managedHandlers.has(name)) managedHandlers.set(name, []);
+    managedHandlers.get(name).push(handler);
+  },
+};
+const {default: managedInstall} = await import(pathToFileURL(modulePath).href + "?managed-metadata");
+await managedInstall(managedPi);
+const managedCtx = {...outcomeCtx, model: {provider: "jack-kernel", id: "test-model"}};
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+assert(selectedTools.includes(metadataName));
+assert(["read", "ls", "find", "grep"].every(name => selectedTools.includes(name)));
+assert.equal(managedTools.size, 1);
+const definition = managedTools.get(metadataName);
+assert.deepEqual(definition.parameters.required, ["path"]);
+const result = await definition.execute("metadata-call", {path: "clock.html"}, undefined, undefined, managedCtx);
+assert.equal(JSON.parse(result.content[0].text).size_bytes, 7699);
+assert.equal(metadataRequests.at(-1).body.params.name, "file_metadata");
+assert.equal(metadataRequests.at(-1).auth, "Bearer metadata-test-token");
+assert.equal(metadataRequests.filter(r => r.body.method === "tools/list").length, 1);
+await assert.rejects(() => definition.execute("wrong-provider", {path: "clock.html"}, undefined, undefined, {...managedCtx, model: {provider: "other"}}));
+await assert.rejects(() => definition.execute("bad-args", {path: "clock.html", command: "write"}, undefined, undefined, managedCtx));
+managedMetadata = false;
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+assert(!selectedTools.includes(metadataName));
+await assert.rejects(() => definition.execute("stale", {path: "clock.html"}, undefined, undefined, managedCtx));
+delete process.env.JACK_PI_MANAGED_LOCAL;
+delete process.env.JACK_PI_EXPECTED_LANE_ID;
+delete process.env.JACK_PI_JACK_TOKEN;
+console.log("Managed Pi Inspector guarded metadata routing: PASS");
 
 await new Promise((resolve) => server.close(resolve));
 console.log("Pi provider runtime binding harness: PASS");

@@ -782,7 +782,7 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
     env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
                 "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
     env.pop("JACK_INSPECTOR_LOCAL_WORKSPACE", None)
-    if installation.name == "Codex CLI" and str(env.get("JACK_REASONING_LEVEL", "")).strip().lower() == "inspector":
+    if str(env.get("JACK_REASONING_LEVEL", "")).strip().lower() == "inspector":
         env["JACK_INSPECTOR_LOCAL_WORKSPACE"] = str(workspace)
     # Windows harnesses open a separate PowerShell console. Keep the serving
     # child's independent signal group and existing ownership lifecycle.

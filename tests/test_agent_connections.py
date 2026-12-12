@@ -450,10 +450,11 @@ def test_managed_runtime_refuses_exited_child(monkeypatch, tmp_path):
         connections.wait_for_managed_runtime(process, tmp_path, "r", "")
 
 
-@pytest.mark.parametrize("harness", ["Pi"])
+@pytest.mark.parametrize("harness", ["Pi", "Codex CLI"])
+@pytest.mark.parametrize("reasoning_level", ["inspector", "x-high"])
 @pytest.mark.parametrize("launch_fails", [False])
 def test_managed_harness_uses_owned_runtime_and_stops_it(
-        monkeypatch, tmp_path, harness, launch_fails):
+        monkeypatch, tmp_path, harness, launch_fails, reasoning_level):
     process = SimpleNamespace(pid=1234, poll=lambda: None)
     runtime = connections.LocalRuntime("r", "r", "127.0.0.1", 8124, "jack")
     events = []
@@ -465,6 +466,7 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
         assert env["JACK_RUNTIME_ID"] == env["JACK_LANE_ID"]
         assert env["JACK_RUNTIME_ID"] != "stale"
         assert env["JACK_RUNTIME_REGISTRY_DIR"] == str(tmp_path)
+        assert env.get("JACK_INSPECTOR_LOCAL_WORKSPACE") == (str(tmp_path.resolve()) if reasoning_level == "inspector" else None)
         events.append("start")
         return process
 
@@ -491,7 +493,7 @@ def test_managed_harness_uses_owned_runtime_and_stops_it(
                         else pytest.fail("unowned child"))
     def run():
         return connections.run_managed_harness(
-            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale"},
+            ["secured", "--serve"], {"JACK_RUNTIME_ID": "stale", "JACK_REASONING_LEVEL": reasoning_level},
             installation, tmp_path, tmp_path, "selected", tmp_path)
     if launch_fails:
         with pytest.raises(OSError):
