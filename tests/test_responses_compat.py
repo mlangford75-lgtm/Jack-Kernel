@@ -141,7 +141,13 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
 
     events = asyncio.run(collect())
     kinds = [event["type"] for event in events]
-    assert "response.reasoning_summary_text.delta" in kinds
+    assert kinds.index("response.reasoning_summary_part.added") < kinds.index("response.reasoning_summary_text.delta") < kinds.index("response.reasoning_summary_text.done") < kinds.index("response.reasoning_summary_part.done")
+    added = next(e for e in events if e["type"] == "response.reasoning_summary_part.added")
+    done = next(e for e in events if e["type"] == "response.reasoning_summary_part.done")
+    assert added["item_id"] == done["item_id"]
+    assert added["summary_index"] == done["summary_index"] == 0
+    assert added["part"] == {"type": "summary_text", "text": ""}
+    assert done["part"] == {"type": "summary_text", "text": "think"}
     assert "response.output_text.delta" in kinds
     assert kinds[-1] == "response.completed"
     completed = events[-1]["response"]
@@ -527,3 +533,11 @@ def test_managed_inspector_missing_or_deferred_catalog_not_invented():
     ]}, managed_inspector=True, diagnostics=diagnostics)
     assert not kinds and "tools" not in chat
     assert diagnostics["inspector_catalog_missing"] == 1
+
+
+def test_responses_reasoning_display_requests_do_not_change_jack_inference():
+    body = {"input": "Inspect the workspace", "stream": True}
+    baseline = compat._chat_body(body)
+    for effort in ("none", "low", "high", "xhigh"):
+        assert compat._chat_body({**body, "reasoning": {"effort": effort, "summary": "detailed"},
+                                  "max_output_tokens": 1, "temperature": 0.0}) == baseline

@@ -466,6 +466,7 @@ async def _stream(
                             if rs_index is None:
                                 rs_index = int(msg_index is not None)
                                 yield _sse("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
+                                yield _sse("response.reasoning_summary_part.added", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": ""}})
                             r = str(r); reasoning.append(r)
                             # Codex consumes reasoning_summary_text.delta as live reasoning telemetry.
                             yield _sse("response.reasoning_summary_text.delta", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "delta": r})
@@ -541,6 +542,7 @@ async def _stream(
             item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [{"type": "reasoning_text", "text": text}], "status": "completed"}
             completed_items[rs_index] = item
             yield _sse("response.reasoning_summary_text.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "text": text})
+            yield _sse("response.reasoning_summary_part.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": text}})
         if msg_index is not None:
             text = "".join(visible)
             item = {"id": msg_id, "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": text, "annotations": []}]}

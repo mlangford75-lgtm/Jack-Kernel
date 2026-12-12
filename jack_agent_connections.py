@@ -371,6 +371,9 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         "model_provider=" + quoted(provider),
         "model=" + quoted(runtime.model),
         "model_providers." + provider + "={" + ", ".join(fields) + "}",
+        # Presentation only: Jack remains the sole reasoning authority.
+        "hide_agent_reasoning=false",
+        "show_raw_agent_reasoning=true",
     ]
     if isolated:
         # Retain the reproducible qualification profile, not the user's home.
@@ -427,7 +430,9 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
             "supported_in_api": True,
             "priority": 0,
             "support_verbosity": False,
-            "supports_reasoning_summary_parameter": False,
+            # Jack supplies reasoning telemetry; any requested summary/effort
+            # is ignored by the Responses-to-Chat authority boundary.
+            "supports_reasoning_summary_parameter": True,
             "supports_search_tool": False,
             "truncation_policy": truncation,
             "experimental_supported_tools": [],

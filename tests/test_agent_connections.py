@@ -273,6 +273,9 @@ def test_codex_launch_preserves_user_configuration_and_pins_provider(monkeypatch
         assert not provider["requires_openai_auth"]
         assert config["model"] == runtime.model
         assert config["model_context_window"] == 131072
+        assert config["hide_agent_reasoning"] is False
+        assert config["show_raw_agent_reasoning"] is True
+        assert "model_reasoning_effort" not in config
         assert "web_search" not in config
         assert "features" not in config
         assert "windows" not in config
@@ -564,6 +567,8 @@ def test_codex_catalog_derives_local_identity_and_direct_tools():
     assert entry["shell_type"] == "unified_exec"
     assert entry["apply_patch_tool_type"] == "freeform"
     assert entry["default_reasoning_level"] is None
+    assert entry["supported_reasoning_levels"] == []
+    assert entry["supports_reasoning_summary_parameter"] is True
     assert entry["experimental_supported_tools"] == []
     assert not entry["supports_search_tool"]
     assert "upgrade" not in entry
