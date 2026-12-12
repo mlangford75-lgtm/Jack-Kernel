@@ -496,6 +496,15 @@ def _bind_runtime_path_policy() -> Any:
         ),
     )
 
+    if _inspector_enabled() and _INSPECTOR_LOCAL_WORKSPACE:
+        # Bind exact adapter contracts into the existing immutable measured
+        # registry before any release/admission guard is installed.
+        contracts = _inspector_local_contracts()
+        names = {item.tool_name for item in contracts}
+        if any(item.tool_name.casefold() in names for item in policy.custom_tool_contracts):
+            raise RuntimeError("Inspector local tool contract namespace collision")
+        policy = replace(policy, custom_tool_contracts=policy.custom_tool_contracts + contracts)
+
     if policy.runtime_id != RUNTIME_ID:
         raise RuntimeError("Path policy runtime ownership mismatch")
     if policy.lane_id != LANE_ID:
@@ -3953,6 +3962,36 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
     ]
 
 
+_INSPECTOR_LOCAL_WORKSPACE = os.getenv("JACK_INSPECTOR_LOCAL_WORKSPACE", "")
+_INSPECTOR_LOCAL_SPECS = {
+    "list_directory": ("List immediate directory entries, including hidden files; offset is an entry index.", None),
+    "find_files": ("Filter immediate directory names by filename glob; inspect returned subdirectories separately. Offset is an entry index.", "pattern"),
+    "read_file": ("Read a UTF-8 text byte page. Continue at next_offset.", None),
+    "search_file": ("Find literal text within a UTF-8 byte page. Continue at next_offset; page-boundary matches may require adjacent reads.", "query"),
+}
+_INSPECTOR_LOCAL_PREFIX = "mcp__jack_inspector__"
+
+
+def _inspector_local_contracts():
+    from jack_path_policy import StructuredToolPathContract
+    return tuple(
+        StructuredToolPathContract(
+            _INSPECTOR_LOCAL_PREFIX + name, ("path",), False, "inspect",
+            (("path", "string"), ("offset", "integer")) + ((extra, "string"),) if extra
+            else (("path", "string"), ("offset", "integer")),
+            ("path", extra) if extra else ("path",),
+        )
+        for name, (_, extra) in _INSPECTOR_LOCAL_SPECS.items()
+    )
+
+
+def _inspector_local_mcp_enabled() -> bool:
+    return bool(_inspector_enabled() and _INSPECTOR_LOCAL_WORKSPACE and _secured_serving_ready()
+                and _RUNTIME_PATH_POLICY is not None
+                and all(item in _runtime_path_policy().custom_tool_contracts
+                        for item in _inspector_local_contracts()))
+
+
 def _inspector_tool_blocked(name: Any) -> bool:
     """Withhold known native local mutation/execution tools, not unknown tools.
 
@@ -3967,6 +4006,10 @@ def _inspector_tool_blocked(name: Any) -> bool:
             if exact == contract.tool_name and contract.operation == "mutate":
                 return True
 
+    # Reserve the local adapter namespace for the startup-bound service.
+    if exact.casefold().startswith(_INSPECTOR_LOCAL_PREFIX):
+        return not (_inspector_local_mcp_enabled() and
+                    exact in {_INSPECTOR_LOCAL_PREFIX + name for name in _INSPECTOR_LOCAL_SPECS})
     # A remote MCP operation's name is not a native filesystem contract.
     if exact.casefold().startswith(("mcp__", "mcp_", "mcp:")):
         return False
@@ -6556,6 +6599,8 @@ def _inspector_directory_recovery_advice(tracker: ToolRecoveryState, tools: Any,
     listing = sorted({
         item["function"]["name"] for item in projected
         if item["function"]["name"] in known_listing_names
+        or item["function"]["name"] in {_INSPECTOR_LOCAL_PREFIX + "list_directory",
+                                       _INSPECTOR_LOCAL_PREFIX + "find_files"}
     })
     guidance = (
         "The executor reported EISDIR: this file-read invocation cannot list "
@@ -18742,6 +18787,7 @@ def _runtime_identity_details() -> Dict[str, Any]:
         "preserve_thinking": bool(CFG.preserve_thinking),
         "stage_controls": stage_controls,
         "coder_planner_profile": CFG.coder_planner_profile if AGENTIC_CODER_MODE else None,
+        "inspector_local_mcp": _inspector_local_mcp_enabled(),
         "context_policy": {
             "context_length": BACKEND.context_length,
             "context_length_source": BACKEND.context_length_source,
@@ -19018,6 +19064,310 @@ async def jack_tool_evidence(tool_call_id: str, request: Request) -> Dict[str, A
             raise
         status, code, message = failure
         raise HTTPException(status_code=status, detail={"error": code, "message": message}) from None
+
+
+
+def _inspector_local_tool_definitions():
+    definitions = []
+    for name, (description, extra) in _INSPECTOR_LOCAL_SPECS.items():
+        props = {"path": {"type": "string", "description": "Known authorized file or directory path"},
+                 "offset": {"type": "integer", "minimum": 0}}
+        if extra:
+            props[extra] = {"type": "string"}
+        definitions.append({"name": name, "description": description,
+                            "inputSchema": {"type": "object", "properties": props,
+                                            "required": ["path", extra] if extra else ["path"],
+                                            "additionalProperties": False},
+                            "annotations": {"readOnlyHint": True, "destructiveHint": False}})
+    return definitions
+
+
+def _inspector_local_args_valid(name, args):
+    if not isinstance(name, str) or name not in _INSPECTOR_LOCAL_SPECS or type(args) is not dict:
+        return False
+    extra = _INSPECTOR_LOCAL_SPECS[name][1]
+    required = {"path", extra} if extra else {"path"}
+    return (required.issubset(args) and set(args).issubset(required | {"offset"})
+            and all(type(args[key]) is str and bool(args[key]) and "\x00" not in args[key]
+                    for key in required)
+            and type(args.get("offset", 0)) is int and args.get("offset", 0) >= 0)
+
+
+def _inspector_local_checked_path(represented):
+    import stat
+    import jack_path_policy
+    policy = _runtime_path_policy()
+    candidate = policy.normalize(represented, base_root=policy.normalize(_INSPECTOR_LOCAL_WORKSPACE))
+    if policy.object_path(candidate) != candidate:
+        raise PermissionError("alternate filesystem object")
+    path = Path(candidate)
+    if not path.is_absolute() or (os.name == "nt" and path.drive.startswith("\\\\")):
+        raise PermissionError("not a local absolute path")
+    decision = jack_path_policy.authorize_represented_path(policy, candidate)
+    if decision.outcome is not jack_path_policy.PathAuthorizationOutcome.ALLOW:
+        raise PermissionError("path authority denied")
+    if policy.normalize(str(path.resolve(strict=True))) != candidate:
+        raise PermissionError("filesystem alias")
+    for component in (*reversed(path.parents), path):
+        info = component.lstat()
+        if (stat.S_ISLNK(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            raise PermissionError("filesystem alias")
+    return path
+
+
+def _inspector_local_handle_path(handle):
+    import ctypes
+    from ctypes import wintypes
+    function = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+    function.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    function.restype = wintypes.DWORD
+    size = function(handle, None, 0, 0)
+    if not size:
+        raise PermissionError("opened object identity unavailable")
+    buffer = ctypes.create_unicode_buffer(size + 1)
+    actual_size = function(handle, buffer, len(buffer), 0)
+    if not 0 < actual_size < len(buffer):
+        raise PermissionError("opened object identity unavailable")
+    actual = buffer.value
+    if actual.startswith("\\\\?\\UNC\\"):
+        raise PermissionError("network object unavailable")
+    return actual[4:] if actual.startswith("\\\\?\\") else actual
+
+
+def _inspector_local_verify_opened_path(actual, expected):
+    policy = _runtime_path_policy()
+    if policy.normalize(actual) != policy.normalize(str(expected)):
+        raise PermissionError("opened object changed")
+    _inspector_local_checked_path(actual)
+
+
+def _inspector_local_verify_fd(fd, path):
+    if os.name == "nt":
+        import msvcrt
+        actual = _inspector_local_handle_path(msvcrt.get_osfhandle(fd))
+    elif sys.platform.startswith("linux"):
+        actual = os.readlink("/proc/self/fd/" + str(fd))
+    elif sys.platform == "darwin":
+        import fcntl
+        actual = os.fsdecode(fcntl.fcntl(fd, 50, b"\x00" * 1024).split(b"\x00", 1)[0])
+    else:
+        raise PermissionError("opened object identity unavailable")
+    _inspector_local_verify_opened_path(actual, path)
+
+
+def _inspector_local_windows_names(path):
+    """Enumerate the opened directory handle, never a second path lookup."""
+    import ctypes
+    from ctypes import wintypes
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = dll.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    query = dll.GetFileInformationByHandleEx
+    query.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    query.restype = wintypes.BOOL
+    close = dll.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, share read/write, OPEN_EXISTING,
+    # BACKUP_SEMANTICS | OPEN_REPARSE_POINT. No write/delete access.
+    handle = create(str(path), 0x81, 3, None, 3, 0x02200000, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise OSError("directory handle unavailable")
+    try:
+        _inspector_local_verify_opened_path(_inspector_local_handle_path(handle), path)
+        names = []
+        buffer = ctypes.create_string_buffer(65536)
+        # FILE_ID_BOTH_DIR_INFO: FileNameLength at 60, FileName at 104.
+        # FileIdBothDirectoryRestartInfo=11, FileIdBothDirectoryInfo=10.
+        kind = 11
+        while query(handle, kind, buffer, len(buffer)):
+            kind = 10
+            raw = buffer.raw
+            pos = 0
+            while True:
+                if pos + 104 > len(raw):
+                    raise OSError("invalid directory record")
+                next_record = int.from_bytes(raw[pos:pos + 4], "little")
+                size = int.from_bytes(raw[pos + 60:pos + 64], "little")
+                end = pos + 104 + size
+                if not size or size % 2 or end > len(raw):
+                    raise OSError("invalid directory record")
+                name = raw[pos + 104:end].decode("utf-16-le")
+                if name not in (".", ".."):
+                    names.append(name)
+                if not next_record:
+                    break
+                if next_record < 104 + size or pos + next_record >= len(raw):
+                    raise OSError("invalid directory record")
+                pos += next_record
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise OSError("directory enumeration unavailable")
+        _inspector_local_verify_opened_path(_inspector_local_handle_path(handle), path)
+        return names
+    finally:
+        close(handle)
+
+
+def _inspector_local_execute(name, args):
+    """Fixed read operations only; no shell, write, delete or rename."""
+    import fnmatch
+    import stat
+    if not _inspector_local_args_valid(name, args):
+        raise ValueError("invalid inspection arguments")
+    path = _inspector_local_checked_path(args["path"])
+    offset = args.get("offset", 0)
+    before = path.lstat()
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if name in {"list_directory", "find_files"}:
+        if not stat.S_ISDIR(before.st_mode):
+            raise ValueError("directory required")
+        if os.name == "nt":
+            names = _inspector_local_windows_names(path)
+        else:
+            fd = os.open(path, flags | getattr(os, "O_DIRECTORY", 0))
+            try:
+                opened = os.fstat(fd)
+                if not stat.S_ISDIR(opened.st_mode) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                    raise PermissionError("directory identity changed")
+                _inspector_local_verify_fd(fd, path)
+                with os.scandir(fd) as entries:
+                    names = [entry.name for entry in entries]
+                _inspector_local_verify_fd(fd, path)
+            finally:
+                os.close(fd)
+        if name == "find_files":
+            names = [entry for entry in names if fnmatch.fnmatchcase(entry, args["pattern"])]
+        names.sort()
+        page = names[offset:offset + 200]
+        return {"path": str(path), "entries": page, "total_entries": len(names),
+                "next_offset": offset + len(page) if offset + len(page) < len(names) else None}
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise PermissionError("regular unaliased file required")
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+            raise PermissionError("file identity changed")
+        _inspector_local_verify_fd(fd, path)
+        os.lseek(fd, offset, os.SEEK_SET)
+        data = os.read(fd, 32768)
+        after = os.fstat(fd)
+        if (opened.st_size, opened.st_mtime_ns, opened.st_nlink) != (after.st_size, after.st_mtime_ns, after.st_nlink):
+            raise PermissionError("file changed during inspection")
+        _inspector_local_verify_fd(fd, path)
+    finally:
+        os.close(fd)
+    content = data.decode("utf-8", errors="replace")
+    result = {"path": str(path), "offset": offset, "encoding": "utf-8 (replacement on invalid bytes)",
+              "next_offset": offset + len(data) if data and offset + len(data) < opened.st_size else None}
+    if name == "search_file":
+        result["matches"] = [line for line in content.splitlines() if args["query"] in line]
+        result["scope"] = "literal matches within this byte page"
+    else:
+        result["content"] = content
+    return result
+
+
+async def _inspector_local_pending_execute(name, args):
+    """Require a unique outstanding released call, never an arbitrary read API."""
+    if not _inspector_local_mcp_enabled() or not _inspector_local_args_valid(name, args):
+        raise HTTPException(status_code=400, detail="Inspection capability or arguments unavailable")
+    qualified_name = _INSPECTOR_LOCAL_PREFIX + name
+    async with KERNEL._pending_tool_resume_lock:
+        await KERNEL._expire_pending_tool_resumes_locked()
+        matching = []
+        for call_id, state in KERNEL._pending_tool_resumes.items():
+            if state.in_flight or state.accepted_tool_results is not None or call_id not in state.expected_tool_call_ids:
+                continue
+            for message in reversed(state.history):
+                calls = message.get("tool_calls") if isinstance(message, dict) else None
+                candidates = [item for item in calls if isinstance(item, dict) and item.get("id") == call_id] if isinstance(calls, list) else []
+                if not candidates:
+                    continue
+                call = candidates[0]
+                function = call.get("function") or {}
+                raw = function.get("arguments")
+                try:
+                    parsed = json.loads(raw) if isinstance(raw, str) else raw
+                except (TypeError, ValueError):
+                    break
+                if function.get("name") == qualified_name and parsed == args:
+                    matching.append((call_id, state, call))
+                break
+        if len(matching) != 1:
+            raise HTTPException(status_code=409, detail="No unique pending Jack inspection call")
+        call_id, state, expected = matching[0]
+        withheld = KERNEL._pending_authority.verify_request((call_id,), KERNEL._pending_tool_resumes)
+        if call_id in withheld:
+            raise HTTPException(status_code=409, detail="Inspection call withheld")
+        payload = {"protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
+                   "runtime_id": RUNTIME_ID, "lane_id": LANE_ID,
+                   "tool_call_id": call_id, "tool_name": qualified_name, "arguments": args,
+                   "executor_cwd": _INSPECTOR_LOCAL_WORKSPACE,
+                   "executor_platform": "windows" if os.name == "nt" else sys.platform}
+        decision = _phase4_executor_admission_decision(payload, expected_call=expected)
+        if decision.get("outcome") == "HARD_INTERRUPT":
+            KERNEL._pending_authority.interrupt(state)
+            raise HTTPException(status_code=403, detail="Inspection path restricted")
+        if decision.get("outcome") != "ALLOW" or not decision.get("contract_applied"):
+            raise HTTPException(status_code=403, detail="Inspection path not authorized")
+        result = await asyncio.to_thread(_inspector_local_execute, name, args)
+        decision = _phase4_executor_admission_decision(payload, expected_call=expected)
+        if decision.get("outcome") != "ALLOW" or not decision.get("contract_applied"):
+            raise HTTPException(status_code=403, detail="Inspection release not authorized")
+        return _project_tool_evidence_release({"inspection": result})["inspection"]
+
+
+@APP.post("/jack/inspector/mcp")
+async def jack_inspector_mcp(request: Request):
+    """Stateless legacy Streamable HTTP MCP, local managed Inspector only."""
+    from starlette.responses import Response
+    if (not _inspector_local_mcp_enabled() or request.client is None
+            or request.client.host not in {"127.0.0.1", "::1"} or request.headers.get("origin")):
+        raise HTTPException(status_code=404, detail="Local inspection service unavailable")
+    await enforce_kernel_auth(request)
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid inspection request") from None
+    if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
+        raise HTTPException(status_code=400, detail="Invalid inspection request")
+    method, ident = body.get("method"), body.get("id")
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        raise HTTPException(status_code=400, detail="Invalid inspection parameters")
+    if "id" not in body:
+        return Response(status_code=202)
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        result = {"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-03-26",
+                  "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "jack_inspector", "version": "0.1.0"}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": _inspector_local_tool_definitions()}
+    elif method == "tools/call":
+        try:
+            data = await _inspector_local_pending_execute(params.get("name"), params.get("arguments"))
+            result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+        except HTTPException:
+            result = {"isError": True, "content": [{"type": "text", "text": "Jack inspection denied or no unique pending call. Do not bypass restrictions."}]}
+        except (OSError, ValueError):
+            result = {"isError": True, "content": [{"type": "text", "text": "Jack could not inspect the specified object safely; correct the invocation or report the limitation."}]}
+        except Exception as exc:
+            failure = public_security_failure(exc)
+            if failure is None:
+                raise
+            status, code, message = failure
+            raise HTTPException(status_code=status, detail={"error": code, "message": message}) from None
+    else:
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "Method not found"}}
+    return {"jsonrpc": "2.0", "id": ident, "result": result}
 
 
 @APP.get("/v1/models")

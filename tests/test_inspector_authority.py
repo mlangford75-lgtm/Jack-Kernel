@@ -215,3 +215,54 @@ def test_inspector_directory_read_recovery_uses_projected_catalog(monkeypatch, t
     monkeypatch.setattr(k, "_inspector_enabled", lambda: False)
     tracker.last_policy_denial = False
     assert not k._inspector_directory_recovery_advice(tracker, tools, "auto")
+
+
+def test_managed_local_inspection_contracts_and_operations(monkeypatch, tmp_path):
+    import jack_path_policy
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    definitions = k._inspector_local_tool_definitions()
+    assert {item["name"] for item in definitions} == {
+        "list_directory", "read_file", "find_files", "search_file"}
+    for entry in definitions:
+        name = entry["name"]
+        args = {"path": str(tmp_path.resolve())}
+        if name == "find_files":
+            args["pattern"] = "*.txt"
+        if name == "search_file":
+            args["query"] = "fixture"
+        candidate = call("mcp__jack_inspector__" + name, args)
+        assert k._inspector_call_allowed(candidate)
+        policy = k._runtime_path_policy()
+        extraction = jack_path_policy.extract_structured_tool_paths(
+            candidate["function"]["name"], candidate["function"]["arguments"],
+            path_style=policy.path_style, custom_contracts=policy.custom_tool_contracts)
+        assert extraction.applicable and not extraction.error
+        assert not k._inspector_local_args_valid(name, {**args, "command": "write"})
+    assert not k._inspector_call_allowed(call("mcp__jack_inspector__write_file", {}))
+    folder = tmp_path.resolve() / "fixture_directory"
+    folder.mkdir()
+    target = folder / "fixture.txt"
+    target.write_bytes(b"fixture text\nother line\n")
+    assert k._inspector_local_execute("list_directory", {"path": str(folder)})["entries"] == ["fixture.txt"]
+    assert k._inspector_local_execute("find_files", {"path": str(folder), "pattern": "*.txt"})["entries"] == ["fixture.txt"]
+    assert k._inspector_local_execute("read_file", {"path": str(target)})["content"] == "fixture text\nother line\n"
+    assert k._inspector_local_execute("search_file", {"path": str(target), "query": "fixture"})["matches"] == ["fixture text"]
+    with pytest.raises(ValueError):
+        k._inspector_local_execute("write_file", {"path": str(target)})
+    with pytest.raises(ValueError):
+        k._inspector_local_execute("read_file", {"path": str(target), "offset": -1})
+    assert target.read_bytes() == b"fixture text\nother line\n"
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: False)
+    assert not k._inspector_call_allowed(call("mcp__jack_inspector__list_directory", {}))
+
+
+def test_managed_local_inspection_rejects_unbound_execution(monkeypatch, tmp_path):
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    monkeypatch.setattr(k, "_inspector_local_execute", lambda *args: pytest.fail("unbound filesystem execution"))
+    with pytest.raises(k.HTTPException) as exc:
+        asyncio.run(k._inspector_local_pending_execute("list_directory", {"path": str(tmp_path.resolve())}))
+    assert exc.value.status_code == 409

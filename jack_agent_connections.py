@@ -38,6 +38,7 @@ class LocalRuntime:
     model: str
     context_window: int | None = None
     reasoning_profile: str | None = None
+    inspector_mcp: bool = False
 
 
 def _registered_codex_executable() -> str | None:
@@ -210,7 +211,8 @@ def verify_runtime(manifest: Mapping[str, Any], token: str) -> LocalRuntime:
         context = None
     profile = details.get("reasoning_profile") if isinstance(details, dict) else None
     return LocalRuntime(runtime_id, lane_id, host, port, model, context,
-                        profile if isinstance(profile, str) else None)
+                        profile if isinstance(profile, str) else None,
+                        isinstance(details, dict) and details.get("inspector_local_mcp") is True)
 
 
 def _pi_environment(token: str) -> dict[str, str]:
@@ -380,8 +382,13 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         # Do not replace the user's existing exclude/include policy or map.
         # Codex applies shell_environment_policy.set after inherited variables.
         values.append('shell_environment_policy.set.JACK_CODEX_API_TOKEN=""')
-    # Inspector authority is independent of the user's native Codex
-    # permission mode. Do not override sandbox or approval preferences.
+    # Preserve the user's native permission mode. Register a real local
+    # inspection service only after the verified runtime advertises it.
+    if not isolated and runtime.reasoning_profile == "inspector" and runtime.inspector_mcp:
+        fields = ["url = " + quoted(f"http://{authority}:{port}/jack/inspector/mcp")]
+        if token:
+            fields.append('bearer_token_env_var = "JACK_CODEX_API_TOKEN"')
+        values.append("mcp_servers.jack_inspector={" + ", ".join(fields) + "}")
     if type(runtime.context_window) is int and runtime.context_window > 0:
         values.append("model_context_window=" + str(runtime.context_window))
     return [arg for value in values for arg in ("-c", value)]
@@ -590,6 +597,8 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
             print("Inspector: native Codex permission settings are preserved. "
                   "Jack local-file restrictions remain active; unrestricted native execution is withheld.",
                   flush=True)
+            if not runtime.inspector_mcp:
+                print("Inspector: managed local inspection service unavailable.", flush=True)
         native_command = command + overrides
         if os.name == "nt":
             native_command, env = _windows_codex_console(native_command, env)
@@ -767,6 +776,9 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
     env = dict(server_env)
     env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
                 "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
+    env.pop("JACK_INSPECTOR_LOCAL_WORKSPACE", None)
+    if installation.name == "Codex CLI" and str(env.get("JACK_REASONING_LEVEL", "")).strip().lower() == "inspector":
+        env["JACK_INSPECTOR_LOCAL_WORKSPACE"] = str(workspace)
     # Windows harnesses open a separate PowerShell console. Keep the serving
     # child's independent signal group and existing ownership lifecycle.
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
