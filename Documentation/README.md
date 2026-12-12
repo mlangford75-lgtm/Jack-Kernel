@@ -9,6 +9,9 @@ The central technical reference. Start with the [project overview](../README.md)
 | Runtime and authority boundaries | [Current runtime architecture](CURRENT_RUNTIME_ARCHITECTURE.md) |
 | Cognitive stages, memory and evidence | [Cognition and Context Management](COGNITION_AND_CONTEXT.md) · [Agent profiles](../Agents/README.md) |
 | Inspector (experimental) | [Read-only cognitive operation](INSPECTOR.md) |
+| Dynamic Reasoning (experimental) | [Independent reasoning and output budgets; One-Shot Max](DYNAMIC_REASONING.md) |
+| Adaptive Corrective Guidance (experimental) | [Evidence-driven operational recovery](ADAPTIVE_CORRECTIVE_GUIDANCE.md) |
+| Context efficiency (development) | [Authenticated completed-turn evidence retirement](EVIDENCE_RETIREMENT.md) |
 | Recovery | [Loop Detector](LOOP_DETECTOR.md) · [Recovery boundaries](../docs/security/RECOVERY_BOUNDARIES.md) |
 | Optional worker supervision | [Orchestration](Orchestration/README.md) |
 

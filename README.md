@@ -42,7 +42,7 @@ Cognition programs are independent of the selected harness. The **3 — Agents**
 | **Inspector** | Read-only investigation, research and analysis with deterministic authority and corrective guidance. Flash, Balanced and Thorough. | [Experimental](Documentation/INSPECTOR.md) |
 | **Coder** | Read-only Architect designs; Coder independently implements, verifies and answers. | Experimental on Main |
 | **Coder-Hybrid (Local+Cloud)** | Planned local/cloud Architect option. | Coming Soon; not selectable on Main |
-| **One-Shot Max** | Reasoning Architect and Coder, without retrospective memory; fresh context for a genuine new task. | [Experimental](Documentation/RELEASE_STATUS.md#development-program) |
+| **One-Shot Max** | Reasoning Architect and Coder, without retrospective memory; fresh context for a genuine new task. | [Experimental](Documentation/DYNAMIC_REASONING.md#one-shot-max) |
 | **Debugger / Deep** | Multi-pass, report-only forensic investigation and repair specifications. | Main; fresh live qualification deferred |
 
 ![Simple FIFO versus Jack-managed Agentic context](assets/agentic-context.svg)
@@ -101,7 +101,7 @@ Preferred inference endpoint: `http://127.0.0.1:8001/v1` · Virtual model: `jack
 
 The retained Main regression suite was qualified in [PR #187](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/187): **1,089 passed, 0 failed** (61.16 seconds, Windows), with six specialized workflows passing. The rationalized suite is not identical coverage to the historical suite. [CI evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48002152023).
 
-The v0.5 development program combines Inspector, Dynamic Reasoning, Adaptive Corrective Guidance (ACG), One-Shot Max, authenticated completed-turn evidence retirement and cross-harness resilience. These have different implementation and qualification states and are not released Main capabilities. [Experimental PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) · [Release Status](Documentation/RELEASE_STATUS.md).
+The v0.5 development program combines [Inspector](Documentation/INSPECTOR.md), [Dynamic Reasoning](Documentation/DYNAMIC_REASONING.md), [Adaptive Corrective Guidance (ACG)](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [One-Shot Max](Documentation/DYNAMIC_REASONING.md#one-shot-max), [authenticated completed-turn evidence retirement](Documentation/EVIDENCE_RETIREMENT.md) and cross-harness resilience. These have different implementation and qualification states and are not released Main capabilities. [Experimental PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) · [Release Status](Documentation/RELEASE_STATUS.md).
 
 ## Documentation and license
 

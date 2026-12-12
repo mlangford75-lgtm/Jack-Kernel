@@ -26,6 +26,6 @@ This is the documentation entrance for all eight launcher entries. The shared im
 | Program | Purpose |
 | --- | --- |
 | [Inspector](../Documentation/INSPECTOR.md) | Agentic-derived read-only investigation, Flash / Balanced / Thorough; deterministic authority and corrective guidance. |
-| [One-Shot Max](../Documentation/RELEASE_STATUS.md#development-program) | Thinking Architect and Coder, no retrospective memory, fresh context for a genuine new task. |
+| [One-Shot Max](../Documentation/DYNAMIC_REASONING.md#one-shot-max) | Thinking Architect and Coder, no retrospective memory, fresh context for a genuine new task. |
 
 These are tracked in [PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) and require release qualification. See [Cognition and Context](../Documentation/COGNITION_AND_CONTEXT.md).

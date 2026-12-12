@@ -22,6 +22,8 @@ Jack's managed inspection service supplements native tools when supported and co
 
 The experimental Universal Jack Kernel Message describes the actual stage, authority and effective tool catalog. When a deterministically recognized operation fails, shared recovery guidance can identify the boundary and an authorized next step. An ordinary prohibited reach should be withheld and redirected toward legitimate inspection or a useful textual deliverable without discarding valid work. Real security violations retain the required containment.
 
+See [Adaptive Corrective Guidance](ADAPTIVE_CORRECTIVE_GUIDANCE.md) for the shared operational recovery architecture.
+
 ACG does not grant permission, prescribe task strategy, judge model reasoning quality, add an inference stage or replace existing recovery limits. Executor-reported status is not independently verified effect.
 
 ## Qualification

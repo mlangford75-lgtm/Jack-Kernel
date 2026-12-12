@@ -1,0 +1,59 @@
+# Dynamic Reasoning and Synthetic Tokens
+
+**Status:** v1.4 governing design and experimental implementation in [PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188), not a released Main capability. The reviewed backend guide states that production independent-control adapters are not complete; generic HTTP retains conventional inference.
+
+## Physical context and cumulative computation
+
+Let X be the actual loaded physical context, P the rendered input, R newly generated native reasoning and O newly generated non-reasoning output (including tool calls). Conventional non-rolling inference must satisfy P + R + O ≤ X. Qualified extended inference uses independent limits R ≤ rX and O ≤ oX. Their sum describes cumulative generation opportunity, not a larger physical window, pooled budget or guarantee of task quality.
+
+The non-regression obligation X ≤ XY protects conventional capability on identical hardware, model and allocation. Native rolling must keep resident context within supported limits. Rolling decode is not proof of oversized prefill admission.
+
+## v1.4 budget matrix
+
+| Operation | Reasoning | Independent output |
+| --- | --- | --- |
+| Native X-High / Medium / Low | 99% when ON | 110% |
+| Native Off | OFF | 110% |
+| Agentic / Inspector Flash | OFF | 110% |
+| Agentic / Inspector Balanced and Thorough | Adaptive ≤99% | 110% |
+| Architect Flash | OFF | 75% |
+| Architect Balanced / Thorough / One-Shot Max | 99% | 75% |
+| Memory-bearing Coder | Adaptive ≤99% | 110% |
+| One-Shot Max Coder | 99% | 110% |
+| Cognitive memory | OFF or 99% per profile | 50% |
+| Debugger intake / deterministic memory | Unchanged | Unchanged |
+| Debugger passes 1–5 | 115% provisional | 50% |
+| Debugger final report | 99% | 110% |
+
+Percentages refer to X. Low is disabled on Main; this design table does not enable it. Thinking-OFF stays OFF. No new absolute 128K ceiling or pooled task-wide ceiling. Each legitimate inference after tool results receives fresh allowances; duplicate transport requests, retries and replays do not.
+
+For required downstream memory transfers, adaptive remaining reasoning is min(B_R, max(B_X, B_T)): nominal remaining reasoning, protected conventional allowance and actual transferable remaining capacity. Preserve conventional capability if the nominal cap would reduce it. Receiving capacity uses the actual rendered projection and validated token accounting, not byte guesses.
+
+Jack Defaults uses conventional inference below 32,000 loaded tokens for Agentic, Inspector, memory-bearing Coder and Debugger. Native and One-Shot Max have no additional minimum. Custom smaller-context experiments do not bypass qualification. 64K is a recommended test capacity, not a second threshold.
+
+## One-Shot Max
+
+One-Shot Max is a Coder profile with both Architect and Coder reasoning enabled, read-only planning followed by independent implementation and verification, and no retrospective memory inference. Same-task authenticated tool continuation remains intact. A genuine new task starts fresh; successful completion retires model-facing memory, not artifacts or canonical forensic records. Failure or cancellation must not report success.
+
+## Backend evidence
+
+The December 8 inventory distinguished:
+
+| Evidence class | Investigated servers |
+| --- | --- |
+| Native or engine-level rolling mechanism | llama.cpp, Ollama, LM Studio, Jan.ai, LocalAI, TextGen |
+| Conditional / cyclic / integration gap | KoboldCpp, TensorRT-LLM, MLX-LM, vLLM, SGLang |
+| Restricted in inspected configurations | TGI, TabbyAPI / ExLlama, Strata, Basalt |
+
+This is a carried-forward design inventory, not a new upstream check or live qualification. Actual loaded context, renderer/tokenizer, distinct channel accounting, native reasoning-to-output transition, independent output enforcement, bounded resident context and real receiving admission must be established for the exact server build, model and transport. A total max_tokens envelope is not independent enforcement.
+
+## Exact notification contract
+
+- **Jack Kernel Message: Max Output Tokens** — a generation ceiling prevents natural completion.
+- **Jack Kernel Message: Compaction Required** — actual receiving overflow; removing retained output in an exact diagnostic projection makes it fit.
+- **Jack Kernel Message: Max Context Tokens** — required non-output context independently exceeds receiving capacity.
+- **Jack Kernel Message: Task is complete. Memory is erased. Please provide a new task.** — successful One-Shot Max completion and model-facing retirement only.
+
+No notice simply for crossing X or naturally transitioning to output. No forced compaction, speculative future reserve, blanket truncation or compulsory summarization. Security and useful work remain protected.
+
+[Reviewed backend integration and probe details](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/3ca282519e26abb20ec7e2472339a3d8b1680592/Documentation/DYNAMIC_REASONING_BACKENDS.md) · [Release Status](RELEASE_STATUS.md)

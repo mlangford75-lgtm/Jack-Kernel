@@ -17,10 +17,10 @@ The retained Windows suite passed **1,089 / 1,089** cases (61.16 seconds, two wa
 | --- | --- |
 | [Inspector](INSPECTOR.md) | Agentic-derived read-only authority, research and recovery. |
 | Architect / Coder | Shared guarded inspection, proportional recovery, independent verification. |
-| Dynamic Reasoning v1.4 | Independent context-relative reasoning/output allowances; qualified native rolling and conventional fallback. |
-| Adaptive Corrective Guidance | Actual stage/catalog message and evidence-driven correction, not new authority or another reasoning stage. |
-| One-Shot Max | Thinking Architect and Coder, no retrospective memory; same-task continuation and fresh-context retirement. |
-| Completed-turn evidence retirement | Authenticated commit, exact recoverability and preservation of consequential evidence. |
+| [Dynamic Reasoning v1.4](DYNAMIC_REASONING.md) | Independent context-relative reasoning/output allowances; qualified native rolling and conventional fallback. |
+| [Adaptive Corrective Guidance](ADAPTIVE_CORRECTIVE_GUIDANCE.md) | Actual stage/catalog message and evidence-driven correction, not new authority or another reasoning stage. |
+| [One-Shot Max](DYNAMIC_REASONING.md#one-shot-max) | Thinking Architect and Coder, no retrospective memory; same-task continuation and fresh-context retirement. |
+| [Completed-turn evidence retirement](EVIDENCE_RETIREMENT.md) | Authenticated commit, exact recoverability and preservation of consequential evidence. |
 | Resilience and security | Audit closure, secure identity, multimodal evidence, recovery and native streaming. |
 | Compatibility | Pi, Codex, OpenCode, JanAI and Odysseus/PewDiePie; distinct CLI/Desktop evidence where applicable. |
 
