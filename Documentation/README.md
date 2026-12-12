@@ -1,25 +1,37 @@
 # Jack Kernel Documentation
 
-## Current guides
+The central technical reference. Start with the [project overview](../README.md) or [quick start](../GETTING_STARTED.md). Main, published packages and experimental development have distinct qualification states.
+
+## Architecture and cognition
 
 | Subject | Reference |
 | --- | --- |
-| Product and quick start | [README](../README.md) · [Getting Started](../GETTING_STARTED.md) |
-| Current architecture | [Runtime architecture](CURRENT_RUNTIME_ARCHITECTURE.md) |
-| Agents | [All launcher selections](../Agents/README.md) |
-| Harness Launcher | [Pi and Codex CLI](../Harness_Launcher/README.md) |
-| Security | [Current status](../CURRENT_SECURITY_STATUS.md) · [Security Center](../docs/security/SECURITY_CENTER_GUIDE.md) · [Security documentation](Security/README.md) |
-| Reasoning loop recovery | [Loop Detector](LOOP_DETECTOR.md) |
-| Optional Pi worker supervision | [Orchestration](Orchestration/README.md) |
+| Runtime and authority boundaries | [Current runtime architecture](CURRENT_RUNTIME_ARCHITECTURE.md) |
+| Cognitive stages, memory and evidence | [Cognition and Context Management](COGNITION_AND_CONTEXT.md) · [Agent profiles](../Agents/README.md) |
+| Inspector (experimental) | [Read-only cognitive operation](INSPECTOR.md) |
+| Recovery | [Loop Detector](LOOP_DETECTOR.md) · [Recovery boundaries](../docs/security/RECOVERY_BOUNDARIES.md) |
+| Optional worker supervision | [Orchestration](Orchestration/README.md) |
 
-## Qualification and demonstrations
+## Integration and operation
 
-Current release qualification is recorded in [Current Security Status](../CURRENT_SECURITY_STATUS.md) and the [independent audit register](Independent_Audit_Remediation_Register.md). The [Audit 4 evidence](Audit4_Step0_Evidence.md) and dated [security checkpoints](../docs/security/README.md) remain available. These are engineering and security evidence, not model-quality guarantees.
+| Subject | Reference |
+| --- | --- |
+| Harness, backend and OS support | [Compatibility](COMPATIBILITY.md) |
+| Setup, runtime lanes and advanced configuration | [Operation Guide](OPERATION_GUIDE.md) |
+| Harness connections | [Harness Launcher](../Harness_Launcher/README.md) · [Pi](../Pi/README.md) · [Codex](../Codex/README.md) |
+| Common failures | [Troubleshooting](TROUBLESHOOTING.md) |
 
-The [Debugger demonstrations](Historical-Build-Record/Demonstrations/Debugging/) are retained, including Medium and Deep reports and original run logs. They document the tested versions, not fresh qualification of current Main.
+## Security
 
-Obsolete Agentic demonstrations and experimental test reports have been removed from the current documentation tree. They remain available in [the exact pre-cleanup source revision](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/321b0d0177ac633d7b08d52560282a30a7428509/Documentation/Agentic) and [older demonstrations](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/321b0d0177ac633d7b08d52560282a30a7428509/Documentation/Historical-Build-Record/Demonstrations). Do not use their retired profiles, flags or results as current instructions.
+| Subject | Reference |
+| --- | --- |
+| Enforcement and limits | [Current Security Status](../CURRENT_SECURITY_STATUS.md) |
+| Operator policy | [Security Center](../docs/security/SECURITY_CENTER_GUIDE.md) · [Security protections](../docs/security/SECURITY_PROTECTIONS.md) · [StreamingIRQ sensitivity](../docs/security/STREAMING_IRQ_SENSITIVITY.md) |
+| Architecture and evidence | [Security architecture](Security/README.md) · [Detailed security evidence](../docs/security/README.md) |
+| Vulnerability reporting | [Security reporting](../SECURITY.md) |
 
-## Historical architecture and release papers
+## Qualification and historical records
 
-The [Historical Build Record](Historical-Build-Record/README.md) preserves the original release documents and selected dated architecture papers. Historical designs do not supersede current runtime behavior.
+[Release Status](RELEASE_STATUS.md) distinguishes current source and the v0.5 experimental program. See [Test-suite rationalization](TEST_SUITE_RATIONALIZATION.md), [Independent audit register](Independent_Audit_Remediation_Register.md) and [Audit 4 evidence](Audit4_Step0_Evidence.md). These are scoped engineering records, not general model-quality guarantees.
+
+The [Debugger demonstrations](Historical-Build-Record/Demonstrations/Debugging/) retain original reports and logs. [Historical Build Record](Historical-Build-Record/README.md) preserves dated design papers. Obsolete Agentic reports remain in Git history at [the pre-cleanup revision](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/321b0d0177ac633d7b08d52560282a30a7428509/Documentation/Agentic). Historical designs are not current operating instructions. Runtime-dependent and existing security evidence paths are preserved.

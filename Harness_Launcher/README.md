@@ -9,7 +9,7 @@ Select an independently installed harness, then an existing workspace, then **1 
 | [Pi](../Pi/README.md) | Portable provider and authenticated worker-control bridge |
 | [Codex CLI](../Codex/README.md) | Scoped Responses API inference; native sandbox, approvals and execution remain Codex-owned |
 
-Codex Desktop and other detected harness integrations remain unqualified. Use the actual bound Jack endpoint and verify runtime identity.
+Codex Desktop is not independently qualified. OpenCode, JanAI Desktop/CLI and Odysseus (PewDiePie harness) are development targets, not qualified Main integrations. See [Compatibility](../Documentation/COMPATIBILITY.md). Use the actual bound Jack endpoint and verify runtime identity.
 
 This is the single documentation entrance for harness integrations. Existing `Pi/` and `Codex/` implementation paths remain unchanged for compatibility and security. There is no second copy of either implementation.
 
