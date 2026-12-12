@@ -89,11 +89,11 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
                 assert "thinking_budget" not in wire["chat_template_kwargs"]
                 if selected != "thorough":
-                    assert wire["messages"][0]["content"].startswith("You are Architect")
+                    assert wire["messages"][0]["content"].startswith(header + "\n\nYou are Architect")
                     assert k.CODER_PLANNER_THOROUGH_PREFIX not in str(wire["messages"])
                     assert wire["chat_template_kwargs"]["preserve_thinking"] is (selected != "flash")
                 else:
-                    assert wire["messages"][0]["content"].startswith(PREFIX)
+                    assert wire["messages"][0]["content"].startswith(header + "\n\n" + PREFIX)
                 assert k.STAGES["extended_reflection"].thinking is (selected == "thorough")
                 assert not k.STAGES["extended_reflection"].allow_tools
                 assert k.STAGES["extended_initial"].thinking is True
