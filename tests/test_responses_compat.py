@@ -458,3 +458,72 @@ def test_audit_linked_multimodal_output(kind, wrapped):
         {"type": "text", "text": "after"},
     ]}]
     assert json.dumps(output) == original
+
+
+@pytest.mark.parametrize("namespace", ["mcp__jack_inspector", "jack_inspector"])
+def test_managed_inspector_namespace_round_trip(namespace):
+    operations = ("list_directory", "find_files", "read_file", "search_file")
+    schema = {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"], "additionalProperties": False}
+    body = {
+        "input": "List the workspace",
+        "tools": [
+            {"type": "function", "name": "get_goal", "parameters": {"type": "object"}},
+            {"type": "namespace", "name": namespace, "tools": [
+                {"type": "function", "name": name, "parameters": schema}
+                for name in operations
+            ]},
+            {"type": "namespace", "name": "mcp__node_repl", "tools": [
+                {"type": "function", "name": "js", "parameters": {"type": "object"}}
+            ]},
+        ],
+    }
+    chat, kinds = compat._chat_body(body, managed_inspector=True)
+    assert [item["function"]["name"] for item in chat["tools"]] == [
+        "get_goal", *["mcp__jack_inspector__" + name for name in operations]]
+    assert chat["tools"][1]["function"]["parameters"] == schema
+    alias = "mcp__jack_inspector__list_directory"
+    call = {"id": "call-native", "function": {"name": alias, "arguments": '{"path":"C:\\\\Workspace"}'}}
+    item = compat._tool_item(call, kinds)
+    assert item["namespace"] == namespace and item["name"] == "list_directory"
+    assert item["call_id"] == call["id"] and item["arguments"] == call["function"]["arguments"]
+    chat2, _ = compat._chat_body({**body, "input": [
+        item, {"type": "function_call_output", "call_id": "call-native", "output": "[]"}
+    ]}, managed_inspector=True)
+    assert chat2["messages"][0]["tool_calls"][0]["function"] == call["function"]
+    assert chat2["messages"][1]["tool_call_id"] == call["id"]
+    normal, _ = compat._chat_body(body)
+    assert [item["function"]["name"] for item in normal["tools"]] == ["get_goal"]
+    forced, _ = compat._chat_body({**body, "tool_choice": {
+        "type": "function", "name": "list_directory", "namespace": namespace}},
+        managed_inspector=True)
+    assert forced["tool_choice"] == "required"
+    assert [item["function"]["name"] for item in forced["tools"]] == [alias]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_managed_inspector_namespace_collision_fails_closed(reverse):
+    schema = {"type": "object"}
+    definitions = [
+        {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+            {"type": "function", "name": "list_directory", "parameters": schema}]},
+        {"type": "function", "name": "mcp__jack_inspector__list_directory", "parameters": schema},
+    ]
+    if reverse:
+        definitions.reverse()
+    with pytest.raises(HTTPException, match="Ambiguous Inspector tool identity"):
+        compat._chat_body({"tools": definitions}, managed_inspector=True)
+
+
+def test_managed_inspector_missing_or_deferred_catalog_not_invented():
+    diagnostics = {}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+            {"type": "function", "name": "list_directory", "parameters": {"type": "object"},
+             "defer_loading": True},
+            {"type": "function", "name": "write_file", "parameters": {"type": "object"}},
+            {"type": "function", "name": "read_file"},
+        ]},
+    ]}, managed_inspector=True, diagnostics=diagnostics)
+    assert not kinds and "tools" not in chat
+    assert diagnostics["inspector_catalog_missing"] == 1

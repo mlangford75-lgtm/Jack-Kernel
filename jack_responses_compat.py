@@ -85,8 +85,24 @@ def _tool_output_content(value: Any) -> Any:
     return _text(value)
 
 
+# Only this startup-bound local service gains namespace compatibility here.
+# Do not promote an arbitrary namespace (including REPL or hosted services)
+# into previously unsupported local execution authority.
+_INSPECTOR_NAMESPACES = frozenset({"mcp__jack_inspector", "jack_inspector"})
+_INSPECTOR_OPERATIONS = frozenset({"list_directory", "find_files", "read_file", "search_file"})
+_INSPECTOR_PREFIX = "mcp__jack_inspector__"
+
+
+def _inspector_namespace_alias(namespace: Any, name: Any) -> Optional[str]:
+    if (isinstance(namespace, str) and namespace in _INSPECTOR_NAMESPACES
+            and isinstance(name, str) and name in _INSPECTOR_OPERATIONS):
+        return _INSPECTOR_PREFIX + name
+    return None
+
+
 def _tools(
     value: Any, *, workspace_locked: bool = False,
+    managed_inspector: bool = False, diagnostics: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
@@ -96,6 +112,35 @@ def _tools(
         if not isinstance(tool, dict):
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
+        if typ == "namespace":
+            if diagnostics is not None:
+                diagnostics["namespace_definitions"] = diagnostics.get("namespace_definitions", 0) + 1
+            members = tool.get("tools")
+            if not (managed_inspector and name in _INSPECTOR_NAMESPACES and isinstance(members, list)):
+                continue
+            for member in members:
+                if not isinstance(member, dict) or member.get("type") != "function":
+                    continue
+                alias = _inspector_namespace_alias(name, member.get("name"))
+                params = member.get("parameters")
+                # Do not invent a schema or load tools that the native client
+                # has marked deferred. Only direct, advertised functions.
+                if alias is None or not isinstance(params, dict) or member.get("defer_loading") is True:
+                    continue
+                if alias in kinds:
+                    raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
+                out.append({"type": "function", "function": {
+                    "name": alias, "description": str(member.get("description") or ""),
+                    "parameters": params,
+                }})
+                # Request-local reversible mapping, never a model-supplied
+                # namespace or an implicit tool grant.
+                kinds[alias] = "namespace:" + name
+                if diagnostics is not None:
+                    diagnostics["inspector_namespace_functions"] = diagnostics.get("inspector_namespace_functions", 0) + 1
+            continue
+        if managed_inspector and name.startswith(_INSPECTOR_PREFIX) and name in kinds:
+            raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
         description = str(tool.get("description") or "")
         # Operational assistance is descriptive only, never execution authority.
         # Do not infer a shell from Jack's host or invent native tools.
@@ -169,6 +214,7 @@ def _tools(
 
 def _messages(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+    managed_inspector: bool = False,
 ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
@@ -209,6 +255,10 @@ def _messages(
         elif typ in {"function_call", "custom_tool_call"}:
             call_id = str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}")
             name = str(item.get("name") or "")
+            if managed_inspector and typ == "function_call":
+                alias = _inspector_namespace_alias(item.get("namespace"), name)
+                if alias is not None:
+                    name = alias
             args = item.get("arguments", "{}") if typ == "function_call" else json.dumps({"input": str(item.get("input") or "")}, separators=(",", ":"))
             if not isinstance(args, str):
                 args = json.dumps(args, separators=(",", ":"))
@@ -255,10 +305,15 @@ def _choice(value: Any) -> Any:
 def _chat_body(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
     workspace_locked: bool = False,
+    managed_inspector: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked)
+    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked,
+                          managed_inspector=managed_inspector, diagnostics=diagnostics)
+    if managed_inspector and diagnostics is not None:
+        if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
+            diagnostics["inspector_catalog_missing"] = 1
     chat: Dict[str, Any] = {
-        "messages": _messages(body, diagnostics=diagnostics),
+        "messages": _messages(body, diagnostics=diagnostics, managed_inspector=managed_inspector),
         "stream": bool(body.get("stream", False)),
     }
     if diagnostics is not None and body.get("previous_response_id"):
@@ -279,7 +334,13 @@ def _chat_body(
         ):
             requested_type = str(requested_choice["type"])
             requested_name = str(requested_choice["name"])
-            if kinds.get(requested_name) != requested_type:
+            expected_kind = requested_type
+            if managed_inspector and requested_type == "function":
+                namespace = requested_choice.get("namespace")
+                alias = _inspector_namespace_alias(namespace, requested_name)
+                if alias is not None:
+                    requested_name, expected_kind = alias, "namespace:" + namespace
+            if kinds.get(requested_name) != expected_kind:
                 raise HTTPException(status_code=400, detail="Responses named tool_choice does not match an available tool")
             selected = [
                 tool for tool in tools
@@ -319,7 +380,16 @@ def _tool_item(call: Dict[str, Any], kinds: Dict[str, str]) -> Dict[str, Any]:
         except Exception:
             pass
         return {"id": f"ctc_{uuid.uuid4().hex}", "type": "custom_tool_call", "call_id": call_id, "name": name, "input": raw, "status": "completed"}
-    return {"id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "call_id": call_id, "name": name, "arguments": args, "status": "completed"}
+    item = {"id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "call_id": call_id, "name": name, "arguments": args, "status": "completed"}
+    kind = kinds.get(name, "")
+    if kind.startswith("namespace:"):
+        namespace = kind.removeprefix("namespace:")
+        operation = name.removeprefix(_INSPECTOR_PREFIX)
+        if _inspector_namespace_alias(namespace, operation) != name:
+            raise HTTPException(status_code=502, detail="Invalid Inspector namespace projection")
+        item["namespace"] = namespace
+        item["name"] = operation
+    return item
 
 
 def _sse(kind: str, data: Dict[str, Any]) -> bytes:
@@ -564,6 +634,7 @@ def register(jk: Any) -> None:
         chat, kinds = _chat_body(
             body, diagnostics=diagnostics,
             workspace_locked=bool(getattr(active_policy, "workspace_enabled", False)),
+            managed_inspector=bool(getattr(jk, "_inspector_local_mcp_enabled", lambda: False)()),
         )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.
