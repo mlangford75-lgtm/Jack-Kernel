@@ -1497,3 +1497,60 @@ def test_audit_executor_wire_prefix_stable_after_inspection_and_execution(monkey
     assert resumed[-1]["role"] == "tool"
     assert resumed[-1]["tool_call_id"] == "executor-read"
     assert h == original
+
+
+@pytest.mark.parametrize("level,profile,planner", [
+    ("Local Agentic (Preserve Thinking)", "balanced", "thorough"),
+    ("Local Agentic (Preserve Thinking)", "thorough", "thorough"),
+    ("inspector", "balanced", "thorough"),
+    ("inspector", "thorough", "thorough"),
+    ("Local Agentic (Preserve Thinking)", "coder", "flash"),
+    ("Local Agentic (Preserve Thinking)", "coder", "balanced"),
+    ("Local Agentic (Preserve Thinking)", "coder", "thorough"),
+])
+def test_historical_memory_chronological_projection(monkeypatch, tmp_path, level, profile, planner):
+    import copy
+    k = load(monkeypatch, tmp_path, profile=profile, planner=planner, reasoning_level=level)
+    # Old opt-in switches must not move memory into the leading system prefix.
+    monkeypatch.setattr(k, "AGENTIC_MEMORY_DATA_CHANNEL", True)
+    monkeypatch.setattr(k, "AGENTIC_HISTORICAL_MEMORY_LABELS", False)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    stage = k.STAGES["extended_initial"]
+
+    def completed(n):
+        work_id = "jack-turn-" + str(n) * 32
+        return [
+            {"role": "user", "content": f"Task {n}", "_jack_forensic_turn_id": work_id},
+            {"role": "assistant", "content": f"Unique prior working fact {n}",
+             "_jack_agentic_projected_kind": "M", "_jack_forensic_role": "M",
+             "_jack_forensic_turn_id": work_id},
+            {"role": "assistant", "content": f"Exact frozen answer {n}",
+             "_jack_agentic_projected_kind": "A1", "_jack_forensic_role": "A1",
+             "_jack_forensic_turn_id": work_id},
+        ]
+
+    def wire(history):
+        saved = copy.deepcopy(history)
+        result = backend._stage_messages_for_profile(history, stage)
+        assert history == saved
+        return result
+
+    first = completed(1) + [{"role": "user", "content": "Task 2"}]
+    initial = wire(first)
+    assert [m["role"] for m in initial] == ["user", "assistant", "assistant", "user"]
+    assert initial[1]["content"].startswith(k.AGENTIC_HISTORICAL_MEMORY_VIEW_HEADER)
+    assert "Unique prior working fact 1" in initial[1]["content"]
+    assert "do not imitate" in initial[1]["content"]
+    assert initial[2]["content"] == "Exact frozen answer 1"
+    call = {"id": "read-2", "type": "function", "function": {
+        "name": "read", "arguments": '{"path":"test.txt"}'}}
+    tail = [{"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "read-2", "content": "Current evidence"}]
+    assert wire(first + tail) == initial + tail
+
+    later = wire(completed(1) + completed(2) + [{"role": "user", "content": "Task 3"}])
+    assert later[:len(initial)] == initial
+    assert "Unique prior working fact 2" in later[4]["content"]
+    assert later[5]["content"] == "Exact frozen answer 2"
+    assert later[-1]["content"] == "Task 3"
+    assert not any(m["role"] == "system" for m in later)
