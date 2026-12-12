@@ -353,7 +353,7 @@ export function restoreToolResultImages(messages, results) {
 export default async function (pi) {
   let activeRuntimeBinding = null;
   let managedProviderReady = false;
-  let coderInspectionEnabled = false;
+  let nativeInspectionEnabled = false;
   const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
@@ -380,7 +380,10 @@ export default async function (pi) {
         activeRuntimeBinding = null;
       }
       const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
-      coderInspectionEnabled = health?.runtime_identity?.stage_controls?.coder_planner?.allow_tools === true;
+      const identity = health?.runtime_identity;
+      nativeInspectionEnabled = identity?.stage_controls?.coder_planner?.allow_tools === true ||
+        (identity?.reasoning_profile === "inspector" &&
+         identity?.stage_controls?.extended_initial?.allow_tools === true);
       const runtimeId = String(health?.runtime_id || "");
       const laneId = String(health?.lane_id || "");
       if (!laneId) {
@@ -404,7 +407,7 @@ export default async function (pi) {
     } catch (error) {
       if (!verifiedSameBinding) {
         activeRuntimeBinding = null;
-        coderInspectionEnabled = false;
+        nativeInspectionEnabled = false;
       }
       if (MANAGED_LOCAL) {
         console.error("[jack-kernel] Managed runtime or model metadata unavailable.");
@@ -939,9 +942,10 @@ export default async function (pi) {
   });
 
   // Use Pi's registered native inspection tools, not fabricated schemas.
-  // The Kernel selects the read-only subset for Architect and retains the
-  // existing admission policy for every invocation.
-  function reconcileCoderInspectionTools(ctx) {
+  // Architect and Inspector need the native inspection catalog even when
+  // Pi defaults to read/bash/edit/write. Jack still projects stage authority
+  // and enforces its existing admission policy for every invocation.
+  function reconcileNativeInspectionTools(ctx) {
     if (typeof pi.getAllTools !== "function" ||
         typeof pi.getActiveTools !== "function" ||
         typeof pi.setActiveTools !== "function") return;
@@ -951,7 +955,7 @@ export default async function (pi) {
     const registered = pi.getAllTools();
     if (!Array.isArray(active) || !Array.isArray(registered)) return;
     const next = new Set(active);
-    if (provider === PROVIDER_NAME && coderInspectionEnabled) {
+    if (provider === PROVIDER_NAME && nativeInspectionEnabled) {
       for (const name of ["read", "ls", "find", "grep"]) {
         const matches = registered.filter((entry) => entry?.name === name);
         if (matches.length !== 1) continue;
@@ -978,7 +982,7 @@ export default async function (pi) {
     const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
     refreshedThisTurn = false;
     await syncProvider();
-    reconcileCoderInspectionTools(ctx);
+    reconcileNativeInspectionTools(ctx);
     return nativeEditPrompt;
   });
   pi.on("message_end", async (event) => {
