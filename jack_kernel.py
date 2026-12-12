@@ -7044,6 +7044,120 @@ _KERNEL_TOOL_HINTS = {
 }
 
 
+# Role guidance supplements, rather than replaces, each cognitive contract.
+# Only host-selected stages choose roles. Hints never grant tool authority.
+_KERNEL_ROLE_PURPOSES = {
+    "agentic": "Investigate, carry out authorized work and verify outcomes",
+    "inspector": "Gather and explain evidence without local mutation",
+    "architect": "Investigate dependencies and design an actionable plan for Coder",
+    "coder": "Implement the request, test behavior and verify functional correctness",
+    "one_shot": "Complete and verify the single task before the session resets",
+    "debugger": "Isolate one credible defect, substantiate it and report repair guidance",
+    "synthesis": "Evaluate prior analysis, execute authorized work and verify the final result",
+    "thesis": "Develop the initial analysis using relevant evidence",
+    "antithesis": "Challenge material assumptions using relevant evidence",
+    "native": "Fulfill the user request using relevant evidence and authorized tools",
+}
+
+# Exact known identifiers share capability categories. Preserve the base hint
+# when a role has no meaningful specialization, and never infer unknown tools.
+_KERNEL_ROLE_TOOL_GROUPS = {
+    "read": ("read", "read_file", "mcp__jack_inspector__read_file"),
+    "list": ("ls", "list_directory", "list_dir", "mcp__jack_inspector__list_directory"),
+    "find": ("find", "glob", "find_files", "mcp__jack_inspector__find_files"),
+    "search": ("grep", "search_file", "mcp__jack_inspector__search_file"),
+    "metadata": ("stat", "file_metadata", "mcp__jack_inspector__file_metadata"),
+    "image": ("view_image", "screenshot"),
+    "command": ("bash", "shell", "exec_command"),
+    "write": ("write", "write_file"),
+    "edit": ("edit", "apply_patch"),
+}
+
+_KERNEL_ROLE_TOOL_OVERRIDES = {
+    "agentic": {
+        "read": "Inspect relevant content",
+        "list": "Locate relevant objects and workspace structure",
+        "search": "Locate evidence and references",
+        "command": "Run authorized actions or verification",
+    },
+    "inspector": {
+        "read": "Examine existing content",
+        "search": "Locate relevant evidence in files",
+        "metadata": "Inspect object type, size and timestamps",
+        "image": "Examine visual evidence",
+    },
+    "architect": {
+        "read": "Understand existing implementation and dependencies",
+        "list": "Understand project structure",
+        "find": "Locate relevant components",
+        "search": "Locate definitions, dependencies and references",
+        "metadata": "Establish relevant filesystem facts",
+        "image": "Inspect visual requirements or evidence",
+    },
+    "coder": {
+        "read": "Inspect implementation and relevant evidence",
+        "list": "Locate implementation targets",
+        "find": "Locate implementation and test files",
+        "search": "Locate definitions, callers and tests",
+        "image": "Inspect visual behavior and requirements",
+        "command": "Execute authorized work, tests and verification",
+        "write": "Create or replace required artifacts",
+        "edit": "Implement and correct targeted changes",
+    },
+    "debugger": {
+        "read": "Inspect suspect code and diagnostic evidence",
+        "list": "Understand the affected project structure",
+        "find": "Locate relevant source and tests",
+        "search": "Trace defects, callers and dependencies",
+        "metadata": "Inspect relevant filesystem evidence",
+        "image": "Examine visual symptoms",
+        "command": "Run non-mutating diagnostics only",
+    },
+}
+
+_KERNEL_TOOL_GROUP_BY_NAME = {
+    name: group for group, names in _KERNEL_ROLE_TOOL_GROUPS.items() for name in names
+}
+
+
+def _kernel_message_role(profile: StageProfile) -> str:
+    """Resolve from the active host stage, not caller text or tool descriptions."""
+    if profile.name == "Agentic Coder Planner" and AGENTIC_CODER_MODE:
+        return "architect"
+    if profile.name == "Agentic native pass 1":
+        if _inspector_enabled():
+            return "inspector"
+        if _one_shot_max_enabled():
+            return "one_shot"
+        if AGENTIC_CODER_MODE:
+            return "coder"
+        return "agentic"
+    if profile.name.startswith("Code Debugging Pass "):
+        return "debugger"
+    if profile.name in {"Deep Research Synthesis pass 3", "Deep Reasoning Synthesis pass 3"}:
+        return "synthesis"
+    if profile.name == "Deep Reasoning Thesis pass 1":
+        return "thesis"
+    if profile.name == "Deep Reasoning Antithesis pass 2":
+        return "antithesis"
+    return "native"
+
+
+def _kernel_message_tool_hint(name: str, role: str) -> Optional[str]:
+    base = _KERNEL_TOOL_HINTS.get(name)
+    if base is None:
+        return None
+    if role == "inspector" and name == "memory":
+        return "View or search memory only"
+    # Preserve operational precision for managed byte-page and immediate-glob
+    # tools, whose semantics are intentionally narrower than native tools.
+    if name.startswith("mcp__jack_inspector__"):
+        return base
+    group = _KERNEL_TOOL_GROUP_BY_NAME.get(name)
+    hint_role = "coder" if role in {"one_shot", "synthesis"} else role
+    return _KERNEL_ROLE_TOOL_OVERRIDES.get(hint_role, {}).get(group, base)
+
+
 def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
     """Stable host mode/tool synopsis of the actual backend request, not authority."""
     inspector = _inspector_enabled()
@@ -7068,6 +7182,8 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
     # contract. Do not give a memory-only stage user-answer instructions.
     if not profile.allow_tools:
         return "\n".join(lines + ["Tools: none in this stage."])
+    role = _kernel_message_role(profile)
+    lines.append("Role: " + _KERNEL_ROLE_PURPOSES[role] + ".")
     if inspector:
         lines.append(
             "Authority: Local filesystem mutation and general-purpose local command execution are unavailable. "
@@ -7078,6 +7194,8 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         )
     elif planner:
         lines.append("Authority: Read-only investigation and design; Coder owns implementation and the final answer.")
+    elif role == "debugger":
+        lines.append("Authority: Report-only; do not mutate project files. Any available command tools are for non-mutating diagnostics only.")
     else:
         lines.append("Authority: Use tools within existing Jack and harness permissions.")
     if _RUNTIME_PATH_POLICY is not None:
@@ -7107,9 +7225,7 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         lines.append("Tools (use actual schemas; names are catalog data):")
         other = []
         for name in sorted(names):
-            hint = _KERNEL_TOOL_HINTS.get(name)
-            if inspector and name == "memory":
-                hint = "View or search memory only"
+            hint = _kernel_message_tool_hint(name, role)
             if hint is None:
                 other.append(display(name))
             else:
