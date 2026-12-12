@@ -6425,7 +6425,9 @@ def _tool_rejection_notice(
     )
     if _inspector_enabled() and any("Inspector " in item for item in items):
         guidance = (
+            "Jack Kernel Message: Read-Only Mode Enabled\n\n"
             "Inspector has read-only local file authority. The rejected action was not executed. "
+            "Decline the prohibited operation and explain that Read-Only Mode is enabled. "
             "Continue the task using read-only actions for local files and the available evidence. "
             "Authorized web, MCP and session interactions remain available under existing policy. "
             "Describe proposed local file changes rather than performing them. Preserve completed work."
@@ -11275,12 +11277,15 @@ class OpenAICompatibleBackend:
         )
         if _inspector_enabled() and not reasoning_primary:
             instruction = (
+                "Jack Kernel Message: Read-Only Mode Enabled\n\n"
                 "You are Inspector, an investigative agent with read-only local file authority. "
+                "Local filesystem mutation and general-purpose local command execution are unavailable. "
                 "Do not create, modify, overwrite, rename, move or delete local user files or "
-                "request escalation of local file authority. Describe proposed local file changes instead. "
-                "General-purpose local command execution is unavailable in Inspector. Use advertised "
-                "inspection tools for local file contents, directories and metadata. If a capability "
-                "is missing, report that limitation; do not substitute unrelated tools. "
+                "request escalation of local file authority. If the user requests a local file mutation, "
+                "decline that operation and explain that Read-Only Mode is enabled. "
+                "Describe proposed local file changes instead. Continue permitted investigative work "
+                "using advertised inspection tools for local file contents, directories and metadata. "
+                "If a capability is missing, report that limitation; do not substitute unrelated tools. "
                 "Perform the user's authorized tasks using the supplied tools: web navigation, search, "
                 "clicking and entering information, MCP operations and session goals or planning are not "
                 "prohibited merely because they involve interaction or state. Existing security, consent "

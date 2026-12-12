@@ -10,7 +10,7 @@ Inspector is an Agentic-derived agent with read-only local file authority. It an
 
 Select **3 — Agents → 9 — Inspector**, then a profile. The server uses `JACK_REASONING_LEVEL=inspector` and `JACK_AGENTIC_PROFILE=flash|balanced|thorough`. Translated and Coder are not Inspector profiles.
 
-Inspector removes known native local mutation and general execution tools from the advertised catalog. The remaining native definitions pass through unchanged. The same restriction is checked before tool release and cooperating executor admission. The model is directed to use tools for read-only actions and not change the local machine.
+Inspector removes known native local mutation and general execution tools from the advertised catalog. The remaining native definitions pass through unchanged. The same restriction is checked before tool release and cooperating executor admission. The shared model-facing Stage 1 system instruction explicitly begins with `Jack Kernel Message: Read-Only Mode Enabled`, instructs the model to decline local mutation requests, and preserves permitted investigation, web, MCP and session interactions. Existing rejection guidance reinforces the same message.
 
 | Harness | Examples retained | Examples withheld |
 | --- | --- | --- |

@@ -120,6 +120,8 @@ def test_inspector_catalog_and_mixed_release(monkeypatch, tmp_path):
     assert len(errors) == 3
     assert not (tmp_path / "changed.txt").exists()
     notice = k._tool_rejection_notice(errors, k.STAGES["extended_initial"].name)
+    assert "Jack Kernel Message: Read-Only Mode Enabled" in notice["content"]
+    assert "Decline the prohibited operation" in notice["content"]
     assert "Continue the task using read-only actions" in notice["content"]
     assert "rejected before execution" in notice["content"]
 
@@ -289,3 +291,23 @@ def test_managed_local_inspection_rejects_unbound_execution(monkeypatch, tmp_pat
     with pytest.raises(k.HTTPException) as exc:
         asyncio.run(k._inspector_local_pending_execute("list_directory", {"path": str(tmp_path.resolve())}))
     assert exc.value.status_code == 409
+
+
+def test_inspector_mode_directive_on_shared_request_builder(monkeypatch, tmp_path):
+    k = inspector(monkeypatch, tmp_path)
+    kernel = k.JackQwenKernel(None, k.CFG)
+    for streamed in (False, True):
+        for messages in ([{"role": "user", "content": "Rename file"}],
+                         [{"role": "user", "content": "Inspect file"},
+                          {"role": "assistant", "content": "Inspection complete."},
+                          {"role": "user", "content": "Rename file"}]):
+            body, _ = kernel._build_stage_request(
+                model="test", messages=messages, secondary_system="",
+                profile=k.STAGES["extended_initial"], tools=[READ, WRITE],
+                tool_choice="auto", streamed=streamed)
+            prompt = body["messages"][0]["content"]
+            assert prompt.count("Jack Kernel Message: Read-Only Mode Enabled") == 1
+            assert "decline that operation" in prompt
+            assert "general-purpose local command execution are unavailable" in prompt
+            assert "MCP operations" in prompt
+            assert body["tools"] == [READ]
