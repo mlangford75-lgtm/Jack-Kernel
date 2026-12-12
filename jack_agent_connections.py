@@ -37,6 +37,7 @@ class LocalRuntime:
     port: int
     model: str
     context_window: int | None = None
+    reasoning_profile: str | None = None
 
 
 def _registered_codex_executable() -> str | None:
@@ -207,7 +208,9 @@ def verify_runtime(manifest: Mapping[str, Any], token: str) -> LocalRuntime:
     context = policy.get("context_length") if isinstance(policy, dict) else None
     if type(context) is not int or context <= 0:
         context = None
-    return LocalRuntime(runtime_id, lane_id, host, port, model, context)
+    profile = details.get("reasoning_profile") if isinstance(details, dict) else None
+    return LocalRuntime(runtime_id, lane_id, host, port, model, context,
+                        profile if isinstance(profile, str) else None)
 
 
 def _pi_environment(token: str) -> dict[str, str]:
@@ -377,6 +380,11 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         # Do not replace the user's existing exclude/include policy or map.
         # Codex applies shell_environment_policy.set after inherited variables.
         values.append('shell_environment_policy.set.JACK_CODEX_API_TOKEN=""')
+    if not isolated and runtime.reasoning_profile == "inspector":
+        # Initial native confinement is defense in depth. It is NOT proof
+        # of executor admission, effective sandbox state, or authority to
+        # re-expose arbitrary shell commands. Preserve ordinary web/MCP.
+        values.extend(['sandbox_mode="read-only"', 'approval_policy="never"'])
     if type(runtime.context_window) is int and runtime.context_window > 0:
         values.append("model_context_window=" + str(runtime.context_window))
     return [arg for value in values for arg in ("-c", value)]
@@ -563,8 +571,9 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
 
     Preserve the normal Codex home, settings, plugins, MCP and history.
     Only connection metadata is temporary. Native sandbox and approvals remain
-    user-configured; CLI overrides pin initial inference to the verified Jack
-    endpoint. Qualification runners retain their separate isolated homes.
+    user-configured except that Inspector requests read-only and no escalation.
+    CLI overrides pin initial inference to the verified Jack endpoint.
+    Qualification runners retain their separate isolated homes.
     """
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
@@ -580,6 +589,10 @@ def launch_codex(installation: AgentInstallation, runtime: LocalRuntime,
         print("Codex connection: inference and represented-path checks only. "
               "Native executor admission is not qualified; Codex sandbox and approvals remain in charge.",
               flush=True)
+        if runtime.reasoning_profile == "inspector":
+            print("Inspector: requested native Codex read-only sandbox and no approval escalation. "
+                  "Effective execution confinement remains unqualified; Jack's existing tool restrictions remain active.",
+                  flush=True)
         native_command = command + overrides
         if os.name == "nt":
             native_command, env = _windows_codex_console(native_command, env)

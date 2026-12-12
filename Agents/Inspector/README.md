@@ -1,6 +1,6 @@
 # Inspector
 
-Inspector is an Agentic-derived read-only agent. It answers the user directly, using existing Agentic cognition and context management without granting model-initiated mutation or execution authority.
+Inspector is an Agentic-derived agent with read-only local file authority. It answers the user directly using existing Agentic cognition and context management. It must not create, modify, overwrite, rename, move or delete local user files. This is not a prohibition on authorized interaction: web navigation, form input, remote MCP operations, goals and session planning retain ordinary Jack security and consent policy. Indirect local file mutation remains prohibited.
 
 | Profile | Stage 1 | Stage 2 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Inspector should be able to read files, enumerate directories, discover paths an
 
 - Pi: the session-local Jack provider activates registered built-in read/ls/find/grep for Inspector, using authenticated runtime identity and positive tool origin. Jack still withholds general execution and mutation. Refresh stale installed provider extensions explicitly.
 - OpenCode: native read may enumerate directories; glob and grep provide discovery/search. Verify installed schemas, permissions and execution identity. Do not replace its native read tool with Pi semantics.
-- Codex: native dedicated inspection tools, if present, are preferred. The current scoped Responses connection is not a qualified executor-side adapter. If the installed catalog only offers general execution for filesystem inspection, qualification of a genuine read-only inspection adapter is required; do not expose unrestricted exec_command or rely on command spelling. A session-local registered MCP inspection adapter is one possible route, not implemented or qualified here.
+- Codex: the managed Inspector launcher now requests the native read-only sandbox and approval policy never using session-local overrides, preserving web/MCP and normal user configuration. This is requested configuration, not verified effective confinement. Native dedicated inspection tools, if present, remain preferred. The current scoped Responses connection is not a qualified executor-side adapter, so exec_command remains withheld pending positive installed-version qualification of confinement, escalation rejection and existing Jack path/credential protections. Do not infer authority from caller environment text, command spelling, or a requested sandbox setting. A genuine registered inspection adapter remains a fallback if native confinement cannot meet the contract.
 - Odysseus: qualify the installed native filesystem inspection catalog and the exact operation contracts of mixed-purpose browser, notes, tasks, and other tools before declaring support. Do not assume that every release has the same tool names or that a read-only label enforces authority.
 - Preserve existing goal/planning, clarification, web and MCP capabilities within their applicable host authority. A connector namespace or model-provided annotation is not a grant of local mutation authority.
 

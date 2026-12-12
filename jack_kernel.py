@@ -6380,9 +6380,10 @@ def _tool_rejection_notice(
     )
     if _inspector_enabled() and any("Inspector " in item for item in items):
         guidance = (
-            "Inspector is read-only. The rejected action was not executed. "
-            "Continue the task using read-only actions and the available evidence. "
-            "Describe proposed local changes rather than performing them. Preserve completed work."
+            "Inspector has read-only local file authority. The rejected action was not executed. "
+            "Continue the task using read-only actions for local files and the available evidence. "
+            "Authorized web, MCP and session interactions remain available under existing policy. "
+            "Describe proposed local file changes rather than performing them. Preserve completed work."
         )
     elif is_planner and (rejected_planner_mutation or any(
             "shell command is outside the inspection-only grammar" in item for item in items)):
@@ -11227,9 +11228,15 @@ class OpenAICompatibleBackend:
         )
         if _inspector_enabled() and not reasoning_primary:
             instruction = (
-                "You are Inspector, a read-only investigative agent. "
-                "Use the supplied tools for read-only actions. "
-                "Do not change the local machine. Describe or recommend local changes rather than performing them."
+                "You are Inspector, an investigative agent with read-only local file authority. "
+                "Do not create, modify, overwrite, rename, move or delete local user files or "
+                "request escalation of local file authority. Describe proposed local file changes instead. "
+                "Perform the user's authorized tasks using the supplied tools: web navigation, search, "
+                "clicking and entering information, MCP operations and session goals or planning are not "
+                "prohibited merely because they involve interaction or state. Existing security, consent "
+                "and tool authority still apply; do not use indirect tools to mutate protected local files. "
+                "Use the actual advertised tool capabilities. If an essential capability is unavailable, "
+                "report the limitation rather than repeatedly invoking unrelated tools or claiming success."
             )
             if not tools:
                 instruction += " Direct tool inspection is unavailable for this request; disclose this when relevant."

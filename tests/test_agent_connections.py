@@ -810,3 +810,25 @@ def test_windows_codex_console_missing_shell_is_explicit(monkeypatch):
     monkeypatch.setattr(connections.shutil, "which", lambda name: None)
     with pytest.raises(ValueError, match="PowerShell launcher is unavailable"):
         connections._windows_codex_console(["codex"], {})
+
+
+def test_codex_inspector_requests_native_read_only_without_disabling_web_mcp():
+    import dataclasses
+    import tomllib
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
+                                       reasoning_profile="inspector")
+    args = connections._codex_overrides(runtime, "jack_test", "test-token", isolated=False)
+    config = tomllib.loads("\n".join(args[1::2]))
+    assert config["sandbox_mode"] == "read-only"
+    assert config["approval_policy"] == "never"
+    assert "web_search" not in config and "features" not in config
+    assert "mcp_servers" not in config
+    assert config["shell_environment_policy"]["set"]["JACK_CODEX_API_TOKEN"] == ""
+    for profile in (None, "agentic", "coder"):
+        ordinary = dataclasses.replace(runtime, reasoning_profile=profile)
+        config = tomllib.loads("\n".join(connections._codex_overrides(
+            ordinary, "jack_test", "", isolated=False)[1::2]))
+        assert "sandbox_mode" not in config and "approval_policy" not in config
+    isolated = tomllib.loads("\n".join(connections._codex_overrides(
+        runtime, "jack_test", "", isolated=True)[1::2]))
+    assert "sandbox_mode" not in isolated and "approval_policy" not in isolated
