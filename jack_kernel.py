@@ -10456,12 +10456,6 @@ class OpenAICompatibleBackend:
         )
         prepared: List[Dict[str, Any]] = []
         historical_data_entries: List[Dict[str, Any]] = []
-        # Coder consumes authenticated earlier memory as historical source data,
-        # not as an assistant-answer demonstration. Keep the existing opt-in
-        # behavior for other profiles and leave the retrospective unchanged.
-        memory_data_channel = AGENTIC_MEMORY_DATA_CHANNEL or (
-            AGENTIC_CODER_MODE and profile.name == "Agentic native pass 1"
-        )
         previous_user_number = 0
         previous_user_index: Optional[int] = None
         owned_stage1 = (
@@ -10530,7 +10524,7 @@ class OpenAICompatibleBackend:
                 # Experiment: label EVERY authenticated historical M, including
                 # an unchanged simple memory. The existing baseline projection
                 # and all canonical artifacts remain byte-for-byte unchanged.
-                if memory_data_channel:
+                if AGENTIC_MEMORY_DATA_CHANNEL:
                     # Structured provenance in the capsule replaces text labels.
                     # Do not add the legacy label to the model's memory_text.
                     pass
@@ -10641,7 +10635,7 @@ class OpenAICompatibleBackend:
                 and item.get("_jack_forensic_turn_id")
                 and item.get("_jack_forensic_role") in {"M", "A1"}
                 and isinstance(item.get("content"), str)
-                and not (memory_data_channel and historical_kind == "M")
+                and not (AGENTIC_MEMORY_DATA_CHANNEL and historical_kind == "M")
             ):
                 # Only model-facing projection is labeled. Frozen A1 and user
                 # artifacts remain byte-exact in transport and the forensic DB.
@@ -10700,7 +10694,7 @@ class OpenAICompatibleBackend:
                 item.pop("reasoning_content", None)
                 item.pop("reasoning", None)
                 item.pop("thinking", None)
-            if memory_data_channel and historical_kind == "M":
+            if AGENTIC_MEMORY_DATA_CHANNEL and historical_kind == "M":
                 # Only authenticated M/A1 projections can reach this branch.
                 # Keep ambiguous/unpaired material in its previous representation
                 # instead of discarding a single character of useful knowledge.
