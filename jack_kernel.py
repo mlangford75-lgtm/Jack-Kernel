@@ -19325,7 +19325,8 @@ async def jack_tool_evidence(tool_call_id: str, request: Request) -> Dict[str, A
 
 
 
-def _inspector_local_tool_definitions():
+def _inspector_local_tool_definitions(*, qualified=False):
+    """One schema registry; flat-name clients receive the exact kernel identity."""
     definitions = []
     for name, (description, extra) in _INSPECTOR_LOCAL_SPECS.items():
         props = {"path": {"type": "string", "description": "Known authorized file or directory path"}}
@@ -19333,7 +19334,16 @@ def _inspector_local_tool_definitions():
             props["offset"] = {"type": "integer", "minimum": 0}
         if extra:
             props[extra] = {"type": "string"}
-        definitions.append({"name": name, "description": description,
+        if qualified and name == "list_directory":
+            # The selected workspace is a discovery hint, not a path grant.
+            # Absolute targets avoid reliance on a desktop client's unknown CWD.
+            props["path"]["description"] += (
+                ". Configured inspection workspace: " +
+                json.dumps(_INSPECTOR_LOCAL_WORKSPACE, ensure_ascii=False) +
+                ". Use this absolute directory when asked about the workspace."
+            )
+        definitions.append({"name": _INSPECTOR_LOCAL_PREFIX + name if qualified else name,
+                            "description": description,
                             "inputSchema": {"type": "object", "properties": props,
                                             "required": ["path", extra] if extra else ["path"],
                                             "additionalProperties": False},
@@ -19675,7 +19685,18 @@ async def _inspector_local_pending_execute(name, args):
 
 @APP.post("/jack/inspector/mcp")
 async def jack_inspector_mcp(request: Request):
-    """Stateless legacy Streamable HTTP MCP, local managed Inspector only."""
+    """Unqualified operations for existing namespacing clients and Pi."""
+    return await _jack_inspector_mcp(request, qualified=False)
+
+
+@APP.post("/jack/inspector/qualified/mcp")
+async def jack_inspector_qualified_mcp(request: Request):
+    """Exact canonical names for flat-name clients such as Jan Desktop."""
+    return await _jack_inspector_mcp(request, qualified=True)
+
+
+async def _jack_inspector_mcp(request: Request, *, qualified: bool):
+    """Shared stateless Streamable HTTP transport; one authority/execution path."""
     from starlette.responses import Response
     if (not _inspector_local_mcp_enabled() or request.client is None
             or request.client.host not in {"127.0.0.1", "::1"} or request.headers.get("origin")):
@@ -19701,10 +19722,19 @@ async def jack_inspector_mcp(request: Request):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": _inspector_local_tool_definitions()}
+        result = {"tools": _inspector_local_tool_definitions(qualified=qualified)}
     elif method == "tools/call":
         try:
-            data = await _inspector_local_pending_execute(params.get("name"), params.get("arguments"))
+            name = params.get("name")
+            if qualified:
+                # No alias guessing, suffix matching or caller-supplied namespace
+                # promotion. Only the fixed, startup-bound canonical identifiers.
+                if not isinstance(name, str) or not name.startswith(_INSPECTOR_LOCAL_PREFIX):
+                    raise HTTPException(status_code=400, detail="Invalid inspection tool identity")
+                name = name[len(_INSPECTOR_LOCAL_PREFIX):]
+            if not isinstance(name, str) or name not in _INSPECTOR_LOCAL_SPECS:
+                raise HTTPException(status_code=400, detail="Invalid inspection tool identity")
+            data = await _inspector_local_pending_execute(name, params.get("arguments"))
             result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
         except HTTPException:
             result = {"isError": True, "content": [{"type": "text", "text": "Jack inspection denied or no unique pending call. Do not bypass restrictions."}]}

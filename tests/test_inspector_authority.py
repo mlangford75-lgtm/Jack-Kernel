@@ -407,3 +407,73 @@ def test_role_tool_hints_are_bounded_by_native_identity_and_schema(monkeypatch, 
     assert k._kernel_message_tool_hint("memory", "inspector") == "View or search memory only"
     assert k._kernel_message_tool_hint("bash", "one_shot") == k._kernel_message_tool_hint("bash", "coder")
     assert k._kernel_message_tool_hint("edit", "synthesis") == k._kernel_message_tool_hint("edit", "coder")
+
+
+def test_qualified_inspector_mcp_reuses_authority_and_exact_tool_names(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    monkeypatch.setenv("JACK_API_KEY", "fixture-jan-connection-key")
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+
+    def request(method, params=None, *, host="127.0.0.1",
+                token="fixture-jan-connection-key", origin=None):
+        headers = {"authorization": "Bearer " + token}
+        if origin is not None:
+            headers["origin"] = origin
+
+        async def body():
+            return {"jsonrpc": "2.0", "id": 1, "method": method,
+                    "params": params or {}}
+        return SimpleNamespace(client=SimpleNamespace(host=host), headers=headers, json=body)
+
+    legacy = asyncio.run(k.jack_inspector_mcp(request("tools/list")))["result"]["tools"]
+    flat = asyncio.run(k.jack_inspector_qualified_mcp(request("tools/list")))["result"]["tools"]
+    assert len(legacy) == len(flat) == 5
+    for original, qualified in zip(legacy, flat):
+        name = qualified["name"]
+        assert name == k._INSPECTOR_LOCAL_PREFIX + original["name"]
+        assert qualified["annotations"] == original["annotations"]
+        expected_schema = json.loads(json.dumps(original["inputSchema"]))
+        if original["name"] == "list_directory":
+            assert str(tmp_path.resolve()) in qualified["inputSchema"]["properties"]["path"]["description"].replace("\\\\", "\\")
+            expected_schema["properties"]["path"]["description"] = qualified["inputSchema"]["properties"]["path"]["description"]
+        assert qualified["inputSchema"] == expected_schema
+    projected = [{"type": "function", "function": {
+        "name": entry["name"], "description": entry["description"],
+        "parameters": entry["inputSchema"]}} for entry in flat]
+    assert k._inspector_project_tools(projected, "auto") == (projected, "auto")
+    args = {"path": str(tmp_path.resolve())}
+    # Neither view is an independent read API: a released call is required.
+    denied = asyncio.run(k.jack_inspector_qualified_mcp(request("tools/call", {
+        "name": k._INSPECTOR_LOCAL_PREFIX + "list_directory", "arguments": args})))
+    assert denied["result"]["isError"] is True
+    calls = []
+
+    async def admitted(name, supplied_args):
+        calls.append((name, supplied_args))
+        return {"entries": ["fixture.txt"]}
+
+    monkeypatch.setattr(k, "_inspector_local_pending_execute", admitted)
+    for handler, name in ((k.jack_inspector_mcp, "list_directory"),
+                          (k.jack_inspector_qualified_mcp, k._INSPECTOR_LOCAL_PREFIX + "list_directory")):
+        result = asyncio.run(handler(request("tools/call", {"name": name, "arguments": args})))
+        assert json.loads(result["result"]["content"][0]["text"]) == {"entries": ["fixture.txt"]}
+    assert calls == [("list_directory", args), ("list_directory", args)]
+    for wrong in ("list_directory", "mcp__other__list_directory",
+                  k._INSPECTOR_LOCAL_PREFIX + "write_file",
+                  k._INSPECTOR_LOCAL_PREFIX + k._INSPECTOR_LOCAL_PREFIX + "list_directory"):
+        result = asyncio.run(k.jack_inspector_qualified_mcp(request("tools/call", {
+            "name": wrong, "arguments": args})))
+        assert result["result"]["isError"] is True
+    assert len(calls) == 2
+    for kwargs, status in (({"host": "192.0.2.1"}, 404),
+                           ({"origin": "https://example.invalid"}, 404),
+                           ({"token": "wrong"}, 401)):
+        with pytest.raises(k.HTTPException) as exc:
+            asyncio.run(k.jack_inspector_qualified_mcp(request("tools/list", **kwargs)))
+        assert exc.value.status_code == status
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: False)
+    with pytest.raises(k.HTTPException) as exc:
+        asyncio.run(k.jack_inspector_qualified_mcp(request("tools/list")))
+    assert exc.value.status_code == 404
