@@ -10499,6 +10499,12 @@ class OpenAICompatibleBackend:
         )
         prepared: List[Dict[str, Any]] = []
         historical_data_entries: List[Dict[str, Any]] = []
+        # Keep completed working memory at its original chronological position.
+        # Do not move changing historical data into the leading system prefix.
+        chronological_memory = (
+            AGENTIC_BALANCED_MODE or AGENTIC_THOROUGH_MODE or AGENTIC_CODER_MODE
+        ) and not _one_shot_max_enabled()
+        memory_data_channel = AGENTIC_MEMORY_DATA_CHANNEL and not chronological_memory
         previous_user_number = 0
         previous_user_index: Optional[int] = None
         owned_stage1 = (
@@ -10567,9 +10573,18 @@ class OpenAICompatibleBackend:
                 # Experiment: label EVERY authenticated historical M, including
                 # an unchanged simple memory. The existing baseline projection
                 # and all canonical artifacts remain byte-for-byte unchanged.
-                if AGENTIC_MEMORY_DATA_CHANNEL:
-                    # Structured provenance in the capsule replaces text labels.
-                    # Do not add the legacy label to the model's memory_text.
+                if chronological_memory:
+                    # A historical assistant-role carrier is required by existing
+                    # chat templates; its content is explicitly source data.
+                    # Preserve the existing M/A1 order and canonical artifacts.
+                    historical_memory_view = (
+                        AGENTIC_HISTORICAL_MEMORY_VIEW_HEADER
+                        + "Use relevant facts; do not imitate the wording or format of this memory.\n"
+                        + historical_memory_view
+                        + "\n[End Jack historical working knowledge]"
+                    )
+                elif memory_data_channel:
+                    # Legacy opt-in presentation for other profiles only.
                     pass
                 elif AGENTIC_HISTORICAL_MEMORY_LABELS:
                     historical_memory_view = (
@@ -10678,7 +10693,7 @@ class OpenAICompatibleBackend:
                 and item.get("_jack_forensic_turn_id")
                 and item.get("_jack_forensic_role") in {"M", "A1"}
                 and isinstance(item.get("content"), str)
-                and not (AGENTIC_MEMORY_DATA_CHANNEL and historical_kind == "M")
+                and not (memory_data_channel and historical_kind == "M")
             ):
                 # Only model-facing projection is labeled. Frozen A1 and user
                 # artifacts remain byte-exact in transport and the forensic DB.
@@ -10737,7 +10752,7 @@ class OpenAICompatibleBackend:
                 item.pop("reasoning_content", None)
                 item.pop("reasoning", None)
                 item.pop("thinking", None)
-            if AGENTIC_MEMORY_DATA_CHANNEL and historical_kind == "M":
+            if memory_data_channel and historical_kind == "M":
                 # Only authenticated M/A1 projections can reach this branch.
                 # Keep ambiguous/unpaired material in its previous representation
                 # instead of discarding a single character of useful knowledge.
