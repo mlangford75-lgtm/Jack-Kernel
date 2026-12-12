@@ -231,9 +231,16 @@ def test_embedded_system_prompt_is_task_data_only_for_architect(monkeypatch, tmp
 @pytest.mark.parametrize("planner", ("flash",))
 def test_real_role_violation_does_not_disable_coder_tools(monkeypatch, tmp_path, planner):
     k = load(monkeypatch, tmp_path, planner=planner)
-    h = [{"role": "user", "content": "Inspect source and direct Coder"},
-         {"role": "user", "content": "Rejected mutation",
-          "_jack_internal_tool_validation_rejection": True,
-          "_jack_internal_coder_planner_mutation_rejected": True}]
-    assert k._coder_planner_tools_for_attempt(h, [_tool("read")]) == []
+    h = [{"role": "user", "content": "Inspect source and direct Coder"}]
+    write = _call("write", {"path": "a.py", "content": "forbidden"}, "w1")
+    errors = k._coder_planner_tool_errors([write])
+    assert errors and "tool is not read-only" in errors[0]
+    h.append(k._tool_rejection_notice(errors, "Agentic Coder Planner"))
+    offered = [_tool("read"), _tool("write")]
+    assert k._coder_planner_rejection_count(h) == 1
+    assert k._coder_planner_tools_for_attempt(h, offered) == [_tool("read")]
+    assert k._coder_planner_tool_errors([write])
+    h.append(k._tool_rejection_notice(errors, "Agentic Coder Planner"))
+    assert k._coder_planner_rejection_count(h) == 2
+    assert k._coder_planner_tools_for_attempt(h, offered) == []
     assert k.STAGES["extended_initial"].allow_tools

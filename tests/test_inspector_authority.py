@@ -567,9 +567,17 @@ def test_architect_reuses_guarded_inspection_without_mutation_authority(monkeypa
     monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
     assert k._inspector_local_mcp_enabled() and not k._inspector_enabled()
     managed = k._INSPECTOR_LOCAL_PREFIX + "list_directory"
-    offered = [READ, WRITE, SHELL, tool(managed, {"path": "string"}, ["path"])]
+    definition = next(item for item in k._inspector_local_tool_definitions(qualified=True)
+                      if item["name"] == managed)
+    assert definition["inputSchema"]["properties"]["offset"]["type"] == "integer"
+    exact = {"type": "function", "function": {"name": managed,
+             "parameters": definition["inputSchema"]}}
+    incomplete = tool(managed, {"path": "string"}, ["path"])
+    assert k._coder_planner_tools_for_attempt([], [incomplete]) == []
+    offered = [READ, WRITE, SHELL, exact]
     projected = k._coder_planner_tools_for_attempt([], offered)
     assert [x["function"]["name"] for x in projected] == ["read", managed]
+    assert projected[1] == exact
     assert not k._coder_planner_tool_errors([call(managed, {"path": str(tmp_path)})])
     assert k._coder_planner_tool_errors([call("write", {"path": "x", "content": "x"})])
     assert k._coder_planner_tool_errors([call(managed, {"path": str(tmp_path), "command": "write"})])
