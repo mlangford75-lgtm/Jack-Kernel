@@ -571,3 +571,46 @@ def test_responses_explicit_executor_outcomes_preserved_but_transport_status_is_
         assert result(exit_code=1)["tool_outcome"] == "FAILED"
         assert "tool_outcome" not in result(status="completed")
         assert "tool_outcome" not in result(output={"content": "error", "is_error": True})
+
+
+@pytest.mark.parametrize("mode", ["auto", "required"])
+def test_allowed_tools_narrows_existing_responses_catalog(mode):
+    chat, kinds = compat._chat_body({
+        "input": "inspect",
+        "tools": [
+            {"type": "function", "name": "read", "parameters": {"type": "object"}},
+            {"type": "custom", "name": "edit"},
+        ],
+        "tool_choice": {"type": "allowed_tools", "mode": mode,
+                        "tools": [{"type": "function", "name": "read"}]},
+    })
+    assert kinds == {"read": "function", "edit": "custom"}
+    assert chat["tool_choice"] == mode
+    assert [tool["function"]["name"] for tool in chat["tools"]] == ["read"]
+
+
+@pytest.mark.parametrize("selectors", [
+    [{"type": "function", "name": "missing"}],
+    [{"type": "custom", "name": "read"}],
+    [{"type": "function", "name": "read", "namespace": "untrusted"}],
+    [{"type": "web_search"}],
+    [],
+])
+def test_required_allowed_tools_rejects_unavailable_or_empty_selection(selectors):
+    with pytest.raises(HTTPException) as exc:
+        compat._chat_body({
+            "input": "inspect",
+            "tools": [{"type": "function", "name": "read", "parameters": {"type": "object"}}],
+            "tool_choice": {"type": "allowed_tools", "mode": "required", "tools": selectors},
+        })
+    assert exc.value.status_code == 400
+
+
+def test_empty_auto_allowed_tools_does_not_restore_unrestricted_catalog():
+    chat, _ = compat._chat_body({
+        "input": "answer without tools",
+        "tools": [{"type": "function", "name": "read", "parameters": {"type": "object"}}],
+        "tool_choice": {"type": "allowed_tools", "mode": "auto", "tools": []},
+    })
+    assert chat["tools"] == []
+    assert chat["tool_choice"] == "none"
