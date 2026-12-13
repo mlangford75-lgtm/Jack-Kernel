@@ -4027,6 +4027,8 @@ def _read_only_capability(name: Any, *, inspector: bool = False) -> Optional[str
                     return "registered_inspect"
                 if inspector and contract.operation == "non_filesystem_read":
                     return "registered_research"
+                if inspector and contract.operation == "mixed" and contract.read_operation_field and contract.read_operations:
+                    return "registered_mixed"
                 return None
     if name in _CODER_PLANNER_READ_TOOLS:
         return "native_inspect"
@@ -4048,7 +4050,7 @@ def _registered_read_only_schema_matches(tool: Any) -> bool:
         return False
     contract = next((c for c in _runtime_path_policy().custom_tool_contracts
                      if c.tool_name == name), None)
-    if contract is None or contract.operation not in ("inspect", "non_filesystem_read"):
+    if contract is None or contract.operation not in ("inspect", "non_filesystem_read", "mixed"):
         return False
     schema = function.get("parameters")
     if not isinstance(schema, dict) or schema.get("type") != "object":
@@ -4068,6 +4070,22 @@ def _inspector_tool_blocked(name: Any) -> bool:
     return _read_only_capability(name, inspector=True) is None
 
 
+def _read_only_operation_allowed(raw: Any, field: str, operations: Tuple[str, ...]) -> bool:
+    """Read a host-defined operation discriminator without ambiguous JSON keys."""
+    try:
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("ambiguous operation")
+                result[key] = value
+            return result
+        args = json.loads(raw, object_pairs_hook=unique_object) if isinstance(raw, str) else raw
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return isinstance(args, dict) and args.get(field) in operations
+
+
 def _inspector_call_allowed(call: Any) -> bool:
     """Apply the same native-tool restriction at every release boundary."""
     if not isinstance(call, dict) or call.get("type", "function") != "function":
@@ -4080,32 +4098,24 @@ def _inspector_call_allowed(call: Any) -> bool:
     if capability is None:
         return False
 
-    if capability in ("registered_inspect", "registered_research"):
+    if capability in ("registered_inspect", "registered_research", "registered_mixed"):
         import jack_path_policy
         active = _runtime_path_policy()
         extraction = jack_path_policy.extract_structured_tool_paths(
             name, function.get("arguments"), path_style=active.path_style,
             custom_contracts=active.custom_tool_contracts,
         )
-        return extraction.error is None and (
-            capability == "registered_research" or extraction.applicable)
-
-    # Jan memory is mixed-purpose. Keep its native read operations.
-    if capability == "native_memory":
-        try:
-            def unique_object(pairs):
-                result = {}
-                for key, value in pairs:
-                    if key in result:
-                        raise ValueError("ambiguous memory operation")
-                    result[key] = value
-                return result
-
-            raw = function.get("arguments")
-            args = json.loads(raw, object_pairs_hook=unique_object) if isinstance(raw, str) else raw
-        except (TypeError, ValueError, RecursionError):
+        if extraction.error is not None:
             return False
-        return isinstance(args, dict) and args.get("op") in ("view", "search")
+        if capability == "registered_mixed":
+            contract = next(c for c in active.custom_tool_contracts if c.tool_name == name)
+            return _read_only_operation_allowed(function.get("arguments"),
+                                                contract.read_operation_field, contract.read_operations)
+        return capability == "registered_research" or extraction.applicable
+
+    # Jan memory retains its established native read operations.
+    if capability == "native_memory":
+        return _read_only_operation_allowed(function.get("arguments"), "op", ("view", "search"))
 
     return True
 
@@ -4123,7 +4133,7 @@ def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, An
         capability = _read_only_capability(name, inspector=True)
         if capability is None:
             continue
-        if (capability in ("registered_inspect", "registered_research")
+        if (capability in ("registered_inspect", "registered_research", "registered_mixed")
                 and not _registered_read_only_schema_matches(tool)):
             continue
         projected.append(tool)
