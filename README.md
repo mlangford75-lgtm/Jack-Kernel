@@ -8,7 +8,7 @@ Jack is a local-first, host-authoritative inference runtime designed to improve 
 
 **Published release:** v0.1.1 · **Development milestone:** v0.5 (experimental, not released)
 
-[Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md)
+[Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
 
 ## Architecture
 
@@ -96,6 +96,10 @@ cd Jack-Kernel
 Preferred inference endpoint: `http://127.0.0.1:8001/v1` · Virtual model: `jack-kernel`. Verify the actual bound endpoint when port fallback is enabled.
 
 [Quick start](GETTING_STARTED.md) · [Operation Guide](Documentation/OPERATION_GUIDE.md) · [Troubleshooting](Documentation/TROUBLESHOOTING.md)
+
+## Building philosophy and governing build documents
+
+**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including Omni v1.1. Completed plans move to the historical record after formal closure; they are not released-feature claims.
 
 ## Qualification and development
 
