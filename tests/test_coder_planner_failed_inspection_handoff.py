@@ -90,3 +90,49 @@ def test_host_handoff_preserves_authentic_task_without_claiming_written_files(mo
     assert "Build an analog clock webpage" in message["content"]
     assert "No mutation was executed" in message["content"]
     assert not message["tool_calls"] if "tool_calls" in message else True
+
+
+def test_failed_read_guidance_is_scoped_to_the_observed_failure(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, planner="flash")
+    history = _history("ENOENT: missing first file")
+    key = k._coder_planner_failed_inspection_key(history, [_call("retry", "index.html")])
+    assert key
+    marker = "_jack_internal_failed_read_recovery"
+    history.append({"role": "user", "content": "Host correction",
+                    "_jack_internal_protocol_recovery": True, marker: key})
+    assert k._stage_recovery_notice_seen(history, key, marker)
+
+    def exchange(call_id, path, content, status):
+        history.extend([
+            {"role": "assistant", "content": "", "_jack_internal_tool_exchange": True,
+             "_jack_stage_key": "coder_planner", "tool_calls": [_call(call_id, path)]},
+            {"role": "tool", "tool_call_id": call_id, "content": content,
+             "_jack_internal_tool_exchange": True, "_jack_stage_key": "coder_planner",
+             "_jack_tool_outcome": status},
+        ])
+
+    exchange("second", "style.css", "ENOENT: missing second file", k.TOOL_FAILED)
+    second_key = k._coder_planner_failed_inspection_key(history, [_call("retry2", "style.css")])
+    assert second_key and second_key != key
+    assert not k._stage_recovery_notice_seen(history, second_key, marker)
+    exchange("success", "index.html", "file now exists", k.TOOL_SUCCESS)
+    assert not k._coder_planner_repeated_failed_inspection(history, [_call("again", "index.html")])
+    exchange("later", "index.html", "ENOENT: file removed", k.TOOL_FAILED)
+    later_key = k._coder_planner_failed_inspection_key(history, [_call("retry3", "index.html")])
+    assert later_key and later_key != key
+    assert not k._stage_recovery_notice_seen(history, later_key, marker)
+
+
+def test_compaction_does_not_renew_failed_read_guidance(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, planner="flash")
+    history = _history("ENOENT: missing first file", outcome=k.TOOL_FAILED)
+    proposed = [_call("retry", "index.html")]
+    key = k._coder_planner_failed_inspection_key(history, proposed)
+    compact = [history[0], {
+        "role": "assistant", "content": "host evidence",
+        "_jack_tool_evidence_receipt": True, "_jack_stage_key": "coder_planner",
+        "_jack_tool_call_id": "initial",
+        "_jack_tool_action_signature": k._agentic_tool_action_signature(history[1]["tool_calls"][0]),
+        "_jack_tool_outcome": k.TOOL_FAILED,
+    }]
+    assert k._coder_planner_failed_inspection_key(compact, proposed) == key
