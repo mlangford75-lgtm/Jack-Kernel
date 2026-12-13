@@ -1,6 +1,7 @@
 """Agentic authenticated tool-result recovery is independent of SSE transport."""
 import asyncio
 import copy
+from dataclasses import replace
 import importlib.util
 import os
 from pathlib import Path
@@ -438,7 +439,7 @@ def test_omni_generic_idle_discovery_preserves_selection_and_reacts_to_removal(
     async def check():
         k = load(monkeypatch, tmp_path)
         backend = k.KERNEL.backend
-        backend.cfg.backend_profile = "openai"
+        backend.cfg = replace(backend.cfg, backend_profile="custom")
         backend._configured_model = "old-model" if configured else None
         backend._resolved_model = None
         backend._model_metadata_checked = False
@@ -482,7 +483,7 @@ def test_omni_generic_idle_probe_failure_invalidates_observation_not_model(monke
     async def run():
         k = load(monkeypatch, tmp_path)
         backend = k.KERNEL.backend
-        backend.cfg.backend_profile = "openai"
+        backend.cfg = replace(backend.cfg, backend_profile="custom")
         backend._resolved_model = "old-model"
         backend._model_metadata_checked = True
         backend._detected_context_length = 8192
