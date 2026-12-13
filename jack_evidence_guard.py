@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 import json
 from dataclasses import dataclass, field
 from enum import Enum
@@ -2343,3 +2345,33 @@ def install(
     _install_recovery_provenance(jk)
     _install_tool_evidence_release(jk, canary_policy, credential_policy)
     _install_private_tool_recovery_screen(jk, canary_policy, credential_policy)
+
+@contextlib.asynccontextmanager
+async def nonstream_client_lifetime(request: Any):
+    """Own the ASGI disconnect receiver without moving inference to another task.
+
+    The route must consume the body before entering this scope. Cancelling the
+    owner leaves existing checkpoint settlement and context variables intact.
+    """
+    owner = asyncio.current_task()
+
+    async def watch_disconnect():
+        try:
+            while True:
+                message = await request.receive()
+                if message.get("type") == "http.disconnect":
+                    if owner is not None and not owner.done():
+                        owner.cancel()
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Nonstream disconnect receiver unavailable", exc_info=True)
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        yield
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
