@@ -242,7 +242,10 @@ def test_empty_planner_recovery_hands_off_instead_of_terminal_failure():
 
 
 def test_current_turn_host_recovery_projection_is_authenticated():
-    functions = _load_isolated("_coder_isolate_planner_request", "_coder_architect_task_source")
+    functions = _load_isolated(
+        "_coder_isolate_planner_request", "_coder_architect_task_source",
+        "_historical_unpaired_tool_text",
+    )
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(

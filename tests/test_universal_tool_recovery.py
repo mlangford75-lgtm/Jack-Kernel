@@ -651,6 +651,7 @@ def test_omni_bounded_stage_recovery_preserves_evidence(monkeypatch, tmp_path, s
     h = [{"role": "user", "content": "Explain the inspected source."},
          {"role": "assistant", "content": "Earlier observation: source uses UTF8."}]
     original = copy.deepcopy(h)
+    caller_user = h[0]
     attempts = []
     blocked = call(1700, "write", {"path": "source.py", "content": "not authorized"})
 
@@ -689,7 +690,23 @@ def test_omni_bounded_stage_recovery_preserves_evidence(monkeypatch, tmp_path, s
         assert result["choices"][0]["message"]["content"] == "Source uses UTF8."
         assert not result["choices"][0]["message"].get("tool_calls")
         assert len(attempts) == 2
-        assert h[:2] == original
+        # Native work binding is host-owned copy-on-write metadata, not a
+        # change to the caller's task or retained evidence.
+        assert caller_user == original[0]
+        assert h[0] is not caller_user
+        work_id = h[0]["_jack_cache_work_id"]
+        assert isinstance(work_id, str) and work_id.startswith("jack-cache-work-")
+        assert h[0]["_jack_cache_work_stage"] == "thesis"
+        assert h[:2] == [
+            {**original[0], "_jack_cache_work_id": work_id,
+             "_jack_cache_work_stage": "thesis"},
+            original[1],
+        ]
+        for messages in attempts:
+            assert original[0] in messages
+            assert original[1] in messages
+            assert all(not any(key.startswith("_jack_") for key in item)
+                       for item in messages if isinstance(item, dict))
         assert blocked["id"] not in k.KERNEL._pending_tool_resumes
         assert all(not item.get("tool_calls") for item in h if isinstance(item, dict))
 
@@ -745,18 +762,21 @@ def test_omni_sequential_scheduling_restricts_actual_stage_release(
     proposals = [call(1801, "read", {"path": "first.py"}),
                  call(1802, "read", {"path": "second.py"})]
     checked = []
+    reported_usage = {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
 
     class Backend:
         async def chat(self, **kwargs):
             return {"choices": [{"message": {"role": "assistant", "content": "",
                                              "tool_calls": proposals},
-                                  "finish_reason": "tool_calls"}]}
+                                  "finish_reason": "tool_calls"}],
+                    "usage": dict(reported_usage)}
 
         async def chat_stream(self, **kwargs):
             yield {"choices": [{"delta": {"tool_calls": [
                 dict(item, index=i) for i, item in enumerate(proposals)]},
                 "finish_reason": None}]}
             yield {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+            yield {"choices": [], "usage": dict(reported_usage)}
 
     def admit(calls):
         checked.extend(calls)
@@ -767,13 +787,14 @@ def test_omni_sequential_scheduling_restricts_actual_stage_release(
 
     async def run():
         token = k._SEQUENTIAL_TOOL_CALLS.set(sequential)
+        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         try:
             kwargs = dict(tools=offered, tool_choice="auto", append=False)
             if streamed:
-                packets = [x async for x in k.KERNEL._run_stage_streamed(h, "", "thesis", {}, **kwargs)]
+                packets = [x async for x in k.KERNEL._run_stage_streamed(h, "", "thesis", usage, **kwargs)]
                 result = next(x["data"] for x in packets if x.get("kind") == "result")
             else:
-                result = await k.KERNEL._run_stage(h, "", "thesis", {}, **kwargs)
+                result = await k.KERNEL._run_stage(h, "", "thesis", usage, **kwargs)
             message = result["choices"][0]["message"]
             assert checked == proposals
             expected = proposals[:1] if sequential else proposals
@@ -782,11 +803,14 @@ def test_omni_sequential_scheduling_restricts_actual_stage_release(
                 assert message["_jack_phase4_withheld_tool_call_ids"] == [proposals[1]["id"]]
                 assert k._SEQUENTIAL_WITHHELD_NOTICE in message["_jack_phase4_deferred_tool_rejection_errors"]
             release = await k.KERNEL._register_stage_tool_resume(
-                stage_key="thesis", history=h, secondary_system="", usage={},
+                stage_key="thesis", history=h, secondary_system="", usage=usage,
                 tools=offered, tool_choice="auto", data=result)
             assert release.tool_calls == expected
             state = k.KERNEL._pending_tool_resumes[proposals[0]["id"]]
             assert state.sequential_tools is sequential
+            assert usage == reported_usage
+            assert release.usage == reported_usage
+            assert state.usage == reported_usage
             if sequential:
                 assert proposals[1]["id"] not in k.KERNEL._pending_tool_resumes
                 owner_token = k._REQUEST_RESUME_OWNER.set(
@@ -817,13 +841,23 @@ def test_omni_request_restrictions_across_chat_and_responses(monkeypatch, tmp_pa
     assert "parallel_tool_calls" not in k.sanitize_agent_request({**body, "parallel_tool_calls": True})
     with pytest.raises(k.HTTPException, match="must be a boolean"):
         k.sanitize_agent_request({**body, "parallel_tool_calls": "false"})
-    for fmt in ({"type": "json_object"}, {"type": "json_schema", "json_schema": {"name": "answer"}}):
+    json_object = {"type": "json_object"}
+    assert k.sanitize_agent_request({**body, "response_format": json_object})["response_format"] == json_object
+    with pytest.raises(k.HTTPException, match="Invalid json_object response_format"):
+        k.sanitize_agent_request({**body, "response_format": {**json_object, "extra": True}})
+    with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
+        k.sanitize_agent_request({**body, "response_format": {"type": "json_schema", "json_schema": {"name": "answer"}}})
+    # Staged cognitive contracts still do not accept a strict format request.
+    with monkeypatch.context() as staged:
+        staged.setattr(k, "AGENTIC_MODE", True)
         with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
-            k.sanitize_agent_request({**body, "response_format": fmt})
+            k.sanitize_agent_request({**body, "response_format": json_object})
     assert k.sanitize_agent_request({**body, "response_format": {"type": "text"}})["messages"] == body["messages"]
     chat, _ = compat._chat_body({"input": "Inspect", "parallel_tool_calls": False,
                                  "text": {"format": {"type": "text"}}})
     assert k.sanitize_agent_request(chat)["parallel_tool_calls"] is False
+    chat, _ = compat._chat_body({"input": "Inspect", "text": {"format": json_object}})
+    assert k.sanitize_agent_request(chat)["response_format"] == json_object
     chat, _ = compat._chat_body({"input": "Inspect", "text": {"format": {
         "type": "json_schema", "name": "answer", "schema": {"type": "object"}, "strict": True}}})
     assert chat["response_format"]["json_schema"]["strict"] is True
