@@ -535,6 +535,54 @@ def merge_runtime_canary_policy(canary_policy: Any, credential_policy: RuntimeCr
     )
 
 
+# Fixed, non-secret witness text representative of ordinary model work.
+# A match demonstrates a real collision with the current scanner, not an
+# estimate of entropy. This is deliberately not an exhaustive weak-key list.
+_CREDENTIAL_COLLISION_WITNESSES = (
+    "Jack Kernel Message: Continue using available evidence.",
+    "Connect to the local server at localhost.",
+    "The admin user manages administrator permissions.",
+    "The example password is password123.",
+    "Example numeric sequence: 1234567890.",
+    "The default username is root or user.",
+    'Content-Type: application/json',
+    '{"role":"assistant","content":"The task is complete."}',
+)
+
+
+def credential_collision_count(effective_canary_policy: Any) -> int:
+    """Return the count of automatic credentials with demonstrated collisions.
+
+    Use the exact runtime matching semantics, including configured fragment
+    sensitivity, and never disclose the matching value, fragment, or witness.
+    Custom Canaries are outside this automatic-credential suitability check.
+    A zero count is not a certificate of entropy or general suitability.
+    """
+    from jack_evidence_guard import DeterministicCanarySet, RuntimeCanaryPolicy
+
+    if not isinstance(effective_canary_policy, RuntimeCanaryPolicy):
+        raise TypeError("effective_canary_policy must be a RuntimeCanaryPolicy")
+    count = 0
+    for pattern in effective_canary_policy.canaries._patterns:
+        if not pattern.canary_id.startswith("credential:"):
+            continue
+        scanner = DeterministicCanarySet((pattern,))
+        if any(scanner.find(witness) is not None for witness in _CREDENTIAL_COLLISION_WITNESSES):
+            count += 1
+    return count
+
+
+def require_credential_suitability(effective_canary_policy: Any) -> None:
+    """Refuse an unusable secured configuration without reducing protection."""
+    if credential_collision_count(effective_canary_policy):
+        raise RuntimeError(
+            "Credential configuration collides with ordinary model text under "
+            "the active Canary policy. Replace the affected configured credentials "
+            "with distinct high-entropy values at both ends of their authorized "
+            "route before starting Jack. Credential protection remains required."
+        )
+
+
 def _chat_completion_url(value: Any) -> bool:
     text = str(value or "").split("?", 1)[0].rstrip("/")
     return text.endswith("/chat/completions")
