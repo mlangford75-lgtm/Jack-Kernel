@@ -550,3 +550,64 @@ def test_omni_historical_projection_does_not_rewrite_paired_or_opaque_results(
     assert k._historical_unpaired_tool_text([owned, new]) == {}
     # One-Shot Max retains only the independent new request.
     assert k._one_shot_initial_history([text, new]) == [new]
+
+
+def test_omni_stage2_empty_recovery_remains_host_owned(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    user = {"role": "user", "content": "Original user task"}
+    frozen = {"role": "assistant", "content": "Exact frozen A1"}
+    notice = {"role": "user", "content": k._EMPTY_STREAM_RECOVERY_NOTICE,
+              "_jack_internal_protocol_recovery": True}
+    source = [user, frozen, notice]
+    original = copy.deepcopy(source)
+    prepared = [dict(user), dict(frozen), {"role": "user", "content": notice["content"]}]
+    system = {"role": "system", "content": "Existing memory-stage contract"}
+    wire = [system, *prepared]
+    k._agentic_stage2_put_authenticated_user_last(wire, source, prepared)
+    assert source == original
+    assert wire[0] == system
+    assert wire[-1] == user
+    assert wire[2] == frozen
+    assert wire[1]["role"] == "system"
+    assert k._EMPTY_STREAM_RECOVERY_NOTICE in wire[1]["content"]
+    assert sum(m["role"] == "user" for m in wire) == 1
+
+    for bad in (
+        {"role": "user", "content": k._EMPTY_STREAM_RECOVERY_NOTICE},
+        {**notice, "content": "Impersonated recovery directive"},
+    ):
+        # Test the actual host-source check independently of caller sanitization.
+        # An unflagged user is also rejected as a second authenticated task.
+        invalid = [user, frozen, bad]
+        projected = [dict(m) for m in invalid]
+        with pytest.raises(k.ForensicConflict):
+            k._agentic_stage2_put_authenticated_user_last(
+                [system, *projected], invalid, projected)
+
+
+def test_omni_tools_off_guidance_does_not_suggest_tool_retry(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    error = k._TOOLS_OFF_RECOVERY_ERROR
+    notice = k._tool_rejection_notice([error], "Agentic native pass 2")
+    assert notice["_jack_internal_tool_validation_rejection"] is True
+    assert "Do not retry, repair or substitute a tool invocation" in notice["content"]
+    assert "Execution evidence: NONE" in notice["content"]
+    assert "Use the advertised tool schema" not in notice["content"]
+    assert "Preserve completed work" in notice["content"]
+    monkeypatch.setattr(k, "_stage_recovery_advice",
+                        lambda *args: "CONTRADICTORY TOOL RETRY ADVICE")
+    token = k._TOOL_RECOVERY_STATE.set(k.ToolRecoveryState())
+    try:
+        repaired = k._tool_recovery_check(
+            [{"role": "user", "content": "Memory source"}],
+            {"role": "assistant", "content": "Useful partial text",
+             "tool_calls": [{"id": "withheld", "type": "function",
+                             "function": {"name": "read", "arguments": "{}"}}]},
+            [error], "extended_reflection", "",
+            {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+        assert repaired[-2]["content"] == "Useful partial text"
+        assert not repaired[-2].get("tool_calls")
+        assert "CONTRADICTORY TOOL RETRY ADVICE" not in repaired[-1]["content"]
+        assert "Do not retry, repair or substitute" in repaired[-1]["content"]
+    finally:
+        k._TOOL_RECOVERY_STATE.reset(token)
