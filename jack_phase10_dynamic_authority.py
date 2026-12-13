@@ -104,6 +104,7 @@ def _material(state, context_type):
         "usage": getattr(state, "usage", {}),
         "durable_owner_attempt": getattr(state, "durable_owner_attempt", None),
         "restored_after_restart": getattr(state, "restored_after_restart", False),
+        "durable_restore_boot": getattr(state, "durable_restore_boot", None),
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
         "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
@@ -114,11 +115,12 @@ def _material(state, context_type):
 
 
 class DurablePendingStore:
-    """Encrypted clean suspension records, not a second execution authority.
+    """Encrypted suspension and pre-dispatch acceptance records, not a second execution authority.
 
     The operator supplies a private, explicitly restricted directory and a
     distinct Fernet key. SQLite commits a record and all its call locators
-    together. A claimed record cannot be recovered as a fresh inference.
+    together. Accepted evidence can move to a new boot only before the
+    irreversible inference-start fence. Claimed records never renew allowance.
     The host must protect storage against external rollback.
     """
     def __init__(self, path, key, scope, permits):
@@ -177,7 +179,7 @@ class DurablePendingStore:
     def _open(self, resume, sealed):
         record = json.loads(self._cipher.decrypt(sealed))
         if (record["scope"] != self._scope or record["resume"] != resume
-                or record["status"] not in {"awaiting", "claimed", "retired", "interrupted"}):
+                or record["status"] not in {"awaiting", "accepted", "claimed", "retired", "interrupted"}):
             raise ValueError("durable owner or state mismatch")
         _ids(tuple(record["expected"]))
         _ids(tuple(record["withheld"]))
@@ -228,27 +230,78 @@ class DurablePendingStore:
             record = next(iter(rows.values()))
             if record["created"] < time.time() - 6 * 60 * 60:
                 return None
-            if (record["status"] != "awaiting" or record["boot"] == self._boot
+            if (record["status"] not in {"awaiting", "accepted"}
+                    or record["boot"] == self._boot or record["state"] is None
                     or len(ids) != len(set(ids)) or set(ids) != set(record["expected"])):
                 raise ValueError("durable suspension not recoverable")
-            return record["state"]
+            # A load is observational. Ownership changes only in the atomic
+            # claim transaction after caller evidence has been corroborated.
+            return {**record["state"], "_restore_boot": record["boot"]}
 
-    def mark(self, resume, status, material=None):
+    def claim(self, resume, material, *, new_accept, transfer_from=None):
+        state = json.loads(material.decode("utf-8", "surrogatepass"))
+        if not state["in_flight"] or state["results"] is None:
+            raise DynamicAuthorityUnavailable("invalid durable acceptance")
         with self._transaction() as db:
             row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
                              (resume,)).fetchone()
             if row is None:
                 raise ValueError("durable suspension missing")
             record = self._open(resume, row[0])
-            if status in {"claimed", "interrupted"} and record["status"] != "awaiting":
-                raise ValueError("durable suspension already claimed")
-            if status not in {"claimed", "retired", "interrupted"}:
-                raise ValueError("invalid durable transition")
-            record["status"] = status
+            own = record["boot"] == self._boot
+            transfer = transfer_from is not None and record["boot"] == transfer_from
+            if new_accept:
+                if record["status"] != "awaiting" or not (own or transfer):
+                    raise ValueError("durable acceptance ownership changed")
+            elif own and record["status"] in {"accepted", "claimed"}:
+                # Same-process transport retry keeps the live generation ledger.
+                return
+            elif (record["status"] != "accepted" or not transfer
+                  or record["state"] is None
+                  or record["state"]["results"] != state["results"]
+                  or record["state"]["context"] != state["context"]):
+                raise ValueError("durable acceptance not recoverable")
+            record["status"] = "accepted"
             record["boot"] = self._boot
-            state = (json.loads(material.decode("utf-8", "surrogatepass"))
-                     if material is not None else None)
-            record["state"] = state if status == "claimed" and self._permits(state) else None
+            record["state"] = state if self._permits(state) else None
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+
+    def start_inference(self, resume):
+        """Fence dispatch before any receiving stage changes lifecycle or runs."""
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if (record["boot"] != self._boot
+                    or record["status"] not in {"accepted", "claimed"}):
+                raise ValueError("durable dispatch ownership changed")
+            if record["status"] == "claimed":
+                return
+            record["status"] = "claimed"
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+
+    def mark(self, resume, status):
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if status not in {"retired", "interrupted"}:
+                raise ValueError("invalid durable transition")
+            if record["boot"] != self._boot:
+                # Local expiry/cleanup must not erase a new boot's authority.
+                if status == "retired":
+                    return
+                raise ValueError("durable suspension ownership changed")
+            if status == "interrupted" and record["status"] != "awaiting":
+                raise ValueError("durable suspension already accepted")
+            record["status"] = status
+            record["state"] = None
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
 
@@ -384,8 +437,10 @@ class PendingAuthority:
             candidate.tool_recovery = copy.deepcopy(recovery)
         candidate.in_flight = in_flight
         digest = self._digest(candidate)
-        if entry.durable and accept is not None:
-            self._durable.mark(entry.resume_id, "claimed", _material(candidate, self._context_type))
+        if entry.durable and in_flight:
+            self._durable.claim(entry.resume_id, _material(candidate, self._context_type),
+                                new_accept=accept is not None,
+                                transfer_from=getattr(state, "durable_restore_boot", None))
         state.accepted_tool_results = candidate.accepted_tool_results
         state.accepted_executor_context = candidate.accepted_executor_context
         state.in_flight = candidate.in_flight
@@ -394,6 +449,14 @@ class PendingAuthority:
         successor = _Entry(state, entry.resume_id, entry.expected,
             entry.withheld, entry.created_at, in_flight, digest, durable=entry.durable)
         self._replace_index({**self._entries, id(state): successor})
+
+    def start_inference(self, state):
+        self.verify(state)
+        entry = self._entries[id(state)]
+        if not state.in_flight or state.accepted_tool_results is None:
+            raise DynamicAuthorityUnavailable("pending inference not accepted")
+        if entry.durable:
+            self._durable.start_inference(entry.resume_id)
 
     def freeze(self, state, history, answer):
         """Seal the completed Stage-1 checkpoint during its owned in-flight resume."""

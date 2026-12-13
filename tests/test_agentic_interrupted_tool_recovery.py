@@ -995,10 +995,34 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         assert state.generation_budget.accounting.completion == 0
         third = k.JackQwenKernel(kernel.backend, k.CFG)
         third._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
-        with pytest.raises(k.TaskContinuationUnavailable):
-            await third._consume_pending_tool_resume(messages)
-        assert b"Read the clock source." not in path.read_bytes()
-        await replacement._retire_pending_tool_resume(state)
+        # The accepted evidence is durable before cognition begins. A new
+        # boot can take ownership without accepting altered tool results.
+        k._AGENTIC_TURN_LIFECYCLES.clear()
+        with pytest.raises(k.HTTPException):
+            await third._consume_pending_tool_resume(
+                [*messages[:-1], {**messages[-1], "content": "altered result"}])
+        resumed, evidence = await third._consume_pending_tool_resume(messages)
+        assert resumed.accepted_tool_results == state.accepted_tool_results
+        assert evidence == matched
+        assert resumed.generation_budget.accounting.completion == 0
+        # Old boot is fenced before receiving cognition, even if still alive.
+        with pytest.raises(k.DynamicAuthorityUnavailable):
+            replacement._pending_authority.start_inference(state)
+        await third._rearm_pending_tool_resume(resumed)
+        # Exercise the shared admission boundary used by both public APIs.
+        # No metadata discovery or backend inference is needed in this test.
+        third.backend._resolved_model = None
+        async with third._request_resume_scope(messages) as admitted:
+            assert admitted[2][0] is resumed
+            fourth = k.JackQwenKernel(kernel.backend, k.CFG)
+            fourth._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fourth._consume_pending_tool_resume(messages)
+            assert b"Read the clock source." not in path.read_bytes()
+            await replacement._retire_pending_tool_resume(state)
+            # Stale cleanup cannot erase the current boot's record.
+            third._pending_authority.start_inference(resumed)
+        await third._retire_pending_tool_resume(resumed)
         await kernel.backend.close()
 
     asyncio.run(run())

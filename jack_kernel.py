@@ -13287,6 +13287,7 @@ class PendingToolResume:
     backend_binding: Optional[Tuple[str, str, str, int, str]] = None
     durable_owner_attempt: Optional[str] = None
     restored_after_restart: bool = False
+    durable_restore_boot: Optional[str] = field(default=None, repr=False)
 
 
 class RuntimeActivityTracker:
@@ -15947,7 +15948,7 @@ class JackQwenKernel:
         return True
 
     def _restore_durable_tool_resume(self, messages, ids):
-        """Recover only a sealed prior-runtime suspension and exact caller frontier.
+        """Recover a sealed prior-runtime suspension or pre-dispatch acceptance.
 
         Caller replay corroborates identity but never supplies restored authority,
         history, counters or stage instructions.
@@ -15983,7 +15984,7 @@ class JackQwenKernel:
                    else {"extended_initial"} if AGENTIC_MODE else {"thesis"})
         if (CODE_DEBUGGING_MODE or DEEP_REASONING_MODE or ULTRA_MODE
                 or _one_shot_max_enabled() or material["stage"] not in allowed
-                or material["results"] is not None or material["in_flight"]
+                or (material["results"] is None and material["in_flight"])
                 or material["frozen_stage1_history"] is not None):
             raise TaskContinuationUnavailable("unbound_tool")
         recovery = material["recovery"]
@@ -16006,6 +16007,11 @@ class JackQwenKernel:
             backend_binding=tuple(material["backend_binding"]) if material["backend_binding"] else None,
             durable_owner_attempt=material["durable_owner_attempt"],
             restored_after_restart=True,
+            durable_restore_boot=material["_restore_boot"],
+            accepted_tool_results=(tuple(material["results"])
+                                   if material["results"] is not None else None),
+            accepted_executor_context=(Phase4ExecutorRequestContext(**material["context"])
+                                       if material["context"] is not None else None),
         )
         lifecycle = None
         if AGENTIC_MODE:
@@ -17418,6 +17424,15 @@ class JackQwenKernel:
                             await self.backend.refresh_loaded_model()
                     except (HTTPException, httpx.HTTPError, ValueError):
                         LOG.warning("Dynamic Reasoning idle capability refresh unavailable")
+            # Fence the admitted checkpoint after discovery but before any
+            # stage processing, including tools-off recovery handoffs. A
+            # concurrent boot may have acquired the pre-dispatch record.
+            if pending is not None and self._pending_authority._durable is not None:
+                async with self._pending_tool_resume_lock:
+                    try:
+                        self._pending_authority.start_inference(pending[0])
+                    except DynamicAuthorityUnavailable:
+                        raise TaskContinuationUnavailable("durable_state") from None
             yield intake, clarification, pending
         except BaseException as exc:
             failure = exc
@@ -17535,7 +17550,11 @@ class JackQwenKernel:
                     "stage1_failed", "memory_failed", "complete",
                 }
                 if state.accepted_tool_results is not None and not failed:
-                    if record is not None:
+                    if record is not None and (
+                            self._pending_authority._durable is None
+                            or record.status != "awaiting_tool"):
+                        # A pre-dispatch interruption has not advanced this
+                        # journal row. Do not rewrite it from a stale boot.
                         _agentic_turn_status(state.history, "awaiting_tool")
                     await self._rearm_pending_tool_resume(state)
                     LOG.info(
