@@ -15,7 +15,7 @@ Start with the permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOP
 | C — Durable task continuity | R06 model rediscovery and suspended transactions; R07 orphaned tool evidence and restart continuity |
 | D — Proportional cognitive recovery | R08 Architect handoff; R09 tools-off stage recovery; R10 empty and incomplete generation; R11 tool-free Debugger |
 | E — Security configuration resilience | R12 short-credential/Canary collision resolution without weakening DLP |
-| System-wide closure | R13 inventory all fatal termination, discarded work, rejected continuations and capability restrictions; justify or correct each with evidence |
+| System-wide closure | [R13 failure-path audit register](Omni_R13_Failure_Path_Register.md): inventory all fatal termination, discarded work, rejected continuations and capability restrictions; justify or correct each with evidence |
 
 **Required:** apply the permanent Jack Building Philosophy. Audit findings are investigative input, not implementation authority. Fail closed on unauthorized effects, preserve safe work and evidence without granting unproven authority, normalize legitimate variation, retain stage and budget contracts, and bound recovery without replaying effects. Genuine security exposure containment remains immediate. Within Priority 0, respect kernel/security/universal/agent dependencies. Keep all original Omni work open until disposition; no merge or release without independent qualification and explicit owner approval.
 
