@@ -76,6 +76,10 @@ Against `1203d0b4`, the first corrective batch removes the original-model equali
 
 R13-18/20/21: source changes, deterministic and live qualification outstanding. R13-22: reported outcomes corrected; unsupported-media sibling handling remains open. R13-23: fixed continuation guidance corrected; other safe partial-output failure paths remain open. R13-24: existing caller ordering reconsideration remains open. This is neither P0 closure nor full hybrid routing.
 
+## v1.3 follow-up — SCI and unsupported historical parts
+
+At `6b551ea7`, CI run 49172014507 passed 1,347 tests (2 warnings, 71.75 s). This is deterministic evidence, not live qualification. The next correction restores the established caller-first Agentic/Coder execution prefix (including direct shared-builder calls), retaining the subordinate scoped Architect context after isolation and source-only retrospective memory. R13-24 source repair; exact wire regression and live confirmation pending. R13-22: incomplete caller-only historical batches retain supported sibling text/images and reported outcomes even when a result includes unsupported parts or lacks a reported ID. Unknown parts get explicit unavailable notices, not fabricated content or executable receipts; original input is unchanged. Complete paired and host-owned batches retain their existing protocol/authority handling. Opaque native ingress and actual cross-model/harness behavior remain qualification targets.
+
 ## Closure rule
 
 For every candidate disposition record the exact source and SHA; actual event and authority; security, integrity, functional or resource justification; intervention scope; retained evidence and ownership/budget; safest viable continuation; positive, negative, stream/nonstream and applicable live controls. Unknown, external and unsupported conditions remain distinct. No test result is claimed here. All mandatory findings must be resolved and qualified on one candidate before Inspector live qualification, final Omni gates and explicit owner merge approval.

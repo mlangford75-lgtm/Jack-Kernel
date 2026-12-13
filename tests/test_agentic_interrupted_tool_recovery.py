@@ -532,7 +532,7 @@ def test_omni_unpaired_historical_text_preserves_fresh_task_and_source(monkeypat
     assert history == original
 
 
-def test_omni_historical_projection_does_not_rewrite_paired_or_opaque_results(
+def test_omni_historical_projection_preserves_paired_and_safe_sibling_results(
         monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     proposal = {"role": "assistant", "tool_calls": [
@@ -549,7 +549,17 @@ def test_omni_historical_projection_does_not_rewrite_paired_or_opaque_results(
     assert opaque["content"][0] in mixed[0]
     assert text["content"] in mixed[1]
     unsupported = {**opaque, "content": [{"type": "unknown", "payload": "retain"}]}
-    assert k._historical_unpaired_tool_text([unsupported, text, new]) == {}
+    original = copy.deepcopy([unsupported, text, new])
+    degraded = k._historical_unpaired_tool_text([unsupported, text, new])
+    assert "Unsupported historical content part" in degraded[0]
+    assert "payload" not in degraded[0]
+    assert text["content"] in degraded[1]
+    assert [unsupported, text, new] == original
+    missing = {"role": "tool", "content": "useful result without reported ID"}
+    recovered = k._historical_unpaired_tool_text([missing, text, new])
+    assert "Reported call ID: (unavailable)" in recovered[0]
+    assert missing["content"] in recovered[0]
+    assert text["content"] in recovered[1]
     assert k._historical_unpaired_tool_text([owned, new]) == {}
     # One-Shot Max retains only the independent new request.
     assert k._one_shot_initial_history([text, new]) == [new]
@@ -757,7 +767,10 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
     returned = {"role": "tool", "tool_call_id": "seen", "content": [
         {"type": "text", "text": "Observed image description"}, image]}
-    extra = {"role": "tool", "tool_call_id": "extra", "content": "Earlier independent evidence",
+    extra = {"role": "tool", "tool_call_id": "extra", "content": [
+        {"type": "text", "text": "Earlier independent evidence"},
+        {"type": "unknown", "payload": "opaque-payload-not-model-data"},
+        {"type": "text", "text": "Additional safe observation"}],
              "is_error": True}
     fresh = {"role": "user", "content": "Review the earlier observations independently."}
     history = [{"role": "user", "content": "Old task"}, proposal, returned, extra, fresh]
@@ -775,6 +788,9 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
         assert marker in text
     assert "Caller-reported outcome (not independently verified): FAILED" in text
     assert "Caller-reported outcome (not independently verified): UNKNOWN" in text
+    assert "Additional safe observation" in text
+    assert "Unsupported historical content part" in text
+    assert "opaque-payload-not-model-data" not in text
     if vision:
         assert any(isinstance(m.get("content"), list) and image in m["content"]
                    and m["role"] == "user" for m in wire)
