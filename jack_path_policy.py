@@ -1733,6 +1733,7 @@ def _bash_segment_targets(tokens: list[str], *, path_style: str = "windows") -> 
         # represented target. After -- every nonempty word is an operand.
         operands = []
         end_options = False
+        has_target_directory = False
         index = 0
         while index < len(args):
             item = args[index]
@@ -1740,30 +1741,57 @@ def _bash_segment_targets(tokens: list[str], *, path_style: str = "windows") -> 
                 end_options = True
                 index += 1
                 continue
-            if not end_options and index + 1 < len(args):
-                value = args[index + 1]
-                count_option = command in {"head", "tail"} and item in {"-n", "-c", "--lines", "--bytes"}
-                mode_option = command == "mkdir" and item in {"-m", "--mode"}
-                if ((count_option and re.fullmatch(r"[+-]?[0-9]+", value))
-                        or (mode_option and re.fullmatch(r"[0-7]{3,4}", value))):
-                    index += 2
+            if not end_options:
+                # GNU cp/mv target directory is a real destination, whether
+                # its argument is separate, long-attached or short-attached.
+                # Do not interpret a post-delimiter filename as an option.
+                if command in {"cp", "mv"}:
+                    target = None
+                    if item in {"-t", "--target-directory"}:
+                        if index + 1 < len(args) and args[index + 1] != "--":
+                            target = args[index + 1]
+                            index += 1
+                        else:
+                            ambiguous = True
+                    elif item.startswith("--target-directory="):
+                        target = item.split("=", 1)[1]
+                    elif item.startswith("-t") and not item.startswith("--") and len(item) > 2:
+                        target = item[2:]
+                    if target is not None:
+                        if target:
+                            targets.append(target)
+                            has_target_directory = True
+                        else:
+                            ambiguous = True
+                        index += 1
+                        continue
+                # Preserve the prior positive extraction for long path-bearing
+                # switches, without claiming that every command accepts them.
+                if item.casefold().startswith(("--target-directory=", "--directory=")):
+                    target = item.split("=", 1)[1]
+                    if target:
+                        targets.append(target)
+                    else:
+                        ambiguous = True
+                    index += 1
                     continue
+                if index + 1 < len(args):
+                    value = args[index + 1]
+                    count_option = command in {"head", "tail"} and item in {"-n", "-c", "--lines", "--bytes"}
+                    mode_option = command == "mkdir" and item in {"-m", "--mode"}
+                    if ((count_option and re.fullmatch(r"[+-]?[0-9]+", value))
+                            or (mode_option and re.fullmatch(r"[0-7]{3,4}", value))):
+                        index += 2
+                        continue
             if item and (end_options or not item.startswith("-")):
                 # A single '-' is stdin for these readers, not a filename.
                 if not (item == "-" and command in {"cat", "head", "tail"}):
                     operands.append(item)
             index += 1
 
-        for item in args:
-            lowered = item.casefold()
-            for prefix in (
-                "--target-directory=",
-                "--directory=",
-            ):
-                if lowered.startswith(prefix):
-                    targets.append(item.split("=", 1)[1])
-
-        if command in {"cp", "mv"} and len(operands) < 2:
+        if command in {"cp", "mv"} and len(operands) < (1 if has_target_directory else 2):
+            # Retain even an incomplete command's represented operands.
+            targets.extend(operands)
             ambiguous = True
         elif not operands:
             uses_cwd = True
@@ -1996,10 +2024,27 @@ def _powershell_segment_targets(tokens: list[str], *, path_style: str = "windows
 
             if lowered in path_switches or lowered in source_switches:
                 if index + 1 >= len(args):
-                    return tuple(targets), uses_cwd, True
+                    ambiguous = True
+                    break
                 targets.append(args[index + 1])
                 saw_explicit_path = True
                 index += 2
+                continue
+
+            # PowerShell's attached parameter-value syntax is also a
+            # represented path. Capture it before the generic switch branch;
+            # the normal canonicalization/authority gate still owns the path.
+            switch, separator, value = item.partition(":")
+            if separator and switch.casefold() in (path_switches | source_switches):
+                if value:
+                    targets.append(_strip_token_quotes(value))
+                    saw_explicit_path = True
+                    # Partial/embedded quoting is not a literal argv contract.
+                    if any(char in value for char in ("'", '"')):
+                        ambiguous = True
+                else:
+                    ambiguous = True
+                index += 1
                 continue
 
             # These are exact parameter/value contracts for the recognized
