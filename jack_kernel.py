@@ -100,6 +100,7 @@ from jack_evidence_guard import (
     TOOL_RESUME_PROVENANCE_NOTE, checkpoint_retiring_failure, terminal_stream_failure,
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
     tool_argument_text, merge_tool_argument_fragment, iter_backend_sse_payloads,
+    nonstream_client_lifetime as _nonstream_client_lifetime,
 )
 import os
 import shutil
@@ -20255,38 +20256,6 @@ async def _safe_public_stream(
         if AGENTIC_MODE:
             _AGENTIC_ACTIVE_TURN.set(None)
 
-
-
-@asynccontextmanager
-async def _nonstream_client_lifetime(request: Request):
-    """Cancel only the owning nonstream request after its ASGI disconnect.
-
-    The request body has already been consumed. Keep inference in the original
-    task so ContextVars, resume ownership and existing cleanup remain intact.
-    The receiver is scoped to this request and never cancels sibling work.
-    """
-    owner = asyncio.current_task()
-
-    async def watch_disconnect():
-        try:
-            while True:
-                message = await request.receive()
-                if message.get("type") == "http.disconnect":
-                    if owner is not None and not owner.done():
-                        owner.cancel()
-                    return
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # Missing/unsupported ASGI receive is not proof of disconnect.
-            LOG.debug("Nonstream disconnect receiver unavailable", exc_info=True)
-
-    watcher = asyncio.create_task(watch_disconnect())
-    try:
-        yield
-    finally:
-        watcher.cancel()
-        await asyncio.gather(watcher, return_exceptions=True)
 
 
 @APP.post("/v1/chat/completions")
