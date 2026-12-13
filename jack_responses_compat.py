@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -707,13 +708,18 @@ def register(jk: Any) -> None:
             )
         tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
         try:
-            if executor_context is None:
-                result = await jk.KERNEL.run(chat)
-            else:
-                result = await jk.KERNEL.run(
-                    chat,
-                    executor_context=executor_context,
-                )
+            async with jk._nonstream_client_lifetime(request):
+                if executor_context is None:
+                    result = await jk.KERNEL.run(chat)
+                else:
+                    result = await jk.KERNEL.run(
+                        chat,
+                        executor_context=executor_context,
+                    )
+        except asyncio.CancelledError:
+            if getattr(jk, "AGENTIC_MODE", False):
+                jk._agentic_mark_stage1_failure("CancelledError")
+            raise
         except Exception as exc:
             if getattr(jk, "AGENTIC_MODE", False):
                 jk._agentic_mark_stage1_failure(type(exc).__name__)
