@@ -341,9 +341,9 @@ def test_omni_demonstrated_credential_collision_is_not_a_dlp_exception(secret):
     initial = evidence.build_static_runtime_canary_policy(
         runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
     effective = guard.merge_runtime_canary_policy(initial, credentials)
-    assert guard.credential_collision_count(effective) >= 1
+    assert guard.credential_collision_count(effective, credentials) >= 1
     with pytest.raises(RuntimeError, match="Replace the affected configured credentials") as caught:
-        guard.require_credential_suitability(effective)
+        guard.require_credential_suitability(effective, credentials)
     assert secret not in str(caught.value)
     # Validation must never mutate the security policy or exclude the value.
     assert effective.canaries.find(secret) is not None
@@ -364,8 +364,8 @@ def test_omni_collision_validation_does_not_use_length_as_a_proxy():
         runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
     effective = guard.merge_runtime_canary_policy(initial, policy)
     assert effective.canaries.short_match_count() >= 1
-    assert guard.credential_collision_count(effective) == 0
-    guard.require_credential_suitability(effective)
+    assert guard.credential_collision_count(effective, policy) == 0
+    guard.require_credential_suitability(effective, policy)
     assert effective.canaries.find(secret) is not None
 
 
@@ -376,14 +376,29 @@ def test_omni_detects_effective_fragment_collision_and_accepts_rotated_key():
         canaries=evidence.DeterministicCanarySet(()), sensitivity_percent=25)
     policy = guard.build_runtime_credential_policy(jack)
     effective = guard.merge_runtime_canary_policy(initial, policy)
-    assert guard.credential_collision_count(effective) >= 1
+    assert guard.credential_collision_count(effective, policy) >= 1
     # Isolate the rotation test from unrelated fixture credentials, which may
     # themselves have ordinary-text fragments under explicit 25% matching.
     rotated = _jack(api_key="q7K9v2P4x8R6n3T5", backend_api_key="",
                     backend_header_value="", backend_password="",
                     backend_authorization_value="")
     rotated._load_pi_control_bridge = lambda: {}
-    effective = guard.merge_runtime_canary_policy(
-        initial, guard.build_runtime_credential_policy(rotated))
-    guard.require_credential_suitability(effective)
+    rotated_policy = guard.build_runtime_credential_policy(rotated)
+    effective = guard.merge_runtime_canary_policy(initial, rotated_policy)
+    guard.require_credential_suitability(effective, rotated_policy)
     assert effective.canaries.find(rotated.CFG.api_key) is not None
+
+
+def test_omni_custom_canary_id_does_not_impersonate_credential_ownership():
+    jack = _jack(api_key="q7K9v2P4x8R6n3T5")
+    policy = guard.build_runtime_credential_policy(jack)
+    custom = evidence.CanaryPattern(
+        canary_id="credential:unrelated-custom", tier=evidence.CanaryTier.A,
+        value="administrator", sensitivity_percent=100)
+    initial = evidence.RuntimeCanaryPolicy(
+        runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID,
+        canaries=evidence.DeterministicCanarySet((custom,)))
+    effective = guard.merge_runtime_canary_policy(initial, policy)
+    assert guard.credential_collision_count(effective, policy) == 0
+    guard.require_credential_suitability(effective, policy)
+    assert effective.canaries.find("administrator").canary_id == custom.canary_id
