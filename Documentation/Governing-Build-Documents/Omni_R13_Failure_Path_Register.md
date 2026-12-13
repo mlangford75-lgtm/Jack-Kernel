@@ -1,6 +1,6 @@
 # Omni v1.2 — R13 cross-kernel resilience audit register (initial inventory)
 
-**Mandatory / OPEN.** Generated against PR #188 candidate `413e4bc75c4acd8aeeb6adaee67771ec8ff97373` on December 13, 2026. The permanent Jack Building Philosophy and Omni v1.2 pp. 26–33 govern dispositions. This register is not a new whitepaper, a qualification result, or permission to merge.
+**Mandatory / OPEN.** The current governing revision is [Omni v1.3](Jack_Kernel_Omni_Whitepaper_v1.3.md); its model-independent task continuity directive supersedes the original-model matching remedy in R13-18. Initial inventory generated against PR #188 candidate `413e4bc75c4acd8aeeb6adaee67771ec8ff97373` on December 13, 2026. The permanent Jack Building Philosophy and Omni v1.2 pp. 26–33 govern dispositions. This register is not a new whitepaper, a qualification result, or permission to merge.
 
 ## Method and limitations
 
@@ -55,6 +55,20 @@ Unavailable attempted source files: none. This is a selected first sweep, not a 
 | R13-18 | `jack_kernel.py`: idle discovery, pending checkpoint registration and result admission; `jack_phase10_dynamic_authority.py` | At `667b95c4` any suspended tool checkpoint pinned the shared model for unrelated idle requests. Bind the selected endpoint/profile/model and observed working-context identity at checkpoint creation, include binding in existing authority seal, permit idle rediscovery only for verified bound suspensions, and require original identity before accepting/resuming evidence. Mismatch is recoverable 409; no checkpoint retirement, budget renewal, tool replay or automatic model switch inside active cognition. Unbound checkpoints and Debugger/TAS preserve existing discovery behavior. OPEN: deterministic regression; actual server model unload/reload and concurrent-client qualification; independent durable restart recovery (R06/R07/K2). |
 
 | R13-19 | R07/U3/K1: `_historical_unpaired_tool_text`, executing-stage request projection, Architect historical data | At `b78ec87d`, an incomplete or duplicate historical paired batch, and otherwise supported mixed image/text orphan data, remained invalid native tool protocol before a genuine new user task. Recognized caller-only incomplete batches now project as inert historical proposal/result data, keeping exact text and actual image blocks, without fabricating tool IDs, results or execution receipts. Complete paired batches, opaque unsupported content, canonical source, and active/host-owned exchanges remain unchanged. Image role adaptation occurs only after task ownership checks; known text-only backend projection remains explicit. OPEN: exact regression, Responses ingress and live mixed-media qualification, opaque media disposition, authenticated durable restart. |
+
+## v1.3 corrective audit — OPEN
+
+The owner clarified that Jack must orchestrate different models on the same task. R13-18's original-model/context equality requirement is superseded; retain source evidence, not the artificial authority restriction. Source review at `f22a5696`; no implementation or live result claimed.
+
+| ID | Anchor | Required correction |
+|---|---|---|
+| R13-20 | `_bound_suspensions_permit_idle_discovery`, `_request_resume_scope`, `_resolve_discovery_model` | Scope active inference resource selection and compromised checkpoint containment. Independent legitimate work must not be blocked merely by suspended task ownership. |
+| R13-21 | `GenerationBudgetMonitor.configure`, `_dynamic_reasoning_meter`, stage runners | Preserve logical operation accounting; independently qualify receiving backend controls and context, never renew allowance merely on model transition. |
+| R13-22 | `_historical_unpaired_tool_text` | Preserve reported failure/unknown status and safe useful evidence without fabricating success or authority. |
+| R13-23 | `jack_responses_compat._stream`, Chat Completions failure paths | Preserve screened host-authored recovery guidance and partial work across APIs; no arbitrary diagnostic disclosure or false completion. |
+| R13-24 | `_build_stage_request`, `_install_caller_system_contract_compat`, `_coder_isolate_planner_request` | Reconsider caller/stage ordering changes; narrow repair to demonstrated context omissions, preserve stage contracts, legitimate caller instructions and memory isolation. |
+
+Broader routing, auxiliary endpoint, native reasoning projection and model-name assumptions require evidence-based review under v1.3. Full scheduler/Hybrid feature expansion is not authorized by this corrective batch. Existing R01–R13 closure conditions and mandatory security controls remain binding.
 
 ## Closure rule
 
