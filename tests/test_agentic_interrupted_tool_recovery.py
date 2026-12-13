@@ -954,3 +954,51 @@ def test_omni_accepts_tool_only_evidence_before_receiver_discovery(
         await backend.close()
 
     asyncio.run(run())
+
+
+def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
+    from cryptography.fernet import Fernet
+
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        kernel = k.KERNEL
+        key = Fernet.generate_key().decode("ascii")
+        path = tmp_path / "pending.sqlite3"
+        scope = b"stable-owner-contract"
+        kernel._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        history = [{"role": "user", "content": "Read the clock source."}]
+        turn = k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "durable-read", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            tools=None, tool_choice="auto", data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}]})
+        old = kernel._pending_tool_resumes[call["id"]]
+        replacement = k.JackQwenKernel(kernel.backend, k.CFG)
+        replacement._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        k._AGENTIC_TURN_LIFECYCLES.clear()
+        k._AGENTIC_FORENSIC_JOURNAL = None
+        messages = [{"role": "user", "content": "Read the clock source."},
+                    {"role": "assistant", "content": "", "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": call["id"], "content": "exact returned source"}]
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await replacement._consume_pending_tool_resume(
+                [{**messages[0], "content": "Different user task"}, *messages[1:]])
+        state, matched = await replacement._consume_pending_tool_resume(messages)
+        assert state is not old and state.restored_after_restart
+        assert state.history == old.history and state.usage == old.usage
+        assert state.backend_binding == old.backend_binding
+        assert matched[0]["content"] == "exact returned source"
+        assert k._agentic_forensic_turn(state.history).turn_id == turn
+        assert state.generation_budget.accounting.completion == 0
+        third = k.JackQwenKernel(kernel.backend, k.CFG)
+        third._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await third._consume_pending_tool_resume(messages)
+        assert b"Read the clock source." not in path.read_bytes()
+        await replacement._retire_pending_tool_resume(state)
+        await kernel.backend.close()
+
+    asyncio.run(run())

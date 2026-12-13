@@ -683,6 +683,14 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
             ("credential-authority-holder", jk, "_JACK_PHASE10_CREDENTIAL_AUTHORITY", "authority"),
         ):
             guard.register_holder(name=name, owner=owner, attribute=attr, scope=scope)
+        if getattr(jk.KERNEL._pending_authority, "_durable", None) is not None:
+            guard.register_holder(name="pending-durable-holder", owner=jk.KERNEL._pending_authority,
+                                  attribute="_durable", scope="authority")
+            for method in ("publish", "load", "mark", "_seal", "_open", "_transaction", "_locator"):
+                guard.register(name="pending-durable-" + method, owner=dynamic.DurablePendingStore,
+                               attribute=method, scope="authority")
+            guard.register(name="pending-durable-restore", owner=jk.KERNEL,
+                           attribute="_restore_durable_tool_resume", scope="model")
         for name, owner, attr in (
             ("canary-pattern-class", evidence, "CanaryPattern"),
             ("canary-set-class", evidence, "DeterministicCanarySet"),

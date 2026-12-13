@@ -8,6 +8,10 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
+import time
+import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -97,6 +101,9 @@ def _material(state, context_type):
         "json_object_output": getattr(state, "json_object_output", False),
         "backend_binding": getattr(state, "backend_binding", None),
         "secondary_system": state.secondary_system,
+        "usage": getattr(state, "usage", {}),
+        "durable_owner_attempt": getattr(state, "durable_owner_attempt", None),
+        "restored_after_restart": getattr(state, "restored_after_restart", False),
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
         "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
@@ -104,6 +111,146 @@ def _material(state, context_type):
         "frozen_stage1_history": state.frozen_stage1_history,
         "frozen_stage1_answer": state.frozen_stage1_answer,
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8", "surrogatepass")
+
+
+class DurablePendingStore:
+    """Encrypted clean suspension records, not a second execution authority.
+
+    The operator supplies a private, explicitly restricted directory and a
+    distinct Fernet key. SQLite commits a record and all its call locators
+    together. A claimed record cannot be recovered as a fresh inference.
+    The host must protect storage against external rollback.
+    """
+    def __init__(self, path, key, scope, permits):
+        from cryptography.fernet import Fernet
+        self._path = path
+        self._cipher = Fernet(key.encode("ascii"))
+        self._scope = hmac.new(key.encode("ascii"), scope, hashlib.sha256).hexdigest()
+        self._locator_key = hmac.new(key.encode("ascii"), b"jack-pending-locator-v1",
+                                     hashlib.sha256).digest()
+        self._boot = secrets.token_hex(32)
+        self._permits = permits
+
+    def _locator(self, call_id):
+        return hmac.new(self._locator_key, call_id.encode("utf-8", "surrogatepass"),
+                        hashlib.sha256).hexdigest()
+
+    @contextmanager
+    def _transaction(self):
+        db = None
+        try:
+            if self._path.is_symlink():
+                raise ValueError("invalid durable state object")
+            if not self._path.exists():
+                try:
+                    fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    os.close(fd)
+                except FileExistsError:
+                    pass
+            if os.name != "nt" and self._path.stat().st_mode & 0o077:
+                raise ValueError("durable state permissions")
+            db = sqlite3.connect(str(self._path), timeout=5)
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS pending_records "
+                       "(resume TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS pending_calls "
+                       "(locator TEXT PRIMARY KEY, resume TEXT NOT NULL "
+                       "REFERENCES pending_records(resume) ON DELETE CASCADE)")
+            yield db
+            db.commit()
+        except BaseException as exc:
+            if db is not None:
+                db.rollback()
+            if not isinstance(exc, Exception):
+                raise
+            raise DynamicAuthorityUnavailable("durable pending state unavailable") from None
+        finally:
+            if db is not None:
+                db.close()
+
+    def _seal(self, record):
+        return self._cipher.encrypt(json.dumps(record, sort_keys=True,
+                                     separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+    def _open(self, resume, sealed):
+        record = json.loads(self._cipher.decrypt(sealed))
+        if (record["scope"] != self._scope or record["resume"] != resume
+                or record["status"] not in {"awaiting", "claimed", "retired", "interrupted"}):
+            raise ValueError("durable owner or state mismatch")
+        _ids(tuple(record["expected"]))
+        _ids(tuple(record["withheld"]))
+        if set(record["expected"]).intersection(record["withheld"]):
+            raise ValueError("durable call overlap")
+        return record
+
+    def publish(self, material):
+        state = json.loads(material.decode("utf-8", "surrogatepass"))
+        if not self._permits(state):
+            return False
+        if state["in_flight"] or state["results"] is not None or state["frozen_stage1_history"] is not None:
+            raise DynamicAuthorityUnavailable("invalid durable suspension")
+        record = {"scope": self._scope, "boot": self._boot, "resume": state["resume"],
+                  "expected": state["expected"], "withheld": state["withheld"],
+                  "created": state["created_at"], "status": "awaiting", "state": state}
+        with self._transaction() as db:
+            for call in record["expected"] + record["withheld"]:
+                locator = self._locator(call)
+                prior = db.execute(
+                    "SELECT r.resume,r.sealed FROM pending_calls c JOIN pending_records r "
+                    "ON c.resume=r.resume WHERE c.locator=?", (locator,)).fetchone()
+                if prior is not None:
+                    old = self._open(*prior)
+                    if old["created"] >= time.time() - 6 * 60 * 60:
+                        raise ValueError("durable call collision")
+                    db.execute("DELETE FROM pending_records WHERE resume=?", (prior[0],))
+            db.execute("INSERT INTO pending_records VALUES(?,?)",
+                       (record["resume"], self._seal(record)))
+            db.executemany("INSERT INTO pending_calls VALUES(?,?)",
+                           [(self._locator(call), record["resume"])
+                            for call in record["expected"] + record["withheld"]])
+        return True
+
+    def load(self, ids):
+        with self._transaction() as db:
+            rows = {}
+            for call in ids:
+                row = db.execute(
+                    "SELECT r.resume,r.sealed FROM pending_calls c JOIN pending_records r "
+                    "ON c.resume=r.resume WHERE c.locator=?", (self._locator(call),)).fetchone()
+                if row is not None:
+                    rows[row[0]] = self._open(*row)
+            if not rows:
+                return None
+            if len(rows) != 1:
+                raise ValueError("multiple durable suspensions")
+            record = next(iter(rows.values()))
+            if record["created"] < time.time() - 6 * 60 * 60:
+                return None
+            if (record["status"] != "awaiting" or record["boot"] == self._boot
+                    or len(ids) != len(set(ids)) or set(ids) != set(record["expected"])):
+                raise ValueError("durable suspension not recoverable")
+            return record["state"]
+
+    def mark(self, resume, status, material=None):
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if status in {"claimed", "interrupted"} and record["status"] != "awaiting":
+                raise ValueError("durable suspension already claimed")
+            if status not in {"claimed", "retired", "interrupted"}:
+                raise ValueError("invalid durable transition")
+            record["status"] = status
+            record["boot"] = self._boot
+            state = (json.loads(material.decode("utf-8", "surrogatepass"))
+                     if material is not None else None)
+            record["state"] = state if status == "claimed" and self._permits(state) else None
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
 
 
 @dataclass(frozen=True)
@@ -116,6 +263,7 @@ class _Entry:
     in_flight: bool
     digest: bytes
     interrupted: bool = False
+    durable: bool = False
 
 
 class PendingAuthority:
@@ -126,6 +274,7 @@ class PendingAuthority:
         self._current_entries = self._entries
         self._index_invalid = False
         self._invalid = set()
+        self._durable = None
 
     def _verify_index(self):
         if self._entries is not self._current_entries:
@@ -144,15 +293,21 @@ class PendingAuthority:
         except Exception:
             raise DynamicAuthorityUnavailable("pending authority unavailable") from None
 
-    def register(self, state):
+    def register(self, state, *, durable=False, restored=False):
         self._verify_index()
         expected, withheld = _ids(state.expected_tool_call_ids), _ids(state.withheld_tool_call_ids)
         if id(state) in self._entries or any(e.resume_id == state.resume_id or
                 set(e.expected).intersection(expected + withheld) or
                 set(e.withheld).intersection(expected) for e in self._entries.values()):
             raise DynamicAuthorityUnavailable("pending authority already registered")
+        digest = self._digest(state)
+        if durable:
+            if self._durable is None:
+                raise DynamicAuthorityUnavailable("durable state not configured")
+            if not restored:
+                durable = self._durable.publish(_material(state, self._context_type))
         entry = _Entry(state, state.resume_id, expected, withheld,
-                       state.created_at, state.in_flight, self._digest(state))
+                       state.created_at, state.in_flight, digest, durable=durable)
         self._replace_index({**self._entries, id(state): entry})
 
     def verify(self, state, *, allow_interrupted=False):
@@ -205,8 +360,11 @@ class PendingAuthority:
         candidate = copy.copy(state)
         if hasattr(candidate, "deferred_tool_retry_payload"):
             candidate.deferred_tool_retry_payload = None
+        digest = self._digest(candidate)
+        if entry.durable:
+            self._durable.mark(entry.resume_id, "interrupted")
         successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
-                           entry.created_at, entry.in_flight, self._digest(candidate), True)
+                           entry.created_at, entry.in_flight, digest, True, entry.durable)
         if hasattr(state, "deferred_tool_retry_payload"):
             state.deferred_tool_retry_payload = None
         self._replace_index({**self._entries, id(state): successor})
@@ -226,13 +384,15 @@ class PendingAuthority:
             candidate.tool_recovery = copy.deepcopy(recovery)
         candidate.in_flight = in_flight
         digest = self._digest(candidate)
+        if entry.durable and accept is not None:
+            self._durable.mark(entry.resume_id, "claimed", _material(candidate, self._context_type))
         state.accepted_tool_results = candidate.accepted_tool_results
         state.accepted_executor_context = candidate.accepted_executor_context
         state.in_flight = candidate.in_flight
         if recovery is not None:
             state.tool_recovery = candidate.tool_recovery
         successor = _Entry(state, entry.resume_id, entry.expected,
-            entry.withheld, entry.created_at, in_flight, digest)
+            entry.withheld, entry.created_at, in_flight, digest, durable=entry.durable)
         self._replace_index({**self._entries, id(state): successor})
 
     def freeze(self, state, history, answer):
@@ -250,7 +410,7 @@ class PendingAuthority:
             candidate.deferred_tool_retry_payload = None
         digest = self._digest(candidate)
         successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
-                           entry.created_at, entry.in_flight, digest)
+                           entry.created_at, entry.in_flight, digest, durable=entry.durable)
         state.frozen_stage1_history = candidate.frozen_stage1_history
         state.frozen_stage1_answer = candidate.frozen_stage1_answer
         if hasattr(state, "deferred_tool_retry_payload"):
@@ -263,16 +423,18 @@ class PendingAuthority:
         stale = [entry for entry in self._entries.values()
                  if entry.created_at < cutoff and not entry.in_flight]
         for entry in stale:
+            self.retire(entry.state)
             for call_id in entry.expected:
                 if live.get(call_id) is entry.state:
                     live.pop(call_id, None)
-            self.retire(entry.state)
         return len(stale)
 
     def retire(self, state):
         self._verify_index()
         entry = self._entries.get(id(state))
         if entry is not None and entry.state is state:
+            if entry.durable:
+                self._durable.mark(entry.resume_id, "retired")
             self._replace_index({key: value for key, value in self._entries.items()
                                  if key != id(state)})
             self._invalid.discard(id(state))

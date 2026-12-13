@@ -41,6 +41,7 @@ class CredentialClass(str, Enum):
     BACKEND_BASIC_WIRE = "BACKEND_BASIC_WIRE"
     BACKEND_AUTHORIZATION = "BACKEND_AUTHORIZATION"
     PI_CONTROL = "PI_CONTROL"
+    DURABLE_CHECKPOINT = "DURABLE_CHECKPOINT"
 
 
 _CREDENTIAL_IDS = {
@@ -51,6 +52,7 @@ _CREDENTIAL_IDS = {
     CredentialClass.BACKEND_BASIC_WIRE: "credential:backend-basic-wire",
     CredentialClass.BACKEND_AUTHORIZATION: "credential:backend-authorization",
     CredentialClass.PI_CONTROL: "credential:pi-control",
+    CredentialClass.DURABLE_CHECKPOINT: "credential:durable-checkpoint",
 }
 
 
@@ -365,7 +367,22 @@ def _logical_sources(jk: Any) -> Tuple[tuple, ...]:
                 source_kind="resolved_pi_control_token",
             )
 
+    durable_key = None
+    if getattr(cfg, "durable_tool_state_dir", ""):
+        loader = getattr(jk, "_durable_checkpoint_key", None)
+        if not callable(loader):
+            raise RuntimeError("Durable checkpoint credential source unavailable")
+        durable_key = _validated_secret(loader(), source_kind="durable_checkpoint_key")
+        if durable_key is None:
+            raise RuntimeError("Durable checkpoint credential unavailable")
+
     return (
+        (
+            CredentialClass.DURABLE_CHECKPOINT,
+            "durable_checkpoint_key",
+            durable_key,
+            frozenset(),
+        ),
         (
             CredentialClass.JACK_API,
             "CFG.api_key",

@@ -86,7 +86,7 @@ from jack_loop_shadow import LongCycleShadowDetector, LongCycleRepeatedReasoning
 from jack_tool_outcomes import reported_tool_outcome, SUCCESS as TOOL_SUCCESS, FAILED as TOOL_FAILED, UNKNOWN as TOOL_UNKNOWN
 from jack_tool_recovery import ToolRecoveryState, ToolRecoveryExhausted, operation_key, POLICY_REPEAT_LIMIT
 from jack_tool_lifecycle import ToolLifecycleObserver
-from jack_phase10_dynamic_authority import PendingAuthority, DynamicAuthorityUnavailable
+from jack_phase10_dynamic_authority import PendingAuthority, DynamicAuthorityUnavailable, DurablePendingStore
 from jack_cache_orchestrator import CacheDecision, CacheOrchestrator
 from jack_cache_prefix_diagnostics import CacheBytePrefixProbe
 from jack_stage1_cache_stability import Stage1CacheStabilizer
@@ -257,6 +257,7 @@ class KernelConfig:
     runtime_id: str = os.getenv("JACK_RUNTIME_ID", "").strip()
     lane_id: str = os.getenv("JACK_LANE_ID", "").strip()
     runtime_registry_dir: str = os.getenv("JACK_RUNTIME_REGISTRY_DIR", "").strip()
+    durable_tool_state_dir: str = os.getenv("JACK_DURABLE_TOOL_STATE_DIR", "").strip()
     api_key: str = os.getenv("JACK_API_KEY", "")
 
     # Agent-facing URL advertised by the Kernel. This is intentionally
@@ -530,6 +531,62 @@ def _runtime_path_policy() -> Any:
     if _RUNTIME_PATH_POLICY is None:
         raise RuntimeError("Restricted Paths / Workspace Lock runtime policy is not bound")
     return _RUNTIME_PATH_POLICY
+
+
+def _durable_checkpoint_root() -> Path:
+    if (not CFG.runtime_id or not CFG.lane_id or not CFG.api_key
+            or CFG.runtime_id != RUNTIME_ID or CFG.lane_id != LANE_ID):
+        raise RuntimeError("Durable tool recovery requires explicit stable runtime/lane and caller authentication")
+    root = Path(CFG.durable_tool_state_dir).expanduser()
+    if not root.is_absolute() or root.is_symlink() or not root.is_dir():
+        raise RuntimeError("Durable tool recovery requires an existing private directory")
+    root = root.resolve(strict=True)
+    policy = _runtime_path_policy()
+    canonical = policy.normalize(str(root))
+    if not any(policy.contains(canonical, item) for item in policy.user_never_roots):
+        raise RuntimeError("Durable tool state directory must be in an explicit Restricted Paths root")
+    if os.name != "nt" and root.stat().st_mode & 0o077:
+        raise RuntimeError("Durable tool state directory must be private")
+    return root
+
+
+def _durable_checkpoint_key() -> Optional[str]:
+    if not CFG.durable_tool_state_dir:
+        return None
+    import base64
+    try:
+        key_path = _durable_checkpoint_root() / "owner.key"
+        if key_path.is_symlink() or not key_path.is_file():
+            raise ValueError
+        if os.name != "nt" and key_path.stat().st_mode & 0o077:
+            raise ValueError
+        key = key_path.read_text(encoding="ascii").strip()
+        raw = base64.urlsafe_b64decode(key.encode("ascii"))
+        if len(raw) != 32 or base64.urlsafe_b64encode(raw).decode("ascii") != key:
+            raise ValueError
+    except (OSError, ValueError, UnicodeError):
+        raise RuntimeError("Durable tool recovery requires a provisioned private Fernet key") from None
+    return key
+
+
+def _configure_durable_checkpoint_store() -> None:
+    if not CFG.durable_tool_state_dir:
+        return
+    from jack_credential_guard import CredentialClass
+    root = _durable_checkpoint_root()
+    credentials = globals()["_JACK_RUNTIME_CREDENTIAL_POLICY"].credentials
+    keys = [item for item in credentials if item.credential_class is CredentialClass.DURABLE_CHECKPOINT]
+    if len(keys) != 1 or keys[0].aliases or keys[0].authorized_destinations:
+        raise RuntimeError("Durable tool state requires a separate protected storage credential")
+    # Bind authority and stage contracts, not the cognitive resource.
+    owner = json.dumps([RUNTIME_ID, LANE_ID, CFG.api_key, CFG.reasoning_level,
+                        CFG.agentic_profile, CFG.coder_planner_profile,
+                        repr(_runtime_path_policy()), repr(STAGES)],
+                       ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    filename = "pending-" + hashlib.sha256(
+        json.dumps([RUNTIME_ID, LANE_ID]).encode("utf-8")).hexdigest() + ".sqlite3"
+    KERNEL._pending_authority._durable = DurablePendingStore(
+        root / filename, keys[0].value, owner, _diagnostic_archive_allowed)
 
 
 RUNTIME_STARTED_AT_UNIX = time.time()
@@ -12736,6 +12793,11 @@ class TaskContinuationUnavailable(HTTPException):
             "submit an explicit new user request with the relevant result as unverified historical data. "
             "Jack cannot certify execution or resume the lost stage."
         ),
+        "durable_state": (
+            "Jack Kernel Message: Durable tool continuation is unavailable or no longer safely recoverable. "
+            "Preserve the tool result and do not repeat completed effects. "
+            "If exact restart recovery is unavailable, submit an explicit new user request with the result as historical data."
+        ),
         "receiver_accounting": (
             "Jack Kernel Message: Remaining inference allowance cannot be established for the "
             "receiving configuration. Preserve the authenticated task and tool results. "
@@ -13223,6 +13285,8 @@ class PendingToolResume:
     # Sealed producer inference provenance, not continuation authority.
     # A different authorized receiver may continue the same task.
     backend_binding: Optional[Tuple[str, str, str, int, str]] = None
+    durable_owner_attempt: Optional[str] = None
+    restored_after_restart: bool = False
 
 
 class RuntimeActivityTracker:
@@ -15752,7 +15816,17 @@ class JackQwenKernel:
                     status_code=409,
                     detail=f"{STAGES[stage_key].name} tool_call_id collision with an existing pending transaction: " + ", ".join(collision),
                 )
-            self._pending_authority.register(state)
+            # Only a clean, not-yet-accepted stage suspension is currently
+            # restart-recoverable. Other lifecycle/erasure contracts stay intact.
+            owner = _agentic_forensic_turn(state.history) if AGENTIC_MODE else None
+            durable = bool(self._pending_authority._durable is not None
+                           and not (CODE_DEBUGGING_MODE or DEEP_REASONING_MODE or ULTRA_MODE
+                                    or _one_shot_max_enabled())
+                           and (not AGENTIC_MODE or (owner is not None
+                                and owner.status == "awaiting_tool" and owner.stage1_attempt_id)))
+            if durable and owner is not None:
+                state.durable_owner_attempt = owner.stage1_attempt_id
+            self._pending_authority.register(state, durable=durable)
             for call_id in call_ids:
                 self._pending_tool_resumes[call_id] = state
         LOG.info(
@@ -15805,6 +15879,8 @@ class JackQwenKernel:
                     detail="Executor admission does not match a pending Jack tool call",
                 )
 
+            if state.restored_after_restart:
+                raise HTTPException(status_code=409, detail="Recovered tool suspension accepts results only")
             for message in reversed(state.history):
                 if not isinstance(message, dict):
                     continue
@@ -15869,6 +15945,88 @@ class JackQwenKernel:
                     != {key: value for key, value in current.items() if key != "name"}):
                 return False
         return True
+
+    def _restore_durable_tool_resume(self, messages, ids):
+        """Recover only a sealed prior-runtime suspension and exact caller frontier.
+
+        Caller replay corroborates identity but never supplies restored authority,
+        history, counters or stage instructions.
+        """
+        store = self._pending_authority._durable
+        if store is None:
+            return
+        material = store.load(ids)
+        if material is None:
+            return
+        history = material["history"]
+        target = _agentic_shadow_capture_user_request(history)
+        supplied = _agentic_shadow_capture_user_request(messages)
+        if target is None or target != supplied:
+            raise TaskContinuationUnavailable("unbound_tool")
+        frontier = len(messages)
+        while frontier and isinstance(messages[frontier - 1], dict) and messages[frontier - 1].get("role") == "tool":
+            frontier -= 1
+        proposal = messages[frontier - 1] if frontier else None
+        if (not isinstance(proposal, dict) or proposal.get("role") != "assistant"
+                or not isinstance(proposal.get("tool_calls"), list)):
+            raise TaskContinuationUnavailable("unbound_tool")
+        calls = proposal["tool_calls"]
+        expected = material["calls"]
+        if (len(calls) != len(expected) or any(not isinstance(call, dict)
+                or not isinstance(call.get("id"), str) or call.get("id") not in expected
+                or call.get("function") != expected[call["id"]].get("function")
+                or call.get("type") != expected[call["id"]].get("type")
+                for call in calls)
+                or len({call["id"] for call in calls}) != len(expected)):
+            raise TaskContinuationUnavailable("unbound_tool")
+        allowed = ({"extended_initial", "coder_planner"} if AGENTIC_CODER_MODE
+                   else {"extended_initial"} if AGENTIC_MODE else {"thesis"})
+        if (CODE_DEBUGGING_MODE or DEEP_REASONING_MODE or ULTRA_MODE
+                or _one_shot_max_enabled() or material["stage"] not in allowed
+                or material["results"] is not None or material["in_flight"]
+                or material["frozen_stage1_history"] is not None):
+            raise TaskContinuationUnavailable("unbound_tool")
+        recovery = material["recovery"]
+        if recovery is not None:
+            recovery = dict(recovery)
+            recovery["seen_tool_ids"] = set(recovery["seen_tool_ids"])
+            recovery = ToolRecoveryState(**recovery)
+        restored = PendingToolResume(
+            resume_id=material["resume"], stage_key=material["stage"],
+            history=history, secondary_system=material["secondary_system"],
+            usage=material["usage"], tools=material["tools"], tool_choice=material["tool_choice"],
+            expected_tool_call_ids=tuple(material["expected"]), created_at=material["created_at"],
+            withheld_tool_call_ids=tuple(material["withheld"]),
+            deferred_tool_rejection_errors=tuple(material["deferred_rejections"]),
+            deferred_tool_policy_keys=tuple(material["deferred_policy_keys"]),
+            deferred_tool_retry_payload=material["deferred_retry_payload"],
+            tool_recovery=recovery, generation_budget=GenerationBudgetMonitor(),
+            sequential_tools=material["sequential_tools"],
+            json_object_output=material["json_object_output"],
+            backend_binding=tuple(material["backend_binding"]) if material["backend_binding"] else None,
+            durable_owner_attempt=material["durable_owner_attempt"],
+            restored_after_restart=True,
+        )
+        lifecycle = None
+        if AGENTIC_MODE:
+            index = int(active_response_target(history)["history_index"])
+            turn = history[index].get("_jack_agentic_turn_id")
+            row = _agentic_forensic_journal().get(turn) if isinstance(turn, str) else None
+            if (row is None or row["runtime_id"] != RUNTIME_ID or row["lane_id"] != LANE_ID
+                    or row["status"] != "awaiting_tool" or row["request_sha256"] != target.sha256
+                    or row["stage1_attempt"] != restored.durable_owner_attempt
+                    or row["stage2_attempt"] is not None):
+                raise TaskContinuationUnavailable("unbound_tool")
+            lifecycle = AgenticTurnLifecycle(turn, target, status="awaiting_tool",
+                                             stage1_attempt_id=row["stage1_attempt"])
+            existing = _AGENTIC_TURN_LIFECYCLES.get(turn)
+            if existing is not None and existing != lifecycle:
+                raise TaskContinuationUnavailable("unbound_tool")
+        self._pending_authority.register(restored, durable=True, restored=True)
+        for call_id in restored.expected_tool_call_ids:
+            self._pending_tool_resumes[call_id] = restored
+        if lifecycle is not None:
+            _AGENTIC_TURN_LIFECYCLES[lifecycle.turn_id] = lifecycle
 
     async def _consume_pending_tool_resume(
         self, messages: List[Dict[str, Any]]
@@ -15952,6 +16110,17 @@ class JackQwenKernel:
                 for call_id in ids_in_request
                 if call_id in self._pending_tool_resumes
             ]
+            if not live_ids and self._pending_authority._durable is not None:
+                try:
+                    self._restore_durable_tool_resume(messages, ids_in_request)
+                    returned_withheld = self._pending_authority.verify_request(
+                        ids_in_request, self._pending_tool_resumes)
+                except DynamicAuthorityUnavailable:
+                    raise TaskContinuationUnavailable("durable_state") from None
+                if returned_withheld:
+                    raise TaskContinuationUnavailable("unbound_tool")
+                live_ids = [call_id for call_id in ids_in_request
+                            if call_id in self._pending_tool_resumes]
             if not live_ids:
                 return None
             if len(live_ids) != len(set(live_ids)):
@@ -20888,6 +21057,7 @@ async def _inspector_local_pending_execute(name, args):
             if (state.stage_key not in {"coder_planner", "extended_initial"}
                     or (state.stage_key == "coder_planner" and not AGENTIC_CODER_MODE)
                     or state.in_flight or state.accepted_tool_results is not None
+                    or state.restored_after_restart
                     or call_id not in state.expected_tool_call_ids):
                 continue
             for message in reversed(state.history):

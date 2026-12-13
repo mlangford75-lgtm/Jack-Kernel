@@ -35,7 +35,7 @@ jobs:
         run: |
           python -m pip install pip==26.2.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install -r requirements-test.txt
+          python -m pip install -r requirements-test.txt -r requirements-durable.txt
           exit $LASTEXITCODE
       - name: Full deterministic regression
         shell: pwsh
