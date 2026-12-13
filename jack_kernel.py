@@ -12393,6 +12393,10 @@ class OpenAICompatibleBackend:
         unencoded_payload = payload
         if meter is not None:
             meter.require_receiving_accounting()
+            if meter.requires_preserved_controls():
+                # The optional auxiliary endpoint has not established these
+                # exact accounting controls. Use the qualified primary path.
+                url = primary_url
             if url == primary_url:
                 payload = await meter.prepare_request(payload, messages)
         async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
@@ -12422,7 +12426,7 @@ class OpenAICompatibleBackend:
         try:
             response = await post_backend(current_payload)
         except httpx.ConnectError as exc:
-            if not cache_decision.alternate_endpoint:
+            if url == primary_url or not cache_decision.alternate_endpoint:
                 raise HTTPException(status_code=502, detail=_upstream_diagnostic(f"Backend connection failed: {exc}", safe="Backend connection failed")) from exc
             LOG.warning("Optional auxiliary cache endpoint unavailable; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
@@ -12547,6 +12551,10 @@ class OpenAICompatibleBackend:
         unencoded_payload = payload
         if meter is not None:
             meter.require_receiving_accounting()
+            if meter.requires_preserved_controls():
+                # The optional auxiliary endpoint has not established these
+                # exact accounting controls. Use the qualified primary path.
+                url = primary_url
             if url == primary_url:
                 payload = await meter.prepare_request(payload, messages)
 
@@ -12557,7 +12565,7 @@ class OpenAICompatibleBackend:
                     return await self._client.send(req, stream=True)
                 return await self._client.send(req, stream=True, auth=None, follow_redirects=False)
             except httpx.ConnectError as exc:
-                if allow_aux_fallback and cache_decision.alternate_endpoint:
+                if allow_aux_fallback and url != primary_url and cache_decision.alternate_endpoint:
                     raise
                 raise HTTPException(status_code=502, detail=_upstream_diagnostic(
                     f"Backend connection failed: {exc}", safe="Backend connection failed")) from exc
@@ -12570,7 +12578,7 @@ class OpenAICompatibleBackend:
         try:
             response = await send_stream(current_payload, allow_aux_fallback=True)
         except httpx.ConnectError:
-            if not cache_decision.alternate_endpoint:
+            if url == primary_url or not cache_decision.alternate_endpoint:
                 raise
             LOG.warning("Optional auxiliary cache endpoint unavailable; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
@@ -12947,6 +12955,7 @@ class GenerationBudgetMonitor:
         self._controls = None
         self._identity = None
         self._receiver_accounting_blocked = False
+        self._extended_controls_prepared = False
         self.bytes = {"reasoning": 0, "output": 0}
         self.accounting = AttemptAccounting()
         self.applied_output = None
@@ -12994,9 +13003,25 @@ class GenerationBudgetMonitor:
         self.adaptive = status["adaptive"]
         self.logical_limit = status["logical_sequence_limit"] or 0
 
+    def requires_preserved_controls(self) -> bool:
+        # Conventional fallback is valid before extended consumption. A
+        # subsequent retry must not silently discard a used or uncertain
+        # extended ledger, even when the receiving model has not changed.
+        return self._extended_controls_prepared and (
+            self.accounting.completion != 0 or self.accounting.reasoning != 0
+            or not self.accounting.total_known or not self.accounting.reasoning_known
+        )
+
+    def _block_before_generation(self) -> None:
+        # These checks occur before dispatch (or after an explicit
+        # pre-generation capability rejection). Do not turn a known prior
+        # balance into unknown consumption merely by rejecting admission.
+        self.accounting.reconciled = True
+        raise TaskContinuationUnavailable("receiver_accounting")
+
     def require_receiving_accounting(self) -> None:
         if self._receiver_accounting_blocked:
-            raise TaskContinuationUnavailable("receiver_accounting")
+            self._block_before_generation()
 
     def begin(self, stage_key: Optional[str] = None, thinking: Optional[bool] = None,
               *, new_operation: bool = False) -> None:
@@ -13032,37 +13057,44 @@ class GenerationBudgetMonitor:
     async def prepare_request(self, payload: Dict[str, Any], history: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Apply only qualified independent controls after complete rendering."""
         self.require_receiving_accounting()
+        def conventional_or_block():
+            if self.requires_preserved_controls():
+                self._block_before_generation()
+            return payload
+
         controls = self._controls
         r, o = self.remaining_reasoning(), self.remaining_output()
         if controls is None or r is None or o is None:
-            return payload
+            return conventional_or_block()
         nominal = IndependentBudget(self.reasoning_limit, self.output_limit, self.adaptive)
         try:
             measurement = await controls.measure(copy.deepcopy(payload), self.stage_key,
                                                  history, nominal)
             if not isinstance(measurement, RequestMeasurement):
-                return payload
+                return conventional_or_block()
             if measurement.rendered_input > self.context:
                 if measurement.without_retained_output is None:
-                    return payload
+                    return conventional_or_block()
                 message = admission_message(self.context, measurement.rendered_input,
                                             measurement.without_retained_output)
+                self.accounting.reconciled = True
                 raise GenerationBudgetExceeded("admission", message=message)
             planned = independent_request_budget(
                 nominal, measurement, reasoning_remaining=r, output_remaining=o,
                 logical_limit=self.logical_limit,
             )
             if planned is None:
-                return payload
+                return conventional_or_block()
             encoded = controls.encode(copy.deepcopy(payload), planned)
             if not isinstance(encoded, dict):
-                return payload
+                return conventional_or_block()
         except GenerationBudgetExceeded:
             raise
         except (ValueError, TypeError, OSError, httpx.HTTPError):
             LOG.warning("Dynamic Reasoning exact request controls unavailable; conventional fallback")
-            return payload
+            return conventional_or_block()
         self.applied_output = planned.output
+        self._extended_controls_prepared = True
         return encoded
 
     async def prepare_text_only_retry(

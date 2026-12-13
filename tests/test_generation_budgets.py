@@ -447,3 +447,78 @@ def test_omni_new_inference_can_select_other_qualified_receiver(k, monkeypatch):
     assert fresh.remaining_reasoning() == 31680
     assert fresh.remaining_output() == 35200
     assert asyncio.run(fresh.prepare_request({"messages": []}, []))["test_output"] == 35200
+
+
+@pytest.mark.parametrize("failure", ["missing_measurement", "measurement_error",
+                                    "missing_encoder", "inadequate_remaining",
+                                    "unknown_usage"])
+def test_omni_extended_retry_does_not_fall_back_to_fresh_conventional_allowance(
+        k, monkeypatch, failure):
+    import asyncio
+
+    async def run():
+        cfg, backend, controls = _qualified(
+            k, monkeypatch, replace(k.CFG, reasoning_level="x-high"))
+        meter = k.GenerationBudgetMonitor()
+        meter.begin("thesis", True)
+        meter.configure(cfg, backend)
+        payload = {"messages": [{"role": "user", "content": "task"}], "max_tokens": 7}
+        first = await meter.prepare_request(payload, [])
+        assert first["test_output"] == 70400
+        usage = {"completion_tokens": 50, "completion_tokens_details": {"reasoning_tokens": 40}}
+        meter.reconcile(None if failure == "unknown_usage" else usage)
+        ledger = meter.accounting
+        remaining = (meter.remaining_reasoning(), meter.remaining_output())
+        meter.begin("thesis", True)
+        meter.configure(cfg, backend)
+
+        async def measure(*args):
+            if failure == "measurement_error":
+                raise ValueError("measurement unavailable")
+            if failure == "missing_measurement":
+                return None
+            if failure == "inadequate_remaining":
+                return RequestMeasurement(1000, 63360, 70400)
+            return await controls.measure(*args)
+
+        def encode(*args):
+            return None if failure == "missing_encoder" else controls.encode(*args)
+
+        meter._controls = replace(controls, measure=measure, encode=encode)
+        with pytest.raises(k.TaskContinuationUnavailable, match="Remaining inference allowance"):
+            await meter.prepare_request(payload, [])
+        assert meter.accounting is ledger
+        assert (meter.remaining_reasoning(), meter.remaining_output()) == remaining
+        assert meter.applied_output is None
+        assert meter.accounting.reconciled
+        # A known pre-dispatch rejection consumes nothing. Once exact controls
+        # return the same logical operation may use its remaining allowance.
+        meter.begin("thesis", True)
+        meter.configure(cfg, backend)
+        if failure == "unknown_usage":
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await meter.prepare_request(payload, [])
+        else:
+            retry = await meter.prepare_request(payload, [])
+            assert retry["test_reasoning"] == remaining[0]
+            assert retry["test_output"] == remaining[1]
+        assert payload == {"messages": [{"role": "user", "content": "task"}], "max_tokens": 7}
+
+    asyncio.run(run())
+
+
+def test_omni_fresh_measurement_failure_preserves_conventional_fallback(k, monkeypatch):
+    import asyncio
+    cfg, backend, controls = _qualified(
+        k, monkeypatch, replace(k.CFG, reasoning_level="x-high"))
+    meter = k.GenerationBudgetMonitor()
+    meter.begin("thesis", True)
+    meter.configure(cfg, backend)
+
+    async def measure(*args):
+        return None
+
+    meter._controls = replace(controls, measure=measure)
+    payload = {"messages": []}
+    assert asyncio.run(meter.prepare_request(payload, [])) is payload
+    assert not meter.requires_preserved_controls()
