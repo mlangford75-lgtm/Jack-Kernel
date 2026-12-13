@@ -16567,6 +16567,9 @@ class JackQwenKernel:
             else (msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking"))
         )
         content = msg.get("content")
+        if _JSON_OBJECT_OUTPUT.get() and choice.get("finish_reason") not in {
+                "stop", "length", "max_tokens", "max_output_tokens", "content_filter"}:
+            raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
         return KernelResult(
             content=content,
             tool_calls=None,
@@ -16913,6 +16916,9 @@ class JackQwenKernel:
             else (msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking"))
         )
         content = msg.get("content")
+        if _JSON_OBJECT_OUTPUT.get() and choice.get("finish_reason") not in {
+                "stop", "length", "max_tokens", "max_output_tokens", "content_filter"}:
+            raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
         return KernelResult(
             content=content,
             tool_calls=None,
