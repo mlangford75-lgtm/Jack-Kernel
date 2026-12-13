@@ -334,6 +334,38 @@ def _chat_body(
     if body.get("model") is not None:
         chat["model"] = body["model"]  # virtual only; sanitize_agent_request removes authority.
     requested_choice = body.get("tool_choice", "auto")
+    # A caller's restricted catalog is an additional constraint, not an
+    # authority grant. Resolve identities only against the already translated
+    # request-local catalog; the kernel still applies its own admission policy.
+    if isinstance(requested_choice, dict) and requested_choice.get("type") == "allowed_tools":
+        mode = requested_choice.get("mode")
+        selectors = requested_choice.get("tools")
+        if mode not in ("auto", "required") or not isinstance(selectors, list):
+            raise HTTPException(status_code=400, detail="Invalid Responses allowed_tools restriction")
+        names = set()
+        for selector in selectors:
+            if not isinstance(selector, dict):
+                raise HTTPException(status_code=400, detail="Invalid Responses allowed_tools selector")
+            kind, name = selector.get("type"), selector.get("name")
+            if kind not in ("function", "custom") or not isinstance(name, str) or not name:
+                raise HTTPException(status_code=400, detail="Unsupported Responses allowed_tools selector")
+            if "namespace" in selector:
+                namespace = selector["namespace"]
+                alias = _inspector_namespace_alias(namespace, name) if managed_inspector and kind == "function" else None
+                if alias is None:
+                    raise HTTPException(status_code=400, detail="Unsupported Responses allowed_tools namespace")
+                name, kind = alias, "namespace:" + namespace
+            if kinds.get(name) != kind or sum(
+                (tool.get("function") or {}).get("name") == name for tool in tools
+            ) != 1:
+                raise HTTPException(status_code=400, detail="Responses allowed_tools selector is ambiguous or unavailable")
+            names.add(name)
+        selected = [tool for tool in tools if (tool.get("function") or {}).get("name") in names]
+        if mode == "required" and not selected:
+            raise HTTPException(status_code=400, detail="Responses required allowed_tools needs an available tool")
+        chat["tools"] = selected
+        chat["tool_choice"] = mode if selected else "none"
+        return chat, kinds
     if not tools and requested_choice not in (None, "auto", "none"):
         raise HTTPException(
             status_code=400,
