@@ -78,7 +78,9 @@ def _canonical_material(kind: PolicyKind, policy: Any, key: bytes) -> bytes:
                             "path_fields": _tuple_strings(item.path_fields),
                             "required_fields": _tuple_strings(item.required_fields),
                             "default_to_executor_cwd": item.default_to_executor_cwd,
-                            "argument_types": list(item.argument_types)})
+                            "argument_types": list(item.argument_types),
+                            "read_operation_field": _safe_scalar(item.read_operation_field, allow_none=True),
+                            "read_operations": _tuple_strings(item.read_operations)})
         data = {
             "tool_contracts": entries,
             "runtime_id": _safe_scalar(policy.runtime_id),
