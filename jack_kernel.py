@@ -10977,9 +10977,9 @@ class OpenAICompatibleBackend:
         return self._resolved_model
 
     async def refresh_loaded_model(self) -> str:
-        """Rediscover LM Studio at a Kernel-owned idle discovery boundary."""
+        """Rediscover only at a Kernel-owned idle discovery boundary."""
         if self.cfg.backend_profile != "lmstudio":
-            return await self.resolve_model()
+            return await self.resolve_model(refresh=True)
         async with self._model_lock:
             previous = (self._resolved_model, self._detected_context_length)
             try:
@@ -11015,78 +11015,64 @@ class OpenAICompatibleBackend:
 
     async def refresh_dynamic_reasoning(self) -> str:
         """Refresh at idle admission only; never poll or reload inside a live turn."""
-        if self.cfg.backend_profile == "lmstudio":
-            return await self.refresh_loaded_model()
-        model = await self.resolve_model()
-        async with self._model_lock:
-            if self.cfg.backend_profile == "ollama":
-                loaded = await self._ollama_loaded_context(model)
-                if loaded:
-                    self._detected_context_length = loaded
-                    self._detected_context_source = "ollama_loaded_instance"
-                elif self._detected_context_source == "ollama_loaded_instance":
-                    self._detected_context_length = 0
-                    self._detected_context_source = "unknown"
-            else:
-                try:
-                    response = await self._client.get(f"{self.cfg.backend_base_url}/models",
-                                                      headers=self._headers(), timeout=3.0,
-                                                      follow_redirects=False)
-                    response.raise_for_status()
-                    data = response.json().get("data") or []
-                    # Do not silently switch models. At a safe boundary the
-                    # configured model or auto-selected model must still be listed.
-                    item = next((x for x in data if isinstance(x, dict) and x.get("id") == model), {})
-                    if not item:
-                        self._set_working_context(0, "")
-                        self._configured_rolling_context = 0
-                        self._configured_rolling_signature = ""
-                        self._rolling_observation = None
-                        return model
-                    context, signature = _llamacpp_working_context(item)
-                    self._set_working_context(context, signature)
-                    if context:
-                        self._detected_context_length = context
-                        self._detected_context_source = "llamacpp_slot"
-                    elif self._detected_context_source == "llamacpp_slot":
-                        self._detected_context_length = 0
-                        self._detected_context_source = "unknown"
-                    await self._external_rolling_metadata(model, item)
-                except (httpx.HTTPError, ValueError, AttributeError, TypeError):
-                    self._set_working_context(0, "")
-                    self._configured_rolling_context = 0
-                    self._configured_rolling_signature = ""
-                    self._rolling_observation = None
-                    self._logical_sequence_limit = 0
-                    if self._detected_context_source in {"llamacpp_slot", "koboldcpp_reserved_context"}:
-                        self._detected_context_length = 0
-                        self._detected_context_source = "unknown"
-        return model
+        return await self.refresh_loaded_model()
 
-    async def resolve_model(self) -> str:
-        if self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
+    def _invalidate_discovered_context(self) -> None:
+        """Forget observed capacity, not operator configuration or task evidence."""
+        self._detected_context_length = 0
+        self._detected_context_source = "unknown"
+        self._set_working_context(0, "")
+        self._configured_rolling_context = 0
+        self._configured_rolling_signature = ""
+        self._rolling_context_origin = "unknown"
+        self._rolling_observation = None
+        self._logical_sequence_limit = 0
+        self._supports_vision = None
+
+    async def resolve_model(self, *, refresh: bool = False) -> str:
+        if not refresh and self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
             return self._resolved_model
         async with self._model_lock:
-            if self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
+            if not refresh and self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
                 return self._resolved_model
 
             if self.cfg.backend_profile == "lmstudio":
                 return await self._resolve_lmstudio_model()
 
             url = f"{self.cfg.backend_base_url}/models"
+            previous = self._resolved_model
+            previous_context = self.context_length
+            previous_identity = self._rolling_identity()
             try:
-                r = await self._client.get(url, headers=self._headers())
+                if refresh:
+                    r = await self._client.get(url, headers=self._headers(),
+                                               timeout=3.0, follow_redirects=False)
+                else:
+                    r = await self._client.get(url, headers=self._headers())
                 r.raise_for_status()
-                data = r.json().get("data") or []
+                data = r.json().get("data")
+                if not isinstance(data, list) or any(
+                        not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                        or not item["id"].strip() for item in data):
+                    raise ValueError("Invalid backend model catalog")
             except Exception as exc:
+                # A failed optional idle probe is not proof that the selected
+                # model disappeared. Retain its ID for conventional inference,
+                # but never reuse uncertain measured capacity or rolling proof.
+                if refresh and previous:
+                    self._invalidate_discovered_context()
+                    LOG.warning("Idle model catalog unavailable; retaining selected model without observed capacity")
+                    return previous
                 raise HTTPException(
                     status_code=502,
                     detail=_upstream_diagnostic(f"Cannot query backend models at {url}: {exc}", safe="Cannot query backend models"),
                 ) from exc
-            self._model_metadata_checked = True
-            ids = [str(item.get("id", "")) for item in data if isinstance(item, dict) and item.get("id")]
+            ids = [item["id"] for item in data]
             if self._configured_model:
                 if self._configured_model not in ids:
+                    self._resolved_model = None
+                    self._model_metadata_checked = False
+                    self._invalidate_discovered_context()
                     raise HTTPException(
                         status_code=409,
                         detail=(
@@ -11095,8 +11081,14 @@ class OpenAICompatibleBackend:
                         ),
                     )
                 self._resolved_model = self._configured_model
+            elif previous in ids:
+                # A catalog reorder is not a model change.
+                self._resolved_model = previous
             else:
                 if not ids:
+                    self._resolved_model = None
+                    self._model_metadata_checked = False
+                    self._invalidate_discovered_context()
                     raise HTTPException(
                         status_code=503,
                         detail="The backend returned no models. Load a model or set JACK_BACKEND_MODEL explicitly.",
@@ -11113,7 +11105,10 @@ class OpenAICompatibleBackend:
                         self._resolved_model,
                     )
 
-            selected_item = next((item for item in data if str(item.get("id", "")) == self._resolved_model), {})
+            if previous != self._resolved_model:
+                self._invalidate_discovered_context()
+            self._model_metadata_checked = True
+            selected_item = next((item for item in data if item["id"] == self._resolved_model), {})
             self._detected_context_length = self._extract_context_length(selected_item)
             self._detected_context_source = "backend_model_metadata"
             context, signature = _llamacpp_working_context(selected_item)
@@ -11132,6 +11127,13 @@ class OpenAICompatibleBackend:
                 await self._external_rolling_metadata(self._resolved_model, selected_item)
             if self._detected_context_length > 0 and not self.cfg.backend_context_length:
                 LOG.info("Detected backend context length from model metadata: %d", self._detected_context_length)
+            if (previous != self._resolved_model or previous_context != self.context_length
+                    or previous_identity != self._rolling_identity()):
+                self._rolling_observation = None
+                self._agentic_previous_prompt_by_stage.clear()
+                self._agentic_previous_prompt = None
+                self._cache_byte_probe = CacheBytePrefixProbe()
+                self._stage1_cache_stabilizer = Stage1CacheStabilizer()
             LOG.info("Resolved backend model: %s", self._resolved_model)
             return self._resolved_model
 
@@ -13002,7 +13004,6 @@ class JackQwenKernel:
             if (
                 backend is self.backend
                 and isinstance(backend, OpenAICompatibleBackend)
-                and backend.cfg.backend_profile == "lmstudio"
                 and backend._resolved_model is not None
                 and not DEEP_REASONING_MODE
                 and self._model_discovery_active == 0
@@ -16746,8 +16747,6 @@ class JackQwenKernel:
             if isinstance(self.backend, OpenAICompatibleBackend):
                 await self._expire_idle_discovery_checkpoints()
             if (isinstance(self.backend, OpenAICompatibleBackend)
-                    and (self.backend.cfg.backend_profile == "lmstudio"
-                         or _dynamic_reasoning_policy(self.cfg)[0])
                     and self.backend._resolved_model is not None
                     and self._model_discovery_active == 0
                     and not DEEP_REASONING_MODE
