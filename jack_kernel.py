@@ -4400,10 +4400,10 @@ def _inspector_stalled_inspection_history(history, message, span):
     return repaired, already_guided
 
 
-def _coder_planner_repeated_failed_inspection(
+def _coder_planner_failed_inspection_key(
     history: List[Dict[str, Any]], candidate_calls: Any
-) -> bool:
-    """Stop an identical failed Planner inspection before its second execution.
+) -> Optional[str]:
+    """Identify the latest matching, failed inspection, not any historical failure.
 
     An exact action signature, not model text or tool-call ID, establishes
     identity. Only failures returned by a tool in this authenticated Planner
@@ -4412,15 +4412,22 @@ def _coder_planner_repeated_failed_inspection(
     host receipts so pruning cannot reset the failure boundary.
     """
     if not isinstance(candidate_calls, list) or len(candidate_calls) != 1:
-        return False
+        return None
     signature = _agentic_tool_action_signature(candidate_calls[0])
     if (signature is None or signature[2]
             or signature[0] not in _CODER_PLANNER_READ_TOOLS):
-        return False
+        return None
     target = active_response_target(history)
     if target is None:
-        return False
+        return None
     pending: Dict[str, Tuple[str, str, bool]] = {}
+    latest_failure = None
+
+    def failure_key(call_id: Any) -> str:
+        # Call identity binds the recovery allowance to one observed failure,
+        # rather than exhausting every later, unrelated read in the stage.
+        # Compacted receipts retain the same call ID and action signature.
+        return _sha256_text(json.dumps([signature, call_id], ensure_ascii=True))
     for item in history[int(target["history_index"]) + 1:]:
         if not isinstance(item, dict):
             continue
@@ -4432,7 +4439,9 @@ def _coder_planner_repeated_failed_inspection(
                 continue
             if (item.get("_jack_tool_outcome") == TOOL_FAILED
                     or item.get("_jack_tool_status") == "FAILED"):
-                return True
+                latest_failure = failure_key(item.get("_jack_tool_call_id"))
+            else:
+                latest_failure = None
             continue
         if not item.get("_jack_internal_tool_exchange"):
             continue
@@ -4458,8 +4467,17 @@ def _coder_planner_repeated_failed_inspection(
             )
             if (outcome == TOOL_FAILED or item.get("_jack_internal_tool_failed")
                     or missing_read):
-                return True
-    return False
+                latest_failure = failure_key(item.get("tool_call_id"))
+            else:
+                latest_failure = None
+    return latest_failure
+
+
+def _coder_planner_repeated_failed_inspection(
+    history: List[Dict[str, Any]], candidate_calls: Any
+) -> bool:
+    """Compatibility predicate for the exact latest failed inspection."""
+    return _coder_planner_failed_inspection_key(history, candidate_calls) is not None
 
 
 def _stage_recovery_notice_seen(history: List[Dict[str, Any]], stage_key: str, marker: str) -> bool:
@@ -13228,15 +13246,15 @@ class JackQwenKernel:
 
         if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
                 and msg.get("tool_calls")
-                and _coder_planner_repeated_failed_inspection(history, msg["tool_calls"])):
-            if _stage_recovery_notice_seen(history, stage_key, "_jack_internal_failed_read_recovery"):
+                and (failed_inspection_key := _coder_planner_failed_inspection_key(history, msg["tool_calls"])) is not None):
+            if _stage_recovery_notice_seen(history, failed_inspection_key, "_jack_internal_failed_read_recovery"):
                 LOG.warning("Planner repeated a failed inspection after guidance; handing task to Coder")
                 return _coder_planner_host_handoff_result(history, str(msg.get("content") or ""))
             history[:] = _tool_recovery_check(
                 history, msg, ["This exact read-only inspection already failed; no duplicate call was executed. "
                                "Use another authorized inspection with a different target or finish the plan from existing evidence."],
                 stage_key, secondary_system, usage)
-            history[-1]["_jack_internal_failed_read_recovery"] = stage_key
+            history[-1]["_jack_internal_failed_read_recovery"] = failed_inspection_key
             return await self._run_stage(
                 history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
                 append=append, same_stage_resume=True,
@@ -14096,8 +14114,8 @@ class JackQwenKernel:
 
         if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
                 and message.get("tool_calls")
-                and _coder_planner_repeated_failed_inspection(history, message["tool_calls"])):
-            if _stage_recovery_notice_seen(history, stage_key, "_jack_internal_failed_read_recovery"):
+                and (failed_inspection_key := _coder_planner_failed_inspection_key(history, message["tool_calls"])) is not None):
+            if _stage_recovery_notice_seen(history, failed_inspection_key, "_jack_internal_failed_read_recovery"):
                 LOG.warning("Planner repeated a failed inspection after guidance; handing task to Coder")
                 fallback = _coder_planner_host_handoff_result(history, message["content"])
                 yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}
@@ -14107,7 +14125,7 @@ class JackQwenKernel:
                 history, message, ["This exact read-only inspection already failed; no duplicate call was executed. "
                                    "Use another authorized inspection with a different target or finish the plan from existing evidence."],
                 stage_key, secondary_system, usage)
-            history[-1]["_jack_internal_failed_read_recovery"] = stage_key
+            history[-1]["_jack_internal_failed_read_recovery"] = failed_inspection_key
             async with contextlib.aclosing(self._run_stage_streamed(
                 history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
                 append=append, same_stage_resume=True,
