@@ -2911,22 +2911,16 @@ def _debugging_report_only_tool_surface(
 ) -> Tuple[List[Dict[str, Any]], Any]:
     """Project a caller tool surface suitable for report-only Code Debugging."""
     if not tools:
-        raise HTTPException(
-            status_code=400,
-            detail="Code Debugging requires caller-provided inspection tools.",
-        )
+        # Pasted code and diagnostic evidence are legitimate report-only
+        # inputs. A missing inspection capability is not a security failure.
+        return [], "none"
     kept = [copy.deepcopy(tool) for tool in tools if not _debugging_tool_is_direct_mutator(tool)]
     removed = [_debugging_tool_name(tool) or "<unnamed>" for tool in tools if _debugging_tool_is_direct_mutator(tool)]
     if removed:
         LOG.info("Code Debugging report-only policy removed direct mutation tools: %s", ", ".join(removed))
     if not kept:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Code Debugging report-only mode requires at least one non-mutation inspection tool; "
-                "the caller supplied only direct mutation tools."
-            ),
-        )
+        # Withhold all mutators; keep the legitimate report-only task.
+        return [], "none"
     normalized_choice = _normalize_agent_tool_choice(tool_choice, kept)
     if isinstance(tool_choice, dict) and normalized_choice is None:
         normalized_choice = "auto"
@@ -7594,6 +7588,8 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
             lines.append("Other tools (see native descriptions): " + ", ".join(other))
     else:
         lines.append("Tools: none available in this request.")
+        if role == "debugger":
+            lines.append("Audit only supplied evidence. External files and runtime behavior are unverified; do not claim independent inspection or invent findings.")
     lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer. Preserve useful work.")
     return "\n".join(lines)
 
