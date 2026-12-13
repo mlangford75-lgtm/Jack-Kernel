@@ -15322,6 +15322,38 @@ class JackQwenKernel:
             detail="Pending Jack tool transaction is missing its released call",
         )
 
+    @staticmethod
+    def _same_accepted_tool_results(
+        accepted: Any, supplied: Any, admitted_calls: Dict[str, Any]
+    ) -> bool:
+        """Permit only redundant, verified tool-name metadata differences.
+
+        The original accepted tuple remains sealed and is always the source of
+        resumed evidence. Content, call IDs, outcome, failure metadata and all
+        other fields must agree. Never infer an execution result from a name.
+        """
+        if accepted == supplied:
+            return True
+        if len(accepted) != len(supplied):
+            return False
+        for previous, current in zip(accepted, supplied):
+            if previous == current:
+                continue
+            call_id = previous.get("tool_call_id")
+            if current.get("tool_call_id") != call_id:
+                return False
+            call = admitted_calls.get(call_id)
+            function = call.get("function") if isinstance(call, dict) else None
+            name = function.get("name") if isinstance(function, dict) else None
+            if not isinstance(name, str) or not name:
+                return False
+            if any(item.get("name") not in (None, name) for item in (previous, current)):
+                return False
+            if ({key: value for key, value in previous.items() if key != "name"}
+                    != {key: value for key, value in current.items() if key != "name"}):
+                return False
+        return True
+
     async def _consume_pending_tool_resume(
         self, messages: List[Dict[str, Any]]
     ) -> Optional[Tuple[PendingToolResume, List[Dict[str, Any]]]]:
@@ -15472,7 +15504,8 @@ class JackQwenKernel:
                 self._pending_authority.transition(state, in_flight=True,
                     accept=tuple(copy.deepcopy(matched_messages)),
                     context=_phase4_current_executor_context())
-            elif state.accepted_tool_results != matched_messages:
+            elif not self._same_accepted_tool_results(
+                    state.accepted_tool_results, matched_messages, admitted_calls):
                 raise HTTPException(
                     status_code=409,
                     detail="Retried tool results differ from authenticated results already accepted by Jack.",
