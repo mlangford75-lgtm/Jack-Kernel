@@ -2,6 +2,10 @@
 
 The central technical reference. Start with the [project overview](../README.md) or [quick start](../GETTING_STARTED.md). Main, published packages and experimental development have distinct qualification states.
 
+## Engineering governance
+
+[Jack Building Philosophy](../JACK_BUILDING_PHILOSOPHY.md) is the permanent engineering charter. [Governing Build Documents](Governing-Build-Documents/README.md) contains the active governing plans; completed programs are archived without retiring the charter.
+
 ## Architecture and cognition
 
 | Subject | Reference |
