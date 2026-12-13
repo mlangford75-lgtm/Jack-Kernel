@@ -550,7 +550,9 @@ _CREDENTIAL_COLLISION_WITNESSES = (
 )
 
 
-def credential_collision_count(effective_canary_policy: Any) -> int:
+def credential_collision_count(
+    effective_canary_policy: Any, credential_policy: RuntimeCredentialPolicy
+) -> int:
     """Return the count of automatic credentials with demonstrated collisions.
 
     Use the exact runtime matching semantics, including configured fragment
@@ -562,19 +564,28 @@ def credential_collision_count(effective_canary_policy: Any) -> int:
 
     if not isinstance(effective_canary_policy, RuntimeCanaryPolicy):
         raise TypeError("effective_canary_policy must be a RuntimeCanaryPolicy")
+    if not isinstance(credential_policy, RuntimeCredentialPolicy):
+        raise TypeError("credential_policy must be a RuntimeCredentialPolicy")
+    if (effective_canary_policy.runtime_id != credential_policy.runtime_id
+            or effective_canary_policy.lane_id != credential_policy.lane_id):
+        raise RuntimeError("Credential suitability policy ownership mismatch")
+    patterns = {item.canary_id: item for item in effective_canary_policy.canaries._patterns}
     count = 0
-    for pattern in effective_canary_policy.canaries._patterns:
-        if not pattern.canary_id.startswith("credential:"):
-            continue
+    for credential in credential_policy.credentials:
+        pattern = patterns.get(credential.credential_id)
+        if pattern is None or pattern.value != credential.value:
+            raise RuntimeError("Credential suitability policy binding mismatch")
         scanner = DeterministicCanarySet((pattern,))
         if any(scanner.find(witness) is not None for witness in _CREDENTIAL_COLLISION_WITNESSES):
             count += 1
     return count
 
 
-def require_credential_suitability(effective_canary_policy: Any) -> None:
+def require_credential_suitability(
+    effective_canary_policy: Any, credential_policy: RuntimeCredentialPolicy
+) -> None:
     """Refuse an unusable secured configuration without reducing protection."""
-    if credential_collision_count(effective_canary_policy):
+    if credential_collision_count(effective_canary_policy, credential_policy):
         raise RuntimeError(
             "Credential configuration collides with ordinary model text under "
             "the active Canary policy. Replace the affected configured credentials "
