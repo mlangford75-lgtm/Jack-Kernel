@@ -21252,8 +21252,8 @@ def _run_transactional_editor(editor: Any, cfg: Dict[str, Any]) -> None:
     cfg.update(candidate)
 
 
-def _security_center_effective_canaries(cfg: Dict[str, Any], canary_policy: Any):
-    """Project effective automatic and custom Canaries without exposing values."""
+def _security_center_credential_policy(cfg: Dict[str, Any]):
+    """Resolve configured credential ownership for the launcher preflight."""
     from types import SimpleNamespace
     import jack_credential_guard as credentials
     candidate_cfg = SimpleNamespace(
@@ -21273,9 +21273,15 @@ def _security_center_effective_canaries(cfg: Dict[str, Any], canary_policy: Any)
         CFG=candidate_cfg, RUNTIME_ID=RUNTIME_ID, LANE_ID=LANE_ID,
         _load_pi_control_bridge=_load_pi_control_bridge,
     )
-    return credentials.merge_runtime_canary_policy(
-        canary_policy, credentials.build_runtime_credential_policy(candidate)
-    )
+    return credentials.build_runtime_credential_policy(candidate)
+
+
+def _security_center_effective_canaries(cfg: Dict[str, Any], canary_policy: Any, *, credential_policy=None):
+    """Project effective automatic and custom Canaries without exposing values."""
+    import jack_credential_guard as credentials
+    if credential_policy is None:
+        credential_policy = _security_center_credential_policy(cfg)
+    return credentials.merge_runtime_canary_policy(canary_policy, credential_policy)
 
 
 def _security_center_policies(cfg: Dict[str, Any]):
@@ -21347,12 +21353,14 @@ def _security_center_summary(cfg: Dict[str, Any]) -> None:
     # A warning is informational only; it cannot weaken credential authority
     # or prevent ordinary configuration inspection.
     try:
-        effective_canaries = _security_center_effective_canaries(cfg, canaries)
+        credential_policy = _security_center_credential_policy(cfg)
+        effective_canaries = _security_center_effective_canaries(
+            cfg, canaries, credential_policy=credential_policy)
     except Exception:
         print("StreamingIRQ: effective credential sensitivity could not be inspected; secured startup validates it.")
     else:
         import jack_credential_guard as credentials
-        if credentials.credential_collision_count(effective_canaries):
+        if credentials.credential_collision_count(effective_canaries, credential_policy):
             print("STARTUP BLOCKED: configured credentials collide with ordinary model text. "
                   "Replace affected credentials at both ends of their authorized route; "
                   "credential protection remains required. Values hidden.")
@@ -22807,8 +22815,10 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         env[key] = str(value)
     _, canary_policy, path_raw, canary_raw = _security_center_policies(cfg)
     import jack_credential_guard as credentials
+    credential_policy = _security_center_credential_policy(cfg)
     credentials.require_credential_suitability(
-        _security_center_effective_canaries(cfg, canary_policy)
+        _security_center_effective_canaries(cfg, canary_policy, credential_policy=credential_policy),
+        credential_policy,
     )
     env["JACK_PATH_POLICY_JSON"] = path_raw
     env["JACK_CANARY_POLICY_JSON"] = canary_raw
