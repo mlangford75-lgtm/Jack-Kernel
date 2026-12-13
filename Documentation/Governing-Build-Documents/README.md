@@ -6,7 +6,7 @@ Start with the permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOP
 
 ## Current program — Omni v1.2, Priority 0
 
-**Binding owner directive (December 13, 2026):** Architectural Resilience and Proportional Enforcement is mandatory, highest-priority and release-blocking. Correct the failures discovered from unavailable vision onward before unrelated development or Inspector live qualification. The approved 33-page Omni v1.2 PDF supersedes the previous execution order; the v1.1 obligations and acceptance oracles remain binding. The v1.2 formatted PDF and full text edition have not yet been published in this directory. This index records the active directive, not a replacement whitepaper.
+**Binding owner directive (December 13, 2026):** Architectural Resilience and Proportional Enforcement is mandatory, highest-priority and release-blocking. Correct the failures discovered from unavailable vision onward before unrelated development or Inspector live qualification. The approved 33-page Omni v1.2 PDF supersedes the previous execution order; the v1.1 obligations and acceptance oracles remain binding. Read the complete [Omni v1.2 full text edition](Jack_Kernel_Omni_Whitepaper_v1.2.md) before implementation or qualification. The original formatted PDF remains pending publication; source identity is recorded in the text edition. This index is not a replacement whitepaper.
 
 | Package | Priority 0 requirements |
 | --- | --- |
