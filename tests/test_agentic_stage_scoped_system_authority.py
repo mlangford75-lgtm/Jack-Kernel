@@ -37,9 +37,11 @@ def load(monkeypatch, tmp_path, *, cache_enabled=True, profile="thorough"):
 
 def assert_memory_wire(k, messages, *, user, answer, reasoning):
     assert [m["role"] for m in messages] == ["system", "user"]
-    header = k._jack_kernel_message(k.STAGES["extended_reflection"], {})
-    assert header.endswith("Tools: none in this stage.")
-    assert messages[0]["content"] == header + "\n\n" + k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    # The memory-only directive is authoritative; the operational synopsis
+    # is not repeated in this tools-off stage.
+    assert not k.STAGES["extended_reflection"].allow_tools
+    assert messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    assert not messages[0]["content"].startswith("Jack Kernel Message:")
     prefix = "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
     suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
     text = messages[1]["content"]
