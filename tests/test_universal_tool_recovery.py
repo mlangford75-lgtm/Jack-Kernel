@@ -731,3 +731,101 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         assert not any(item.get("_jack_extended_candidate_response") for item in h)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("sequential", [False, True])
+def test_omni_sequential_scheduling_restricts_actual_stage_release(
+        monkeypatch, tmp_path, streamed, sequential):
+    k = load(monkeypatch, tmp_path, mode="off")
+    h = [{"role": "user", "content": "Inspect the sources."}]
+    offered = [{"type": "function", "function": {"name": "read",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                               "required": ["path"]}}}]
+    proposals = [call(1801, "read", {"path": "first.py"}),
+                 call(1802, "read", {"path": "second.py"})]
+    checked = []
+
+    class Backend:
+        async def chat(self, **kwargs):
+            return {"choices": [{"message": {"role": "assistant", "content": "",
+                                             "tool_calls": proposals},
+                                  "finish_reason": "tool_calls"}]}
+
+        async def chat_stream(self, **kwargs):
+            yield {"choices": [{"delta": {"tool_calls": [
+                dict(item, index=i) for i, item in enumerate(proposals)]},
+                "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+
+    def admit(calls):
+        checked.extend(calls)
+        return calls, []
+
+    k.KERNEL.backend = Backend()
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", admit)
+
+    async def run():
+        token = k._SEQUENTIAL_TOOL_CALLS.set(sequential)
+        try:
+            kwargs = dict(tools=offered, tool_choice="auto", append=False)
+            if streamed:
+                packets = [x async for x in k.KERNEL._run_stage_streamed(h, "", "thesis", {}, **kwargs)]
+                result = next(x["data"] for x in packets if x.get("kind") == "result")
+            else:
+                result = await k.KERNEL._run_stage(h, "", "thesis", {}, **kwargs)
+            message = result["choices"][0]["message"]
+            assert checked == proposals
+            expected = proposals[:1] if sequential else proposals
+            assert message["tool_calls"] == expected
+            if sequential:
+                assert message["_jack_phase4_withheld_tool_call_ids"] == [proposals[1]["id"]]
+                assert k._SEQUENTIAL_WITHHELD_NOTICE in message["_jack_phase4_deferred_tool_rejection_errors"]
+            release = await k.KERNEL._register_stage_tool_resume(
+                stage_key="thesis", history=h, secondary_system="", usage={},
+                tools=offered, tool_choice="auto", data=result)
+            assert release.tool_calls == expected
+            state = k.KERNEL._pending_tool_resumes[proposals[0]["id"]]
+            assert state.sequential_tools is sequential
+            if sequential:
+                assert proposals[1]["id"] not in k.KERNEL._pending_tool_resumes
+                owner_token = k._REQUEST_RESUME_OWNER.set(
+                    {"kernel": k.KERNEL, "task": asyncio.current_task(), "state": None})
+                request_token = k._SEQUENTIAL_TOOL_CALLS.set(False)
+                try:
+                    k.KERNEL._claim_request_resume(state)
+                    assert k._SEQUENTIAL_TOOL_CALLS.get() is True
+                finally:
+                    k._SEQUENTIAL_TOOL_CALLS.reset(request_token)
+                    k._REQUEST_RESUME_OWNER.reset(owner_token)
+                state.sequential_tools = False
+                with pytest.raises(k.DynamicAuthorityUnavailable):
+                    k.KERNEL._pending_authority.verify(state)
+            else:
+                await k.KERNEL._retire_pending_tool_resume(state)
+        finally:
+            k._SEQUENTIAL_TOOL_CALLS.reset(token)
+
+    asyncio.run(run())
+
+
+def test_omni_request_restrictions_across_chat_and_responses(monkeypatch, tmp_path):
+    import jack_responses_compat as compat
+    k = load(monkeypatch, tmp_path, mode="off")
+    body = {"messages": [{"role": "user", "content": "Inspect"}]}
+    assert k.sanitize_agent_request({**body, "parallel_tool_calls": False})["parallel_tool_calls"] is False
+    assert "parallel_tool_calls" not in k.sanitize_agent_request({**body, "parallel_tool_calls": True})
+    with pytest.raises(k.HTTPException, match="must be a boolean"):
+        k.sanitize_agent_request({**body, "parallel_tool_calls": "false"})
+    for fmt in ({"type": "json_object"}, {"type": "json_schema", "json_schema": {"name": "answer"}}):
+        with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
+            k.sanitize_agent_request({**body, "response_format": fmt})
+    assert k.sanitize_agent_request({**body, "response_format": {"type": "text"}})["messages"] == body["messages"]
+    chat, _ = compat._chat_body({"input": "Inspect", "parallel_tool_calls": False,
+                                 "text": {"format": {"type": "text"}}})
+    assert k.sanitize_agent_request(chat)["parallel_tool_calls"] is False
+    chat, _ = compat._chat_body({"input": "Inspect", "text": {"format": {
+        "type": "json_schema", "name": "answer", "schema": {"type": "object"}, "strict": True}}})
+    assert chat["response_format"]["json_schema"]["strict"] is True
+    with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
+        k.sanitize_agent_request(chat)
