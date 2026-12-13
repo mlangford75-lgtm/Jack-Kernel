@@ -332,3 +332,58 @@ def test_extra_header_ambiguous_or_missing_designation_is_rejected(headers, name
     with pytest.raises(RuntimeError, match="Credential Isolation and DLP"):
         guard.build_runtime_credential_policy(_jack(
             backend_extra_headers=headers, backend_secret_header_names=names))
+
+
+@pytest.mark.parametrize("secret", ["local", "admin", "password123", "1234567890"])
+def test_omni_demonstrated_credential_collision_is_not_a_dlp_exception(secret):
+    jack = _jack(api_key=secret)
+    credentials = guard.build_runtime_credential_policy(jack)
+    initial = evidence.build_static_runtime_canary_policy(
+        runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
+    effective = guard.merge_runtime_canary_policy(initial, credentials)
+    assert guard.credential_collision_count(effective) >= 1
+    with pytest.raises(RuntimeError, match="Replace the affected configured credentials") as caught:
+        guard.require_credential_suitability(effective)
+    assert secret not in str(caught.value)
+    # Validation must never mutate the security policy or exclude the value.
+    assert effective.canaries.find(secret) is not None
+    with pytest.raises(guard.ProtectedCredentialInterrupt):
+        credentials.guard_model_payload({"messages": [{"role": "user", "content": secret}]})
+    detector = evidence.StreamingCanaryDetector(effective.canaries)
+    first, match = detector.feed_guarded(secret[:-1])
+    assert match is None
+    second, match = detector.feed_guarded(secret[-1:])
+    assert match is not None and first + second == ""
+
+
+def test_omni_collision_validation_does_not_use_length_as_a_proxy():
+    secret = "zQ7m"
+    jack = _jack(api_key=secret)
+    policy = guard.build_runtime_credential_policy(jack)
+    initial = evidence.build_static_runtime_canary_policy(
+        runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
+    effective = guard.merge_runtime_canary_policy(initial, policy)
+    assert effective.canaries.short_match_count() >= 1
+    assert guard.credential_collision_count(effective) == 0
+    guard.require_credential_suitability(effective)
+    assert effective.canaries.find(secret) is not None
+
+
+def test_omni_detects_effective_fragment_collision_and_accepts_rotated_key():
+    jack = _jack(api_key="local-4zT8QjN2wX6v")
+    initial = evidence.RuntimeCanaryPolicy(
+        runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID,
+        canaries=evidence.DeterministicCanarySet(()), sensitivity_percent=25)
+    policy = guard.build_runtime_credential_policy(jack)
+    effective = guard.merge_runtime_canary_policy(initial, policy)
+    assert guard.credential_collision_count(effective) >= 1
+    # Isolate the rotation test from unrelated fixture credentials, which may
+    # themselves have ordinary-text fragments under explicit 25% matching.
+    rotated = _jack(api_key="q7K9v2P4x8R6n3T5", backend_api_key="",
+                    backend_header_value="", backend_password="",
+                    backend_authorization_value="")
+    rotated._load_pi_control_bridge = lambda: {}
+    effective = guard.merge_runtime_canary_policy(
+        initial, guard.build_runtime_credential_policy(rotated))
+    guard.require_credential_suitability(effective)
+    assert effective.canaries.find(rotated.CFG.api_key) is not None
