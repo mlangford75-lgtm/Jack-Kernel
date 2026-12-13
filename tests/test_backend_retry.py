@@ -360,3 +360,107 @@ def test_omni_finish_reason_aliases_do_not_invent_success_or_tool_calls():
     for reason in ("function_call", "tool_use"):
         assert normalize(reason) == reason
         assert normalize(reason, [{"id": "c"}]) == "tool_calls"
+
+
+def test_omni_vision_retry_remeasures_qualified_wire_without_renewing_budget(monkeypatch):
+    import copy
+    from types import SimpleNamespace
+    import pytest
+
+    class VisionClient(Client):
+        def __init__(self, rejection):
+            self.rejection = rejection
+            self.requests = []
+
+        def reply(self, payload, streamed):
+            self.requests.append(copy.deepcopy(payload))
+            if len(self.requests) == 1:
+                return Response(400, self.rejection)
+            if streamed:
+                return Response(200, lines=[
+                    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
+                    "", "data: [DONE]", ""])
+            return Response(200, data={"choices": [
+                {"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+        async def post(self, *args, **kwargs):
+            return self.reply(kwargs["json"], False)
+
+        def build_request(self, *args, **kwargs):
+            return kwargs["json"]
+
+        async def send(self, request, stream=False):
+            return self.reply(request, True)
+
+    async def run():
+        backend = m.OpenAICompatibleBackend(m.CFG)
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        primary = backend.cfg.backend_base_url.rstrip("/")
+        decision = SimpleNamespace(base_url=primary, primary_base_url=primary,
+                                   alternate_endpoint=False)
+        payload = {"model": "test-model", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "inspect"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}],
+            "temperature": 0.7}
+        monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (copy.deepcopy(payload), decision))
+        history = copy.deepcopy(payload["messages"])
+        args = dict(messages=history, secondary_system="", profile=m.STAGES["extended_initial"])
+
+        async def invoke(streamed):
+            if streamed:
+                return [chunk async for chunk in backend.chat_stream(**args)]
+            return await backend.chat(**args)
+
+        for streamed in (False, True):
+            for scenario in ("success", "measurement_unavailable", "unrelated_error"):
+                measurements = []
+
+                async def measure(wire, stage, source, nominal):
+                    assert source is history
+                    assert "test_output" not in wire
+                    measurements.append(copy.deepcopy(wire))
+                    if len(measurements) == 2 and scenario == "measurement_unavailable":
+                        return None
+                    return m.RequestMeasurement(100, 1, 1)
+
+                def encode(wire, budget):
+                    return dict(wire, test_reasoning=budget.reasoning, test_output=budget.output)
+
+                meter = m.GenerationBudgetMonitor()
+                meter.begin("extended_initial", True)
+                meter.context = 8192
+                meter.reasoning_limit = 300
+                meter.output_limit = 400
+                meter._controls = SimpleNamespace(measure=measure, encode=encode)
+                meter.accounting.reconcile({"completion_tokens": 70,
+                    "completion_tokens_details": {"reasoning_tokens": 30}})
+                meter.begin("extended_initial", True)
+                original_accounting = meter.accounting
+                before = (meter.remaining_reasoning(), meter.remaining_output())
+                token = m._DYNAMIC_REASONING_TURN.set(meter)
+                try:
+                    rejection = ('{"error":{"code":"unsupported_image_input"}}'
+                                 if scenario != "unrelated_error" else "Unknown model")
+                    client = VisionClient(rejection)
+                    backend._client = client
+                    if scenario == "success":
+                        await invoke(streamed)
+                        assert len(client.requests) == len(measurements) == 2
+                        assert client.requests[1]["messages"] == m._without_unsupported_vision(payload["messages"])
+                        assert client.requests[1]["test_reasoning"] == before[0]
+                        assert client.requests[1]["test_output"] == before[1]
+                    else:
+                        with pytest.raises(m.HTTPException):
+                            await invoke(streamed)
+                        assert len(client.requests) == 1
+                        assert len(measurements) == (2 if scenario == "measurement_unavailable" else 1)
+                    assert client.requests[0]["test_reasoning"] == before[0]
+                    assert client.requests[0]["test_output"] == before[1]
+                    assert meter.accounting is original_accounting
+                    assert (meter.remaining_reasoning(), meter.remaining_output()) == before
+                    assert history == payload["messages"]
+                finally:
+                    m._DYNAMIC_REASONING_TURN.reset(token)
+
+    asyncio.run(run())
