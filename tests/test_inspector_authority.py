@@ -508,7 +508,10 @@ def test_managed_directory_type_error_is_specific_and_catalog_aware(monkeypatch,
     assert not k._known_legacy_tool_failure(call(listing, {"path": str(tmp_path)}), error)
     tracker = k.ToolRecoveryState()
     tracker.fail(read + ":fixture", error)
-    tools = [tool(read, {"path": "string"}), tool(listing, {"path": "string"})]
+    tools = [{"type": "function", "function": {"name": entry["name"],
+              "parameters": entry["inputSchema"]}}
+             for entry in k._inspector_local_tool_definitions(qualified=True)
+             if entry["name"] in {read, listing}]
     assert listing in k._directory_recovery_advice(tracker, tools, "auto", "extended_initial")
     assert "No dedicated directory-listing" in k._directory_recovery_advice(tracker, tools, "none", "extended_initial")
     assert "No dedicated directory-listing" in k._directory_recovery_advice(
@@ -544,7 +547,10 @@ def test_acg_managed_error_contract_and_file_directory_correction(monkeypatch, t
     assert not k._known_legacy_tool_failure(call(reader, {"path": str(fixture)}), json.dumps({"content": generic}))
     tracker = k.ToolRecoveryState()
     tracker.fail(listing + ":fixture", error)
-    catalog = [tool(listing, {"path": "string"}), tool(reader, {"path": "string"})]
+    catalog = [{"type": "function", "function": {"name": entry["name"],
+                "parameters": entry["inputSchema"]}}
+               for entry in k._inspector_local_tool_definitions(qualified=True)
+               if entry["name"] in {listing, reader}]
     assert reader in k._filesystem_recovery_advice(tracker, catalog, "auto", "extended_initial")
     assert reader not in k._filesystem_recovery_advice(tracker, catalog, "none", "extended_initial")
     assert reader not in k._filesystem_recovery_advice(tracker, catalog, {"type": "function", "function": {"name": listing}}, "extended_initial")
