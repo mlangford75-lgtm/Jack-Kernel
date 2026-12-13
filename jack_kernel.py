@@ -3676,10 +3676,29 @@ def _debugging_intake_visible_content(stage: Dict[str, Any]) -> str:
     return f"{content}\n\n{_DEBUGGING_INTAKE_PRIMARY_DIRECTIVE_REMINDER}"
 
 
-def _debugging_user_question_from_result(stage: Dict[str, Any]) -> Optional[str]:
-    """Recognize the explicit model-to-user clarification interrupt contract."""
+def _debugging_require_completed_text_stage(stage: Dict[str, Any], stage_name: str) -> Dict[str, Any]:
+    """An incomplete generation cannot advance the durable Debugger report.
+
+    Valid native tool continuations have already been handled by the stage
+    runner. Never promote unknown stops, partial calls or length-limited
+    text into a completed pass, clarification or final-report identity.
+    The existing durable report is left untouched; no model output is
+    copied into diagnostics here.
+    """
     choice = (stage.get("choices") or [{}])[0] or {}
     msg = choice.get("message") or {}
+    reason = _normalize_backend_finish_reason(choice.get("finish_reason"), msg.get("tool_calls"))
+    if reason != "stop" or msg.get("tool_calls"):
+        raise HTTPException(
+            status_code=502,
+            detail=f"{stage_name} did not complete successfully. Previously committed diagnostic work is retained; incomplete output is not a completed report.",
+        )
+    return msg
+
+
+def _debugging_user_question_from_result(stage: Dict[str, Any]) -> Optional[str]:
+    """Recognize the explicit model-to-user clarification interrupt contract."""
+    msg = _debugging_require_completed_text_stage(stage, "Code Debugging pass")
     content = str(msg.get("content") or "").strip()
     if not content.startswith(_DEBUGGING_USER_QUESTION_PREFIX):
         return None
@@ -3701,8 +3720,7 @@ def _debugging_pass_summary_from_result(pass_number: int, stage: Dict[str, Any])
     severity, status, evidence, and repair guidance, but those are semantic
     instructions rather than a host-enforced serialization schema.
     """
-    choice = (stage.get("choices") or [{}])[0] or {}
-    msg = choice.get("message") or {}
+    msg = _debugging_require_completed_text_stage(stage, f"Code Debugging Pass {pass_number}")
     summary = str(msg.get("content") or "").strip()
     if not summary:
         raise HTTPException(status_code=502, detail=f"Code Debugging Pass {pass_number} returned no durable handoff summary.")
@@ -3869,8 +3887,7 @@ def _debugging_commit_final_report(run: DebuggingRunState, stage: Dict[str, Any]
     """Capture completed final-report cognition before attempting durable commit."""
     _debugging_validate_report_through(run, DEBUGGING_PASS_COUNT)
 
-    choice = (stage.get("choices") or [{}])[0] or {}
-    msg = choice.get("message") or {}
+    msg = _debugging_require_completed_text_stage(stage, "Code Debugging final report")
     final_report = str(msg.get("content") or "").strip()
 
     if not final_report:
@@ -13296,6 +13313,13 @@ class JackQwenKernel:
             # Backend output exhaustion is incomplete, not a successful frozen A1.
             raise GenerationBudgetExceeded("output", partial_content=_content_to_text(msg.get("content")),
                                            usage=dict(usage))
+        if (CODE_DEBUGGING_MODE
+                and (stage_key == "debug_summary" or _debugging_pass_from_stage_key(stage_key) is not None)
+                and choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}):
+            # A real backend generation ceiling is incomplete even when the
+            # optional dynamic meter was inactive. Never renew the allowance.
+            raise GenerationBudgetExceeded(
+                "output", partial_content=_content_to_text(msg.get("content")), usage=dict(usage))
         if not _content_to_text(msg.get("content")).strip() and not msg.get("tool_calls") and choice.get("finish_reason") == "stop":
             if not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery"):
                 history.append({"role": "user", "content": _EMPTY_STREAM_RECOVERY_NOTICE,
@@ -14041,6 +14065,20 @@ class JackQwenKernel:
             # Stage-1 content has been streamed as provisional reasoning, not
             # authoritative output. Return it once with explicit incomplete status.
             raise GenerationBudgetExceeded("output", partial_content=message["content"], usage=dict(usage))
+        if (CODE_DEBUGGING_MODE
+                and (stage_key == "debug_summary" or _debugging_pass_from_stage_key(stage_key) is not None)):
+            if finish_reason in {"length", "max_tokens", "max_output_tokens"}:
+                # Final-report content is already public; diagnostic passes
+                # streamed their content as provisional reasoning. Do not
+                # re-emit the final report or commit incomplete pass evidence.
+                partial = "" if stage_key == "debug_summary" else message["content"]
+                raise GenerationBudgetExceeded("output", partial_content=partial, usage=dict(usage))
+            if not tool_state and finish_reason != "stop":
+                # An unknown/missing/error terminal is not an empty clean
+                # generation and does not justify another inference.
+                raise HTTPException(status_code=502, detail=(
+                    f"{profile.name} did not complete successfully. "
+                    "Previously committed diagnostic work is retained; incomplete output is not a completed report."))
         if not message["content"] and not reasoning_content_parts and not reasoning_parts and not tool_state:
             if AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"}:
                 # A wholly empty SSE completion has released no model content or
@@ -14180,7 +14218,10 @@ class JackQwenKernel:
             if not (AGENTIC_CODER_MODE and stage_key == "coder_planner"):
                 # Do not concatenate a retry onto already-visible answer bytes.
                 # Stage 1/2 provisional output is not authoritative content.
-                provisional = AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"}
+                provisional = (
+                    (AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"})
+                    or (CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(stage_key) is not None)
+                )
                 if ((not message["content"] or provisional)
                         and not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_tools_off_recovery")):
                     history[:] = _tool_recovery_check(
