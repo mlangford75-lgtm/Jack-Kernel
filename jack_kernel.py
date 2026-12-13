@@ -12937,9 +12937,27 @@ class JackQwenKernel:
         self._model_discovery_lock = asyncio.Lock()
         self._model_discovery_active = 0
 
+    async def _expire_idle_discovery_checkpoints(self) -> None:
+        """Settle expired suspension records before checking idle eligibility.
+
+        Caller owns the discovery lock. Never retire a live transaction or
+        bypass pending-authority verification. Each existing expiry routine
+        owns its corresponding checkpoint index and durability semantics.
+        """
+        if self._model_discovery_active != 0:
+            return
+        async with self._pending_tool_resume_lock:
+            await self._expire_pending_tool_resumes_locked()
+        async with self._pending_debugging_intake_resume_lock:
+            await self._expire_pending_debugging_intake_resumes_locked()
+        async with self._pending_debugging_user_resume_lock:
+            await self._expire_pending_debugging_user_resumes_locked()
+
     async def _resolve_discovery_model(self, backend: OpenAICompatibleBackend) -> str:
         """Public metadata discovery cannot replace an in-use model selection."""
         async with self._model_discovery_lock:
+            if backend is self.backend and isinstance(backend, OpenAICompatibleBackend):
+                await self._expire_idle_discovery_checkpoints()
             if (
                 backend is self.backend
                 and isinstance(backend, OpenAICompatibleBackend)
@@ -16627,8 +16645,11 @@ class JackQwenKernel:
         # lock over inference or settlement. Concurrent requests are counted,
         # and suspended checkpoints independently prevent model replacement.
         async with self._model_discovery_lock:
+            if isinstance(self.backend, OpenAICompatibleBackend):
+                await self._expire_idle_discovery_checkpoints()
             if (isinstance(self.backend, OpenAICompatibleBackend)
-                    and _dynamic_reasoning_policy(self.cfg)[0]
+                    and (self.backend.cfg.backend_profile == "lmstudio"
+                         or _dynamic_reasoning_policy(self.cfg)[0])
                     and self.backend._resolved_model is not None
                     and self._model_discovery_active == 0
                     and not DEEP_REASONING_MODE
@@ -16637,7 +16658,10 @@ class JackQwenKernel:
                     and not self._pending_debugging_user_resumes
                     and not _DEBUGGING_RUNS):
                 try:
-                    await self.backend.refresh_dynamic_reasoning()
+                    if _dynamic_reasoning_policy(self.cfg)[0]:
+                        await self.backend.refresh_dynamic_reasoning()
+                    else:
+                        await self.backend.refresh_loaded_model()
                 except (HTTPException, httpx.HTTPError, ValueError):
                     # A discovery miss is not a security failure. The existing
                     # inference resolver remains responsible for availability.
