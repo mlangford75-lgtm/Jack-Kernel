@@ -1971,6 +1971,75 @@ def _project_tool_images_for_chat_completions(messages: List[Dict[str, Any]]) ->
     return projected
 
 
+def _without_unsupported_vision(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Degrade only the backend wire view; never mutate canonical evidence."""
+    notice = (
+        "Jack Kernel Message: Image content is unavailable to the current model. "
+        "Use available text and authorized tools; do not claim visual inspection. "
+        "Report the limitation if visual evidence is essential."
+    )
+    projected = []
+    changed = False
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list) or not any(
+            isinstance(part, dict) and part.get("type") == "image_url" for part in content
+        ):
+            projected.append(message)
+            continue
+        changed = True
+        parts = [
+            {"type": "text", "text": notice}
+            if isinstance(part, dict) and part.get("type") == "image_url" else part
+            for part in content
+        ]
+        # Keep roles, ordering and tool identities; use a plain text surface
+        # when the remaining blocks are all text (including text-only engines).
+        content = ("\n".join(part["text"] for part in parts)
+                   if all(isinstance(part, dict) and part.get("type") == "text"
+                          and isinstance(part.get("text"), str) and set(part) == {"type", "text"}
+                          for part in parts) else parts)
+        projected.append({**message, "content": content})
+    return projected if changed else messages
+
+
+def _explicit_unsupported_vision(body: str) -> bool:
+    """Recognize capability rejection, not arbitrary bad requests or bad media."""
+    try:
+        envelope = json.loads(body)
+    except (ValueError, TypeError, RecursionError):
+        envelope = None
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    if isinstance(error, dict):
+        if error.get("code") in ("unsupported_image_input", "vision_not_supported", "unsupported_vision"):
+            return True
+        message = error.get("message")
+    elif isinstance(error, str):
+        message = error
+    elif envelope is None:
+        message = body
+    else:
+        return False
+    if not isinstance(message, str):
+        return False
+    # Deliberately narrow: invalid image bytes, authentication, and unrelated
+    # schema errors are not evidence that vision itself is unsupported.
+    return bool(re.search(
+        r"\b(?:model (?:does not|doesn't) support (?:vision|image inputs?|images)|"
+        r"(?:vision|image inputs?|images) (?:is|are) not supported(?: by (?:this|the) model)?)\b",
+        message, re.IGNORECASE,
+    ))
+
+
+def _normalize_backend_finish_reason(reason: Any, structured_calls: Any = None) -> Any:
+    """Normalize known semantic aliases without inventing completion or calls."""
+    if reason in ("STOP", "end_turn", "end_of_turn", "eos", "stop_sequence"):
+        return "stop"
+    if reason in ("tool_use", "function_call") and structured_calls:
+        return "tool_calls"
+    return reason
+
+
 def _working_evidence_capsule_content(capsule: Dict[str, Any]) -> Any:
     """Carry image evidence as actual media, not token-expensive quoted base64."""
     media: List[Dict[str, Any]] = []
@@ -10392,8 +10461,11 @@ def _parse_lmstudio_v1_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
                 "working_context_length": _positive_context(config.get("context_length")),
                 "working_context_signature": _rolling_metadata_signature(
                     "lmstudio_v1", [key, instance_id, config, model.get("format"), model.get("capabilities")]),
-                "supports_vision": isinstance(model.get("capabilities"), dict)
-                and model["capabilities"].get("vision") is True,
+                "supports_vision": (
+                    model["capabilities"]["vision"]
+                    if isinstance(model.get("capabilities"), dict)
+                    and type(model["capabilities"].get("vision")) is bool else None
+                ),
             })
     return out
 
@@ -10537,7 +10609,7 @@ class OpenAICompatibleBackend:
         self._configured_rolling_signature: str = ""
         self._rolling_context_origin: str = "unknown"
         self._logical_sequence_limit: int = 0
-        self._supports_vision: bool = False
+        self._supports_vision: Optional[bool] = None
         self._model_metadata_checked: bool = False
         self._client = httpx.AsyncClient(timeout=cfg.backend_timeout_seconds)
         self._model_lock = asyncio.Lock()
@@ -10839,7 +10911,7 @@ class OpenAICompatibleBackend:
                                   selected.get("working_context_signature", ""))
         self._detected_context_source = ("lmstudio_loaded_instance" if self._loaded_working_context
                                          else "lmstudio_model_maximum")
-        self._supports_vision = selected.get("supports_vision") is True
+        self._supports_vision = selected.get("supports_vision")
         self._model_metadata_checked = True
         if self._detected_context_length > 0 and not self.cfg.backend_context_length:
             LOG.info("Detected loaded LM Studio context length: %d", self._detected_context_length)
@@ -10860,7 +10932,7 @@ class OpenAICompatibleBackend:
                 self._resolved_model = None
                 self._detected_context_length = 0
                 self._set_working_context(0, "")
-                self._supports_vision = False
+                self._supports_vision = None
                 self._model_metadata_checked = False
                 raise
             if previous != (resolved, self._detected_context_length):
@@ -11923,6 +11995,10 @@ class OpenAICompatibleBackend:
             self._stabilize_stage1_tool_cache_system(stage_messages, messages, profile)
         # Chat Completions transports image evidence as a user-role attachment.
         # Perform this only after all canonical stage/ownership projections.
+        # Known lack of vision is distinct from missing capability metadata.
+        # Degrade before tool-image lifting, so tool evidence keeps its role.
+        if self._supports_vision is False:
+            stage_messages = _without_unsupported_vision(stage_messages)
         stage_messages = _project_tool_images_for_chat_completions(stage_messages)
         sampling = self._sampling_for_profile(profile)
         payload: Dict[str, Any] = {
@@ -12038,7 +12114,16 @@ class OpenAICompatibleBackend:
                 break
             rejected = _rejected_optional_backend_fields(response.text, current_payload)
             if not rejected:
-                break
+                original = current_payload.get("messages", [])
+                degraded = _without_unsupported_vision(original) if _explicit_unsupported_vision(response.text) else original
+                if degraded is original:
+                    break
+                # Only a pre-generation rejection permits this retry. No
+                # canonical history, tool results, or model authority changes.
+                current_payload = {**current_payload, "messages": degraded}
+                LOG.info("Backend explicitly rejected vision; retrying text-only wire projection")
+                response = await post_primary_or_retry(current_payload)
+                continue
             current_payload = {key: value for key, value in current_payload.items()
                                if key not in rejected}
             if "id_slot" in rejected:
@@ -12155,6 +12240,13 @@ class OpenAICompatibleBackend:
             await response.aclose()
             rejected = _rejected_optional_backend_fields(raw, current_payload)
             if not rejected:
+                original = current_payload.get("messages", [])
+                degraded = _without_unsupported_vision(original) if _explicit_unsupported_vision(raw) else original
+                if degraded is not original:
+                    current_payload = {**current_payload, "messages": degraded}
+                    LOG.info("Backend explicitly rejected vision; retrying text-only wire projection")
+                    response = await send_stream(current_payload)
+                    continue
                 raise HTTPException(
                     status_code=502,
                     detail=f"Backend rejected streaming stage {profile.name}: {_upstream_diagnostic(raw)}",
@@ -13012,8 +13104,9 @@ class JackQwenKernel:
         aggregate_usage(usage, data.get("usage"))
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
-        if choice.get("finish_reason") in ("STOP", "end_turn"):
-            choice["finish_reason"] = "stop"
+        choice["finish_reason"] = _normalize_backend_finish_reason(
+            choice.get("finish_reason"), msg.get("tool_calls")
+        )
         # Preserve nonstream work. Byte observations are diagnostic, and only
         # an actual backend stop attributable to our cap is an exhaustion.
         nonstream_budget.observe(
@@ -13630,8 +13723,7 @@ class JackQwenKernel:
 
                 if choice.get("finish_reason"):
                     finish_reason = str(choice["finish_reason"])
-                    if finish_reason in ("STOP", "end_turn"):
-                        finish_reason = "stop"
+                    finish_reason = _normalize_backend_finish_reason(finish_reason, tool_state)
         except RepeatedReasoningLoop as loop_error:
             # Stage-2 repetition is terminal for memory, NOT for frozen A1.
             # The caller handles this as an explicit A1-only degraded commit.
