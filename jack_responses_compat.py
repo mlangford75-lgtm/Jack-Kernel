@@ -16,6 +16,7 @@ from jack_tool_outcomes import reported_tool_outcome, UNKNOWN as TOOL_UNKNOWN
 from jack_evidence_guard import (
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
     merge_tool_argument_fragment, tool_argument_text,
+    nonstream_client_lifetime,
 )
 
 
@@ -708,7 +709,7 @@ def register(jk: Any) -> None:
             )
         tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
         try:
-            async with jk._nonstream_client_lifetime(request):
+            async with nonstream_client_lifetime(request):
                 if executor_context is None:
                     result = await jk.KERNEL.run(chat)
                 else:
