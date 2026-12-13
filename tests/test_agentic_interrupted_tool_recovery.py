@@ -500,3 +500,53 @@ def test_omni_generic_idle_probe_failure_invalidates_observation_not_model(monke
         assert backend._rolling_observation is None
         assert await backend.resolve_model() == "old-model"
     asyncio.run(run())
+
+
+def test_omni_unpaired_historical_text_preserves_fresh_task_and_source(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    result = {"role": "tool", "tool_call_id": "lost-call",
+              "content": 'source bytes with "quotes" and \\ paths\nsecond line',
+              "is_error": False}
+    fresh = {"role": "user", "content": "Review the earlier result independently."}
+    history = [{"role": "user", "content": "Old task"}, result, fresh]
+    original = copy.deepcopy(history)
+    view = k.KERNEL.backend._stage_messages_for_profile(
+        history, k.STAGES["extended_initial"])
+    assert history == original
+    assert view[-1] == fresh
+    assert view[1]["role"] == "assistant"
+    assert result["content"] in view[1]["content"]
+    assert "UNVERIFIED HISTORICAL TOOL DATA" in view[1]["content"]
+    assert "tool_call_id" not in view[1] and "tool_calls" not in view[1]
+    assert k.active_response_target(history)["history_index"] == 2
+    # No earlier task may become a fresh task just because a result arrived.
+    assert k._historical_unpaired_tool_text(history[:-1]) == {}
+    assert k._historical_unpaired_tool_text([result]) == {}
+
+    monkeypatch.setattr(k, "AGENTIC_CODER_MODE", True)
+    planner = k._coder_isolate_planner_request(
+        history, k.STAGES["coder_planner"], source_history=history)
+    assert result["content"] in planner[-2]["content"]
+    assert "UNVERIFIED HISTORICAL TOOL DATA" in planner[-2]["content"]
+    assert fresh["content"] in planner[-1]["content"]
+    assert all(m.get("role") != "tool" and not m.get("tool_calls") for m in planner)
+    assert history == original
+
+
+def test_omni_historical_projection_does_not_rewrite_paired_or_opaque_results(
+        monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    proposal = {"role": "assistant", "tool_calls": [
+        {"id": "paired", "type": "function",
+         "function": {"name": "read", "arguments": "{}"}}]}
+    paired = {"role": "tool", "tool_call_id": "paired", "content": "paired"}
+    opaque = {"role": "tool", "tool_call_id": "image",
+              "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}
+    text = {"role": "tool", "tool_call_id": "text", "content": "keep exact"}
+    owned = {**text, "_jack_internal_tool_exchange": True}
+    new = {"role": "user", "content": "New task"}
+    assert k._historical_unpaired_tool_text([proposal, paired, new]) == {}
+    assert k._historical_unpaired_tool_text([opaque, text, new]) == {}
+    assert k._historical_unpaired_tool_text([owned, new]) == {}
+    # One-Shot Max retains only the independent new request.
+    assert k._one_shot_initial_history([text, new]) == [new]
