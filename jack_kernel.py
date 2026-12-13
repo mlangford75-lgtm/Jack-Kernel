@@ -4139,52 +4139,94 @@ def _coder_planner_rejection_count(history: List[Dict[str, Any]]) -> int:
     )
 
 
-def _coder_planner_inspection_cycle(
-    history: List[Dict[str, Any]], candidate_calls: Any
-) -> Optional[int]:
-    """Repeat of a completed read-only inspection cycle with identical evidence.
+def _local_inspection_batch_signature(calls: Any) -> Optional[Tuple[Any, ...]]:
+    """Recognize only known native reads or exact registered inspection tools.
 
-    Only the current authenticated Planner turn counts. Two fully completed
-    cycles with identical action arguments, outcomes and result bytes are
-    necessary. Any missing result, changed evidence or operation aborts detection.
-    This never affects Coder's tool authority or checks a model's prose.
+    A multi-call batch is order-independent, but multiplicity, arguments and
+    operation identity are significant. Unknown capabilities are not polling
+    or local inspection merely because their names sound read-only.
     """
-    if not isinstance(candidate_calls, list) or len(candidate_calls) != 1:
+    if not isinstance(calls, list) or not calls:
         return None
-    candidate = _agentic_tool_action_signature(candidate_calls[0])
-    if candidate is None or candidate[2] or candidate[0] not in _CODER_PLANNER_READ_TOOLS:
-        return None
+    actions = []
+    for call in calls:
+        signature = _agentic_tool_action_signature(call)
+        function = call.get("function") if isinstance(call, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        if (signature is None or signature[2]
+                or (name not in _CODER_PLANNER_READ_TOOLS
+                    and _coder_registered_inspection_contract(name) is None)):
+            return None
+        actions.append(signature)
+    return tuple(sorted(actions))
+
+
+def _local_inspection_cycle(
+    history: List[Dict[str, Any]], candidate_calls: Any, *,
+    stage_key: str, allow_failed: bool = False,
+) -> Optional[int]:
+    """Detect two completed identical batches/cycles in the active stage.
+
+    Match each accepted result to its host-owned call ID before comparing
+    action arguments, outcome and result digest. Never infer successful
+    execution from UNKNOWN. Changed evidence, new arguments (including page
+    offsets), incomplete exchanges and other capabilities break the cycle.
+    """
+    candidate = _local_inspection_batch_signature(candidate_calls)
     target = active_response_target(history)
-    if target is None:
+    if candidate is None or target is None:
         return None
     pending: Dict[str, Tuple[str, str, bool]] = {}
-    completed: List[Tuple[Tuple[str, str, bool], Tuple[str, str]]] = []
+    batch = []
+    completed = []
     for item in history[int(target["history_index"]) + 1:]:
         if not isinstance(item, dict):
             return None
+        if item.get("_jack_tool_evidence_receipt"):
+            pending.clear()
+            batch.clear()
+            completed.clear()
+            continue
         if not item.get("_jack_internal_tool_exchange"):
             continue
-        if item.get("_jack_stage_key") not in {None, "coder_planner"}:
-            return None
+        if item.get("_jack_stage_key") not in {None, stage_key}:
+            pending.clear()
+            batch.clear()
+            completed.clear()
+            continue
         if item.get("role") == "assistant":
             calls = item.get("tool_calls")
-            if not isinstance(calls, list) or len(calls) != 1:
-                return None
-            call = calls[0]
-            signature = _agentic_tool_action_signature(call)
-            call_id = call.get("id") if isinstance(call, dict) else None
-            if (signature is None or signature[2]
-                    or signature[0] not in _CODER_PLANNER_READ_TOOLS
-                    or not isinstance(call_id, str) or not call_id):
-                return None
-            pending[call_id] = signature
+            if pending:
+                completed.clear()
+            pending.clear()
+            batch.clear()
+            if _local_inspection_batch_signature(calls) is None:
+                completed.clear()
+                continue
+            for call in calls:
+                call_id = call.get("id")
+                if not isinstance(call_id, str) or not call_id or call_id in pending:
+                    return None
+                pending[call_id] = _agentic_tool_action_signature(call)
         elif item.get("role") == "tool":
             call_id = item.get("tool_call_id")
             if not isinstance(call_id, str) or call_id not in pending:
-                return None
+                pending.clear()
+                batch.clear()
+                completed.clear()
+                continue
             outcome = str(item.get("_jack_tool_outcome") or reported_tool_outcome(item))
+            if outcome == TOOL_FAILED and not allow_failed:
+                pending.clear()
+                batch.clear()
+                completed.clear()
+                continue
             evidence = (outcome, _sha256_text(_content_to_text(item.get("content"))))
-            completed.append((pending.pop(call_id), evidence))
+            batch.append((pending.pop(call_id), evidence))
+            if not pending:
+                completed.append(tuple(sorted(batch)))
+                completed = completed[-8:]
+                batch.clear()
         else:
             return None
     if pending:
@@ -4192,9 +4234,49 @@ def _coder_planner_inspection_cycle(
     for span in range(1, min(4, len(completed) // 2) + 1):
         prior = completed[-2 * span:-span]
         latest = completed[-span:]
-        if prior == latest and candidate == prior[0][0]:
+        if prior == latest and candidate == tuple(action for action, _ in prior[0]):
             return span
     return None
+
+
+def _coder_planner_inspection_cycle(
+    history: List[Dict[str, Any]], candidate_calls: Any
+) -> Optional[int]:
+    return _local_inspection_cycle(history, candidate_calls, stage_key="coder_planner",
+                                   allow_failed=True)
+
+
+def _inspector_stalled_inspection_history(history, message, span):
+    """First repetition: correct without expanding or removing authority.
+    Next unchanged proposal: finish this stage using the preserved evidence.
+    """
+    target = active_response_target(history)
+    already_guided = False
+    if target is not None:
+        for item in reversed(history[int(target["history_index"]) + 1:]):
+            if not isinstance(item, dict):
+                continue
+            if item.get("_jack_internal_tool_exchange") and item.get("role") == "tool":
+                break
+            if item.get("_jack_internal_inspection_stall_notice") is True:
+                already_guided = True
+                break
+    repaired = _tool_rejection_history(
+        history, message, ["Repeated local inspection returned unchanged evidence."],
+        STAGES["extended_initial"].name, forensic_stage_key="extended_initial",
+    )
+    repaired[-1]["content"] = (
+        "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+        "Jack Kernel Message: The proposed inspection repeats an unchanged "
+        f"{span}-batch cycle. No duplicate call was executed. "
+        "Use the evidence already collected. "
+        + ("Finish the current answer now; report any remaining uncertainty."
+           if already_guided else
+           "If more evidence is genuinely necessary, choose a different authorized "
+           "inspection or a distinct page; otherwise finish the current answer.")
+    )
+    repaired[-1]["_jack_internal_inspection_stall_notice"] = True
+    return repaired, already_guided
 
 
 def _coder_planner_repeated_failed_inspection(
@@ -7640,6 +7722,15 @@ def _prepare_agentic_stage1_archive(
         )
         return None
     record = _json_forensic_copy(snapshot)
+    # Runtime attribution is host-owned and included in the archive digest and
+    # privacy check. The optional archive does not confer journal ownership.
+    record["runtime_id"] = RUNTIME_ID
+    record["lane_id"] = LANE_ID
+    record["reasoning_profile"] = _reasoning_level
+    record["agentic_profile"] = CFG.agentic_profile
+    record["coder_planner_profile"] = CFG.coder_planner_profile if AGENTIC_CODER_MODE else None
+    record["backend_model"] = str(getattr(BACKEND, "_resolved_model", "") or CFG.backend_model or "")
+    record["backend_profile"] = CFG.backend_profile
     record["archived_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     record["frozen_stage1_answer_sha256"] = _sha256_text(str(frozen_stage1_answer or ""))
     record["jack_xml_sha256"] = _sha256_text(str(frozen_jack_xml or ""))
@@ -7653,7 +7744,7 @@ def _prepare_agentic_stage1_archive(
     target_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(target.get("id") or "unknown-target"))
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     try:
-        root = _forensic_archive_root() / "agentic" / stamp[:8]
+        root = _forensic_archive_root() / "agentic" / RUNTIME_ID / stamp[:8]
         payload = json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True, default=str) + "\n"
     except Exception:
         _discard_agentic_stage1_forensic_snapshot(history)
@@ -13038,6 +13129,24 @@ class JackQwenKernel:
                 msg["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
                 msg["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
 
+        # A read-only Inspector can stall on successful multi-call batches.
+        # This is operational recovery, not a security interrupt.
+        if (_inspector_enabled() and stage_key == "extended_initial"
+                and msg.get("tool_calls")
+                and not msg.get("_jack_phase4_deferred_tool_rejection_errors")):
+            span = _local_inspection_cycle(history, msg["tool_calls"], stage_key=stage_key)
+            if span is not None:
+                repair, finish = _inspector_stalled_inspection_history(history, msg, span)
+                history[:] = repair
+                LOG.warning("Inspector repeated unchanged inspection cycle; span=%d finish=%s", span, finish)
+                return await self._run_stage(
+                    history, secondary_system, stage_key, usage,
+                    tools=[] if finish else tools, tool_choice="none" if finish else tool_choice,
+                    append=append, same_stage_resume=True,
+                    tool_validation_repair_depth=tool_validation_repair_depth,
+                    tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                )
+
         if (msg.get("tool_calls") and self.cfg.loop_detector_enabled
                 and self.cfg.tool_cycle_mode == "enforce"
                 and tool_cycle_recovery_depth == 0):
@@ -13887,6 +13996,28 @@ class JackQwenKernel:
                 async for packet in repair_packets:
                     yield packet
             return
+
+        if (_inspector_enabled() and stage_key == "extended_initial"
+                and message.get("tool_calls")
+                and not message.get("_jack_phase4_deferred_tool_rejection_errors")):
+            span = _local_inspection_cycle(history, message["tool_calls"], stage_key=stage_key)
+            if span is not None:
+                repair, finish = _inspector_stalled_inspection_history(history, message, span)
+                history[:] = repair
+                LOG.warning("Inspector repeated unchanged inspection cycle; span=%d finish=%s", span, finish)
+                async with contextlib.aclosing(self._run_stage_streamed(
+                    history, secondary_system, stage_key, usage,
+                    tools=[] if finish else tools, tool_choice="none" if finish else tool_choice,
+                    append=append, same_stage_resume=True,
+                    tool_validation_repair_depth=tool_validation_repair_depth,
+                    correction_loop_detector=detector,
+                    loop_retry_depth=loop_retry_depth,
+                    empty_stream_retry_depth=empty_stream_retry_depth,
+                    tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                )) as retry_packets:
+                    async for packet in retry_packets:
+                        yield packet
+                return
 
         # Preserve the independent exact tool-cycle safety policy.
         # The 25-attempt universal ceiling applies to recoverable tool failures,

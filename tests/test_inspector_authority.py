@@ -640,3 +640,123 @@ def test_architect_recovery_guidance_is_stage_local_and_evidence_is_retained(mon
     wire = k.BACKEND._stage_messages_for_profile(history, k.STAGES["extended_initial"])
     assert any(m.get("role") == "tool" and "EISDIR:" in m.get("content", "") for m in wire)
     assert not any("Architect: remain read-only" in str(m.get("content")) for m in wire)
+
+
+def _record_inspection_batch(k, history, serial, *, stage="extended_initial",
+                             changed=False, offsets=(0, 0)):
+    calls = [
+        call("read", {"path": "config.txt", "offset": offsets[0]}, f"r-{serial}-a"),
+        call("read", {"path": "config/settings.ini", "offset": offsets[1]}, f"r-{serial}-b"),
+    ]
+    history.append({"role": "assistant", "content": "", "tool_calls": calls,
+                    "_jack_internal_tool_exchange": True, "_jack_stage_key": stage})
+    for item, result in zip(calls, ("version 1" if not changed else "version 2", "settings")):
+        history.append({"role": "tool", "tool_call_id": item["id"], "content": result,
+                        "_jack_internal_tool_exchange": True, "_jack_stage_key": stage,
+                        "_jack_tool_outcome": k.TOOL_UNKNOWN})
+    return calls
+
+
+def test_inspection_batch_guard_preserves_changed_evidence_and_pagination(monkeypatch, tmp_path):
+    k = inspector(monkeypatch, tmp_path)
+    history = [{"role": "user", "content": "Inspect configuration"}]
+    first = _record_inspection_batch(k, history, 1)
+    assert k._local_inspection_cycle(history, first, stage_key="extended_initial") is None
+    second = _record_inspection_batch(k, history, 2)
+    assert k._local_inspection_cycle(history, list(reversed(second)), stage_key="extended_initial") == 1
+    assert k._local_inspection_cycle(history, [call("read", {"path": "config.txt", "offset": 100})],
+                                     stage_key="extended_initial") is None
+    assert k._local_inspection_cycle(history, second + [call("web_search", {"query": "new"})],
+                                     stage_key="extended_initial") is None
+    repair, finish = k._inspector_stalled_inspection_history(history, {"tool_calls": second}, 1)
+    assert not finish
+    assert repair[:len(history)] == history
+    assert "No duplicate call was executed" in repair[-1]["content"]
+    assert "distinct page" in repair[-1]["content"]
+    final, finish = k._inspector_stalled_inspection_history(repair, {"tool_calls": second}, 1)
+    assert finish and "Finish the current answer now" in final[-1]["content"]
+    assert k._local_inspection_cycle(final, second, stage_key="extended_initial") == 1
+    _record_inspection_batch(k, history, 3, changed=True)
+    assert k._local_inspection_cycle(history, second, stage_key="extended_initial") is None
+    _record_inspection_batch(k, history, 4, offsets=(100, 200))
+    assert k._local_inspection_cycle(history, second, stage_key="extended_initial") is None
+    history.append({"role": "user", "content": "New inspection"})
+    assert k._local_inspection_cycle(history, second, stage_key="extended_initial") is None
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_inspector_duplicate_batch_advisory_then_tools_off(monkeypatch, tmp_path, streamed):
+    k = inspector(monkeypatch, tmp_path, "flash")
+    history = [{"role": "user", "content": "Inspect configuration"}]
+    k._agentic_begin_turn(history, fresh=True)
+    _record_inspection_batch(k, history, 1)
+    _record_inspection_batch(k, history, 2)
+    seen = []
+    read = tool("read", {"path": "string", "offset": "integer", "limit": "number"}, ["path"])
+
+    def response(tools, tool_choice):
+        seen.append((tools, tool_choice))
+        if len(seen) <= 2:
+            calls = [
+                call("read", {"path": "config.txt", "offset": 0}, f"new-{len(seen)}-a"),
+                call("read", {"path": "config/settings.ini", "offset": 0}, f"new-{len(seen)}-b"),
+            ]
+            return {"role": "assistant", "content": "", "tool_calls": calls}, "tool_calls"
+        assert len(seen) == 3
+        return {"role": "assistant", "content": "Configuration inspected."}, "stop"
+
+    class Backend:
+        async def chat(self, *, profile, tools=None, tool_choice=None, **kw):
+            message, reason = response(tools, tool_choice)
+            return {"choices": [{"message": message, "finish_reason": reason}], "usage": {}}
+
+        async def chat_stream(self, *, profile, tools=None, tool_choice=None, **kw):
+            message, reason = response(tools, tool_choice)
+            if "tool_calls" in message:
+                delta = {"tool_calls": [{"index": index, **item}
+                                        for index, item in enumerate(message["tool_calls"])]}
+            else:
+                delta = {"content": message["content"]}
+            yield {"choices": [{"delta": delta, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": reason}]}
+
+    async def run():
+        kernel = k.JackQwenKernel(Backend(), k.CFG)
+        kwargs = dict(tools=[read], tool_choice="auto", append=False, same_stage_resume=True)
+        if streamed:
+            packets = [packet async for packet in kernel._run_stage_streamed(
+                history, "", "extended_initial", {}, **kwargs)]
+            result = next(packet["data"] for packet in reversed(packets) if packet["kind"] == "result")
+        else:
+            result = await kernel._run_stage(history, "", "extended_initial", {}, **kwargs)
+        assert result["choices"][0]["message"]["content"] == "Configuration inspected."
+        assert not result["choices"][0]["message"].get("tool_calls")
+        assert seen == [([read], "auto"), ([read], "auto"), ([], "none")]
+        assert sum(item.get("_jack_internal_inspection_stall_notice") is True for item in history) == 2
+        assert sum(item.get("role") == "tool" for item in history) == 4
+
+    asyncio.run(run())
+
+
+def test_stage_archive_records_runtime_and_lane(monkeypatch, tmp_path):
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "CFG", k.replace(k.CFG, forensic_archive_mode="stage",
+                                           forensic_archive_dir=str(tmp_path / "archive")))
+    monkeypatch.setattr(k.BACKEND, "_resolved_model", "ling:2")
+    history = [{"role": "assistant", "_jack_agentic_stage1_forensic_snapshot": {
+        "reasoning_trace": "fixture", "tool_trajectory": [],
+        "active_response_target": {"id": "fixture"},
+    }}]
+    prepared = k._prepare_agentic_stage1_archive(history, "frozen", "memory")
+    root, stamp, _, payload, digest, _, _ = prepared
+    record = json.loads(payload)
+    assert root == tmp_path / "archive" / "agentic" / k.RUNTIME_ID / stamp[:8]
+    assert record["runtime_id"] == k.RUNTIME_ID
+    assert record["lane_id"] == k.LANE_ID
+    assert record["reasoning_profile"] == "inspector"
+    assert record["agentic_profile"] == "balanced"
+    assert record["backend_model"] == "ling:2"
+    assert record["record_sha256"] == digest
+    record.pop("record_sha256")
+    assert k._sha256_text(json.dumps(record, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":"), default=str)) == digest
