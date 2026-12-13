@@ -1537,6 +1537,31 @@ _AGENTIC_SOURCE_ONLY_WORKING_STATE_TRIGGER = (
 )
 
 
+def _agentic_deduplicate_host_memory_suffix(
+    memory: str, receipt: str, turn_id: Optional[str],
+) -> str:
+    """Retire only an exact redundant host artifact at the memory boundary.
+
+    Never strip a marker by name, edit frozen A1 or remove reasoning. A host
+    receipt and current authenticated trailer are emitted separately by the
+    commit formatter. Preserve any ambiguous, embedded or standalone text.
+    """
+    suffixes = []
+    if receipt and receipt.rstrip():
+        suffixes.append(receipt.rstrip())
+    if turn_id is not None:
+        label = _agentic_visible_turn_label(turn_id)
+        if label is not None:
+            suffixes.append("\n\n[Agentic Turn ID: " + label + "]")
+    while True:
+        for suffix in suffixes:
+            if memory.endswith(suffix) and memory[:-len(suffix)].strip():
+                memory = memory[:-len(suffix)]
+                break
+        else:
+            return memory
+
+
 def _agentic_memory_is_instruction_echo(memory: str) -> bool:
     """Reject unmistakable echoes of Jack's own Stage-2 trigger, not normal text.
 
@@ -15383,13 +15408,14 @@ class JackQwenKernel:
             raise HTTPException(status_code=502, detail="Agentic Stage 2 echoed its host instruction instead of producing working memory.")
         # Preserve the actual Stage-2 memory as its own shadow artifact.
         # Existing outward formatting still includes the host receipt until Phase 3.
-        unadorned_memory = memory
         # Flash's complete memory must be exactly "Turn N"; tool evidence
         # remains available through the separately retained tool history.
         tool_receipt = "" if AGENTIC_FLASH_MODE else _agentic_tool_history_note(history)
-        memory += tool_receipt
         turn_record = _agentic_forensic_turn(history)
         visible_turn_id = turn_record.turn_id if turn_record is not None else None
+        unadorned_memory = _agentic_deduplicate_host_memory_suffix(
+            memory, tool_receipt, visible_turn_id)
+        memory = unadorned_memory + tool_receipt
         _agentic_forensic_commit(history, frozen_stage1_answer, unadorned_memory, tool_receipt)
         _coder_preserve_goal_artifact(history)
         # The journal is authoritative. Optional archival must never turn a
@@ -17460,13 +17486,14 @@ class JackQwenKernel:
                     if _agentic_memory_is_instruction_echo(distilled_memory):
                         raise HTTPException(status_code=502, detail="Agentic Stage 2 echoed its host instruction instead of producing working memory.")
                     # Keep model memory and host receipts independently in the shadow record.
-                    unadorned_memory = distilled_memory
                     # Flash Stage-2 memory is exactly "Turn N"; historical
                     # tool records survive separately from memory.
                     tool_receipt = "" if AGENTIC_FLASH_MODE else _agentic_tool_history_note(history)
-                    distilled_memory += tool_receipt
                     turn_record = _agentic_forensic_turn(history)
                     visible_turn_id = turn_record.turn_id if turn_record is not None else None
+                    unadorned_memory = _agentic_deduplicate_host_memory_suffix(
+                        distilled_memory, tool_receipt, visible_turn_id)
+                    distilled_memory = unadorned_memory + tool_receipt
                     committed_output = _format_agentic_completed_response(
                         distilled_memory, agentic_frozen_stage1_answer,
                         turn_id=visible_turn_id,
