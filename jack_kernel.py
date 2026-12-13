@@ -17198,46 +17198,58 @@ class JackQwenKernel:
             owner["outer_failure"] = failure
 
     @asynccontextmanager
-    async def _request_resume_scope(self) -> AsyncIterator[None]:
-        """Settle the acquired checkpoint before releasing the request semaphore.
+    async def _request_resume_scope(self, messages: Any = None) -> AsyncIterator[Any]:
+        """Admit owned evidence before discovery; settle before semaphore release.
 
-        Queued or rejected requests never acquire a checkpoint. Cleanup cannot
-        unlock another request by scanning its historical messages.
+        Only this request can claim its exact checkpoint. An absent or slow
+        receiver is not a reason to postpone accepting completed tool evidence.
+        The discovery lock still serializes idle refresh against active inference;
+        it is not held over generation or settlement.
         """
-        # Serialize idle model discovery with admission, but never hold this
-        # lock over inference or settlement. Active requests are counted.
-        # Suspended tool/debugger checkpoints own task state, not the model.
-        async with self._model_discovery_lock:
-            if isinstance(self.backend, OpenAICompatibleBackend):
-                await self._expire_idle_discovery_checkpoints()
-            if (isinstance(self.backend, OpenAICompatibleBackend)
-                    and self.backend._resolved_model is not None
-                    and self._model_discovery_active == 0
-                    and not DEEP_REASONING_MODE):
-                try:
-                    if _dynamic_reasoning_policy(self.cfg)[0]:
-                        await self.backend.refresh_dynamic_reasoning()
-                    else:
-                        await self.backend.refresh_loaded_model()
-                except (HTTPException, httpx.HTTPError, ValueError):
-                    # A discovery miss is not a security failure. The existing
-                    # inference resolver remains responsible for availability.
-                    LOG.warning("Dynamic Reasoning idle capability refresh unavailable")
-            self._model_discovery_active += 1
         owner = {
             "kernel": self, "task": asyncio.current_task(), "state": None,
             "debugging_token": object(), "debugging_run": None,
         }
         token = _REQUEST_RESUME_OWNER.set(owner)
-        if DEEP_REASONING_MODE:
-            from deep_reasoning_pi_stream import bind_reasoning_resume_owner
-            bind_reasoning_resume_owner(owner)
         scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
-        if scope is not None:
-            scope["entered"] = True
+        counted = False
         failure = None
         try:
-            yield
+            if DEEP_REASONING_MODE:
+                from deep_reasoning_pi_stream import bind_reasoning_resume_owner
+                bind_reasoning_resume_owner(owner)
+            if scope is not None:
+                scope["entered"] = True
+            intake = clarification = pending = None
+            async with self._model_discovery_lock:
+                if isinstance(self.backend, OpenAICompatibleBackend):
+                    await self._expire_idle_discovery_checkpoints()
+                idle = self._model_discovery_active == 0
+                self._model_discovery_active += 1
+                counted = True
+                if isinstance(messages, list):
+                    intake = await self._consume_pending_debugging_intake_resume(messages)
+                    if intake is None:
+                        clarification = await self._consume_pending_debugging_user_resume(messages)
+                    if intake is None and clarification is None:
+                        pending = await self._consume_pending_tool_resume(messages)
+                    if (pending is None and intake is None and clarification is None
+                            and messages and isinstance(messages[-1], dict)
+                            and messages[-1].get("role") == "tool"):
+                        raise TaskContinuationUnavailable("unbound_tool")
+                # The checkpoint is now owned by the request. Even cancellation
+                # during metadata refresh reaches the normal settlement path.
+                if (isinstance(self.backend, OpenAICompatibleBackend)
+                        and self.backend._resolved_model is not None
+                        and idle and not DEEP_REASONING_MODE):
+                    try:
+                        if _dynamic_reasoning_policy(self.cfg)[0]:
+                            await self.backend.refresh_dynamic_reasoning()
+                        else:
+                            await self.backend.refresh_loaded_model()
+                    except (HTTPException, httpx.HTTPError, ValueError):
+                        LOG.warning("Dynamic Reasoning idle capability refresh unavailable")
+            yield intake, clarification, pending
         except BaseException as exc:
             failure = exc
             raise
@@ -17312,7 +17324,8 @@ class JackQwenKernel:
                         )
                 finally:
                     _REQUEST_RESUME_OWNER.reset(token)
-                    self._model_discovery_active -= 1
+                    if counted:
+                        self._model_discovery_active -= 1
 
     async def _agentic_phase3g_settle_scope(self, scope: Dict[str, Any]) -> None:
         if scope.get("settled"):
@@ -17573,19 +17586,11 @@ class JackQwenKernel:
 
     async def _run_impl(self, request_body: Dict[str, Any]) -> KernelResult:
         request_body = sanitize_agent_request(request_body)
-        async with self._semaphore, self._request_resume_scope():
+        messages = request_body.get("messages")
+        async with self._semaphore, self._request_resume_scope(messages) as admitted:
             await self._activity_update(state="running")
-            messages = request_body.get("messages")
-            pending = None
-            debugging_intake_pending = None
-            debugging_user_pending = None
+            debugging_intake_pending, debugging_user_pending, pending = admitted
             response_usage_baseline = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-            if isinstance(messages, list):
-                debugging_intake_pending = await self._consume_pending_debugging_intake_resume(messages)
-                if debugging_intake_pending is None:
-                    debugging_user_pending = await self._consume_pending_debugging_user_resume(messages)
-                if debugging_intake_pending is None and debugging_user_pending is None:
-                    pending = await self._consume_pending_tool_resume(messages)
             if debugging_intake_pending is not None:
                 state, user_message = debugging_intake_pending
                 response_usage_baseline = normalize_usage(dict(state.usage))
@@ -17776,14 +17781,13 @@ class JackQwenKernel:
         messages = request_body.get("messages")
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="messages must be a non-empty list")
-        if not has_user_message(messages):
-            raise HTTPException(status_code=400, detail="At least one user message is required")
-
-        async with self._semaphore, self._request_resume_scope():
+        async with self._semaphore, self._request_resume_scope(messages) as admitted:
             await self._activity_update(state="running")
-            debugging_intake_pending = await self._consume_pending_debugging_intake_resume(messages)
-            debugging_user_pending = None if debugging_intake_pending is not None else await self._consume_pending_debugging_user_resume(messages)
-            pending = None if (debugging_intake_pending is not None or debugging_user_pending is not None) else await self._consume_pending_tool_resume(messages)
+            debugging_intake_pending, debugging_user_pending, pending = admitted
+            # A result-only continuation may rely on its sealed original task.
+            # Only fresh cognition requires a user message in the incoming wire.
+            if pending is None and not has_user_message(messages):
+                raise HTTPException(status_code=400, detail="At least one user message is required")
             pending_state: Optional[PendingToolResume] = None
             pending_debugging_intake_state: Optional[PendingDebuggingIntakeResume] = None
             pending_debugging_user_state: Optional[PendingDebuggingUserResume] = None

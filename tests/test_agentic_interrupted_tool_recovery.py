@@ -904,3 +904,53 @@ def test_omni_responses_unlinked_frontier_requires_new_user(
         assert history == before
         await backend.close()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_omni_accepts_tool_only_evidence_before_receiver_discovery(
+        monkeypatch, tmp_path, streamed):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        kernel = k.KERNEL
+        backend = kernel.backend
+        backend._resolved_model = "previous-model"
+        state = await install_pending(k, "completed-during-receiver-change")
+        messages = [{"role": "tool", "tool_call_id": state.expected_tool_call_ids[0],
+                     "content": "completed inspection"}]
+        observed = []
+
+        async def refresh():
+            # Simulate loss of the receiver during discovery. Authority must
+            # already own the result, and the scope must rearm on cancellation.
+            assert state.in_flight
+            assert state.accepted_tool_results[0]["content"] == "completed inspection"
+            observed.append(True)
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(backend, "refresh_loaded_model", refresh)
+        monkeypatch.setattr(backend, "refresh_dynamic_reasoning", refresh)
+        with pytest.raises(asyncio.CancelledError):
+            if streamed:
+                async for _ in kernel.stream({"messages": messages, "stream": True}):
+                    pass
+            else:
+                await kernel.run({"messages": messages})
+        assert observed == [True]
+        assert not state.in_flight
+        assert state.accepted_tool_results[0]["content"] == "completed inspection"
+        assert kernel._model_discovery_active == 0
+        assert kernel._pending_tool_resumes[state.expected_tool_call_ids[0]] is state
+        # A missing call ID cannot trigger another discovery or generation.
+        with pytest.raises(k.TaskContinuationUnavailable):
+            if streamed:
+                async for _ in kernel.stream({"messages": [{"role": "tool",
+                        "content": "unbound evidence"}], "stream": True}):
+                    pass
+            else:
+                await kernel.run({"messages": [{"role": "tool",
+                                 "content": "unbound evidence"}]})
+        assert observed == [True]
+        assert kernel._model_discovery_active == 0
+        await backend.close()
+
+    asyncio.run(run())
