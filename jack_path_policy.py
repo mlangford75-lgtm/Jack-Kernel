@@ -121,6 +121,8 @@ class StructuredToolPathContract:
     operation: str = "legacy"
     argument_types: Tuple[Tuple[str, str], ...] = ()
     required_fields: Tuple[str, ...] = ()
+    read_operation_field: Optional[str] = None
+    read_operations: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -226,30 +228,43 @@ def _parse_custom_tool_contracts(raw: str) -> Tuple[StructuredToolPathContract, 
                     | _GENERIC_COMMAND_TOOL_NAMES)
         entries = []
         for item in payload["tools"]:
-            if type(item) is not dict or set(item) != {
-                "name", "operation", "path_fields", "argument_types", "required_fields",
-            }:
+            base_fields = {"name", "operation", "path_fields", "argument_types", "required_fields"}
+            if type(item) is not dict or set(item) not in (
+                    base_fields, base_fields | {"read_operation_field", "read_operations"}):
                 raise ValueError
             name, operation = item["name"], item["operation"]
             fields, schema, required = item["path_fields"], item["argument_types"], item["required_fields"]
             if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
-                    or name.casefold() in reserved or operation not in ("inspect", "mutate", "non_filesystem_read")
+                    or name.casefold() in reserved or operation not in ("inspect", "mutate", "non_filesystem_read", "mixed")
                     or type(schema) is not dict or not 0 <= len(schema) <= 64
                     or any(type(key) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
                            or value not in ("string", "integer", "number", "boolean")
                            for key, value in schema.items())
                     or type(fields) is not list
                     or (operation == "non_filesystem_read" and bool(fields))
-                    or (operation != "non_filesystem_read" and not fields)
+                    or (operation in ("inspect", "mutate") and not fields)
                     or type(required) is not list
                     or any(type(key) is not str for key in fields + required)
                     or len(set(fields)) != len(fields) or len(set(required)) != len(required)
                     or not set(fields).issubset(required) or not set(required).issubset(schema)
                     or any(schema[key] != "string" for key in fields)):
                 raise ValueError
+            read_field = item.get("read_operation_field")
+            read_ops = item.get("read_operations", [])
+            if operation == "mixed":
+                if (set(item) == base_fields or type(read_field) is not str
+                        or read_field not in required or schema.get(read_field) != "string"
+                        or read_field in fields or type(read_ops) is not list
+                        or not 1 <= len(read_ops) <= 64
+                        or any(type(op) is not str or not op or len(op) > 128 for op in read_ops)
+                        or len(set(read_ops)) != len(read_ops)):
+                    raise ValueError
+            elif set(item) != base_fields:
+                raise ValueError
             reserved.add(name.casefold())
             entries.append(StructuredToolPathContract(
                 name, tuple(fields), False, operation, tuple(sorted(schema.items())), tuple(sorted(required)),
+                read_field, tuple(read_ops),
             ))
         return tuple(entries)
     except (ValueError, TypeError, KeyError, RecursionError):
@@ -943,7 +958,14 @@ def extract_structured_tool_paths(
 
     if isinstance(arguments, str):
         try:
-            parsed = json.loads(arguments)
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("ambiguous structured argument")
+                    result[key] = value
+                return result
+            parsed = json.loads(arguments, object_pairs_hook=unique_object)
         except Exception:
             return StructuredToolPathExtraction(
                 applicable=True,
@@ -973,7 +995,7 @@ def extract_structured_tool_paths(
                 applicable=True, error="structured filesystem arguments violate host-owned contract schema",
             )
 
-    if contract.operation == "non_filesystem_read":
+    if contract.operation == "non_filesystem_read" or (contract.operation == "mixed" and not contract.path_fields):
         return StructuredToolPathExtraction(applicable=False)
 
     targets = []
