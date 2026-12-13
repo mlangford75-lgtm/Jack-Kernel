@@ -418,3 +418,21 @@ def test_atomic_launcher_save_failure_preserves_previous_configuration(cfg, monk
         jk._save_cli_config(cfg)
     assert path.read_bytes() == before
     assert not list(path.parent.glob(".config.json.*.tmp"))
+
+
+def test_omni_security_center_reports_collision_without_releasing_or_exposing_credentials(
+        cfg, monkeypatch, capsys):
+    monkeypatch.setattr(jk, "_load_pi_control_bridge", lambda: {})
+    cfg["api_key"] = "admin"
+    jk._security_center_summary(cfg)
+    out = capsys.readouterr().out
+    assert "STARTUP BLOCKED: configured credentials collide" in out
+    assert "admin" not in out.lower()
+    with pytest.raises(RuntimeError, match="Replace the affected configured credentials"):
+        jk._config_to_env(cfg)
+    assert cfg["api_key"] == "admin"
+    # The configuration remains inspectable and repairable without reducing
+    # the existing Canary sensitivity or disabling any security boundary.
+    cfg["api_key"] = "q7K9v2P4x8R6n3T5"
+    env = jk._config_to_env(cfg)
+    assert env["JACK_API_KEY"] == cfg["api_key"]
