@@ -260,3 +260,103 @@ def test_audit_auxiliary_auth_rejection_falls_back_without_leaking_credentials(m
             finally:
                 await backend.close()
     asyncio.run(run())
+
+
+def test_omni_vision_projection_preserves_canonical_tool_evidence():
+    import copy
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    history = [
+        {"role": "user", "content": "inspect"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "view", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": [
+            {"type": "text", "text": "image metadata"}, image]},
+    ]
+    original = copy.deepcopy(history)
+    projected = m._without_unsupported_vision(history)
+    assert history == original
+    assert projected[1] == original[1]
+    assert projected[2]["role"] == "tool"
+    assert projected[2]["tool_call_id"] == "c1"
+    assert "image metadata" in projected[2]["content"]
+    assert "do not claim visual inspection" in projected[2]["content"]
+    assert "base64" not in projected[2]["content"]
+    assert m._without_unsupported_vision(projected) is projected
+    assert m._project_tool_images_for_chat_completions(history)[-1]["content"][-1] == image
+
+
+def test_omni_vision_retry_is_bounded_and_only_for_explicit_capability_rejection(monkeypatch):
+    import copy
+    from types import SimpleNamespace
+    import pytest
+
+    class VisionClient(Client):
+        def __init__(self, rejection):
+            self.rejection = rejection
+            self.requests = []
+
+        def reply(self, payload, streamed):
+            self.requests.append(copy.deepcopy(payload))
+            if len(self.requests) == 1:
+                return Response(400, self.rejection)
+            if streamed:
+                return Response(200, lines=[
+                    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
+                    "", "data: [DONE]", ""])
+            return Response(200, data={"choices": [
+                {"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+        async def post(self, *args, **kwargs):
+            return self.reply(kwargs["json"], False)
+
+        def build_request(self, *args, **kwargs):
+            return kwargs["json"]
+
+        async def send(self, request, stream=False):
+            return self.reply(request, True)
+
+    async def run():
+        backend = m.OpenAICompatibleBackend(m.CFG)
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        primary = backend.cfg.backend_base_url.rstrip("/")
+        decision = SimpleNamespace(base_url=primary, primary_base_url=primary,
+                                   alternate_endpoint=False)
+        payload = {"model": "test-model", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "inspect this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}],
+            "temperature": 0.7}
+        monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (copy.deepcopy(payload), decision))
+        args = dict(messages=[], secondary_system="", profile=m.STAGES["extended_initial"])
+        async def invoke(streamed):
+            if streamed:
+                return [chunk async for chunk in backend.chat_stream(**args)]
+            return await backend.chat(**args)
+
+        for streamed in (False, True):
+            client = VisionClient('{"error":{"code":"unsupported_image_input"}}')
+            backend._client = client
+            await invoke(streamed)
+            assert len(client.requests) == 2
+            assert client.requests[0] == payload
+            expected = {**payload, "messages": m._without_unsupported_vision(payload["messages"])}
+            assert client.requests[1] == expected
+            for error in ("Invalid image encoding", "Unknown model", "Authentication required"):
+                client = VisionClient(error)
+                backend._client = client
+                with pytest.raises(m.HTTPException):
+                    await invoke(streamed)
+                assert client.requests == [payload]
+
+    asyncio.run(run())
+
+
+def test_omni_finish_reason_aliases_do_not_invent_success_or_tool_calls():
+    normalize = m._normalize_backend_finish_reason
+    for reason in ("stop", "STOP", "end_turn", "end_of_turn", "eos", "stop_sequence"):
+        assert normalize(reason) == "stop"
+    for reason in ("length", "max_tokens", "content_filter", "timeout", "unknown", None):
+        assert normalize(reason) == reason
+    for reason in ("function_call", "tool_use"):
+        assert normalize(reason) == reason
+        assert normalize(reason, [{"id": "c"}]) == "tool_calls"
