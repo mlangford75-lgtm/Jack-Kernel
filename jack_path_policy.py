@@ -1728,7 +1728,31 @@ def _bash_segment_targets(tokens: list[str], *, path_style: str = "windows") -> 
         return tuple(targets), False, True
 
     if command in _BASH_PATH_COMMANDS:
-        operands = [item for item in args if item and not item.startswith("-")]
+        # Consume only values with established, command-specific scalar
+        # semantics. An unknown option or path-shaped value must not hide a
+        # represented target. After -- every nonempty word is an operand.
+        operands = []
+        end_options = False
+        index = 0
+        while index < len(args):
+            item = args[index]
+            if not end_options and item == "--":
+                end_options = True
+                index += 1
+                continue
+            if not end_options and index + 1 < len(args):
+                value = args[index + 1]
+                count_option = command in {"head", "tail"} and item in {"-n", "-c", "--lines", "--bytes"}
+                mode_option = command == "mkdir" and item in {"-m", "--mode"}
+                if ((count_option and re.fullmatch(r"[+-]?[0-9]+", value))
+                        or (mode_option and re.fullmatch(r"[0-7]{3,4}", value))):
+                    index += 2
+                    continue
+            if item and (end_options or not item.startswith("-")):
+                # A single '-' is stdin for these readers, not a filename.
+                if not (item == "-" and command in {"cat", "head", "tail"}):
+                    operands.append(item)
+            index += 1
 
         for item in args:
             lowered = item.casefold()
@@ -1977,6 +2001,35 @@ def _powershell_segment_targets(tokens: list[str], *, path_style: str = "windows
                 saw_explicit_path = True
                 index += 2
                 continue
+
+            # These are exact parameter/value contracts for the recognized
+            # built-in command and its established aliases. Do not consume an
+            # arbitrary token after an unknown or path-bearing parameter.
+            if index + 1 < len(args):
+                value = args[index + 1]
+                read_content = command in {"get-content", "gc", "cat", "type"}
+                write_content = command in {"set-content", "sc", "add-content", "ac", "out-file"}
+                list_children = command in {"get-childitem", "gci", "dir", "ls"}
+                encoding = (read_content or write_content) and lowered == "-encoding" and (
+                    value.casefold() in {
+                        "unknown", "string", "unicode", "byte", "bigendianunicode",
+                        "utf8", "utf7", "utf32", "ascii", "default", "oem",
+                        "utf8bom", "utf8nobom", "bigendianutf32", "ansi",
+                    } or re.fullmatch(r"[0-9]+", value)
+                )
+                count = (
+                    (read_content and lowered in {"-totalcount", "-tail", "-head"})
+                    or (list_children and lowered == "-depth")
+                ) and re.fullmatch(r"[0-9]+", value)
+                # Filter is a leaf-name pattern for directory enumeration,
+                # not a path. Never consume provider, path or expression syntax.
+                leaf_filter = (list_children and lowered == "-filter"
+                               and ".." not in value
+                               and re.fullmatch(r"[A-Za-z0-9_.*? -]+", value)
+                               and not value.startswith("-"))
+                if encoding or count or leaf_filter:
+                    index += 2
+                    continue
 
             if item.startswith("-"):
                 index += 1
