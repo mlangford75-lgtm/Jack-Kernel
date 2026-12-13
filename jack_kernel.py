@@ -18613,7 +18613,7 @@ _AGENTIC_FORENSIC_JOURNAL: Optional[AgenticForensicJournal] = None
 def _agentic_forensic_journal() -> AgenticForensicJournal:
     global _AGENTIC_FORENSIC_JOURNAL
     if _AGENTIC_FORENSIC_JOURNAL is None:
-        _AGENTIC_FORENSIC_JOURNAL = AgenticForensicJournal()
+        _AGENTIC_FORENSIC_JOURNAL = AgenticForensicJournal(runtime_id=RUNTIME_ID, lane_id=LANE_ID)
     return _AGENTIC_FORENSIC_JOURNAL
 
 
@@ -18903,7 +18903,8 @@ def _agentic_begin_turn(history: List[Dict[str, Any]], *, fresh: bool) -> Option
         )
         if hint is not None:
             conversation_key = "pi-hint:" + hashlib.sha256(
-                hint.session_id.encode("utf-8")
+                json.dumps([RUNTIME_ID, LANE_ID, hint.session_id],
+                           ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
             initial_ordinal = max(history_ordinal, hint.turn_ordinal)
             scope_origin = "untrusted_transport_correlation_only"
