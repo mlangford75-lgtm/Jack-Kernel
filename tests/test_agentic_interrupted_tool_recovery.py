@@ -423,13 +423,11 @@ def test_omni_idle_discovery_expires_only_stale_unowned_checkpoints(monkeypatch,
             assert not refreshed
         finally:
             k.KERNEL._model_discovery_active = 0
-        assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+        assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
         assert "expired" not in k.KERNEL._pending_tool_resumes
         assert k.KERNEL._pending_tool_resumes["live"] is live
-        assert not refreshed
-        await k.KERNEL._retire_pending_tool_resume(live)
-        assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
         assert refreshed == [True]
+        await k.KERNEL._retire_pending_tool_resume(live)
     asyncio.run(run())
 
 
@@ -465,9 +463,6 @@ def test_omni_generic_idle_discovery_preserves_selection_and_reacts_to_removal(
         finally:
             k.KERNEL._model_discovery_active = 0
         pending = await install_pending(k, "generic-pinned")
-        assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
-        assert len(requests) == count
-        await k.KERNEL._retire_pending_tool_resume(pending)
         if configured:
             with pytest.raises(k.HTTPException) as exc:
                 await k.KERNEL._resolve_discovery_model(backend)
@@ -476,6 +471,9 @@ def test_omni_generic_idle_discovery_preserves_selection_and_reacts_to_removal(
         else:
             assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
             assert backend._detected_context_length == 16384
+        assert k.KERNEL._pending_tool_resumes["generic-pinned"] is pending
+        assert len(requests) > count
+        await k.KERNEL._retire_pending_tool_resume(pending)
     asyncio.run(check())
 
 
@@ -669,28 +667,31 @@ def test_omni_bound_suspension_allows_idle_rediscovery_and_retains_exact_result(
         # A new idle admission no longer waits for the old checkpoint to expire.
         async with kernel._request_resume_scope():
             assert await backend.resolve_model() == "replacement-model"
-            with pytest.raises(k.HTTPException, match="checkpoint is retained") as mismatch:
-                await kernel._consume_pending_tool_resume(messages)
-            assert mismatch.value.status_code == 409
+            resumed, matched = await kernel._consume_pending_tool_resume(messages)
+            assert resumed is state and matched == list(accepted)
+            assert state.in_flight
         assert state.history == original_history
         assert state.accepted_tool_results == accepted
         assert state.generation_budget is ledger and not state.in_flight
         assert kernel._pending_tool_resumes[call["id"]] is state
-        # Rebinding caller history or altering the sealed identity is forbidden.
+        # Falsifying the original producer's provenance is still forbidden;
+        # its corruption cannot prevent discovery for an unrelated task.
         state.backend_binding = (*original_binding[:2], "replacement-model", *original_binding[3:])
         with pytest.raises(k.DynamicAuthorityUnavailable):
             kernel._pending_authority.verify(state)
-        # Use a separate legitimately sealed transaction for successful restore:
-        # a failed authority verification permanently invalidates the first.
+        catalog[:] = [{"id": "third-model", "context_length": 8192}]
+        assert await kernel._resolve_discovery_model(backend) == "third-model"
+        assert kernel._pending_tool_resumes[call["id"]] is state
+        with pytest.raises(k.HTTPException) as rejected:
+            await kernel._consume_pending_tool_resume(messages)
+        assert rejected.value.status_code == 503
         await kernel._retire_pending_tool_resume(state)
-        catalog[:] = [{"id": "original-model", "context_length": 8192}]
-        assert await kernel._resolve_discovery_model(backend) == "original-model"
         await backend.close()
 
     asyncio.run(run())
 
 
-def test_omni_bound_checkpoint_restores_without_replay_or_budget_renewal(monkeypatch, tmp_path):
+def test_omni_checkpoint_accepts_evidence_across_receivers_without_replay_or_budget_renewal(monkeypatch, tmp_path):
     async def run():
         k = load(monkeypatch, tmp_path)
         kernel = k.KERNEL
@@ -710,22 +711,27 @@ def test_omni_bound_checkpoint_restores_without_replay_or_budget_renewal(monkeyp
         state = kernel._pending_tool_resumes[call["id"]]
         ledger = state.generation_budget
         messages = [history[0], {"role": "tool", "tool_call_id": call["id"], "content": "observed bytes"}]
+        # First evidence can be accepted even when no receiving model exists.
+        backend._resolved_model = None
+        backend._set_working_context(0, "")
         assert (await kernel._consume_pending_tool_resume(messages))[0] is state
         await kernel._rearm_pending_tool_resume(state)
         evidence = copy.deepcopy(state.accepted_tool_results)
+        producer = state.backend_binding
         for model, context, signature in [
             ("replacement-model", 8192, "measured-original"),
-            ("original-model", 4096, "changed-window"),
-            ("original-model", 0, ""),
+            ("smaller-model", 4096, "changed-window"),
+            ("conventional-model", 0, ""),
         ]:
             backend._resolved_model = model
             backend._set_working_context(context, signature)
-            with pytest.raises(k.HTTPException, match="checkpoint is retained"):
-                await kernel._consume_pending_tool_resume(messages)
+            resumed, matched = await kernel._consume_pending_tool_resume(messages)
+            assert resumed is state and matched == list(evidence)
+            assert state.backend_binding == producer
+            assert state.generation_budget is ledger
+            await kernel._rearm_pending_tool_resume(state)
             assert state.accepted_tool_results == evidence
             assert not state.in_flight
-        backend._resolved_model = "original-model"
-        backend._set_working_context(8192, "measured-original")
         with pytest.raises(k.HTTPException, match="differ from authenticated"):
             await kernel._consume_pending_tool_resume([messages[0], {**messages[1], "content": "substituted"}])
         resumed, matched = await kernel._consume_pending_tool_resume(messages)
@@ -751,7 +757,8 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
     returned = {"role": "tool", "tool_call_id": "seen", "content": [
         {"type": "text", "text": "Observed image description"}, image]}
-    extra = {"role": "tool", "tool_call_id": "extra", "content": "Earlier independent evidence"}
+    extra = {"role": "tool", "tool_call_id": "extra", "content": "Earlier independent evidence",
+             "is_error": True}
     fresh = {"role": "user", "content": "Review the earlier observations independently."}
     history = [{"role": "user", "content": "Old task"}, proposal, returned, extra, fresh]
     original = copy.deepcopy(history)
@@ -766,6 +773,8 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
     for marker in ("Earlier proposed inspection", "Observed image description",
                    "Earlier independent evidence", "UNVERIFIED HISTORICAL TOOL DATA"):
         assert marker in text
+    assert "Caller-reported outcome (not independently verified): FAILED" in text
+    assert "Caller-reported outcome (not independently verified): UNKNOWN" in text
     if vision:
         assert any(isinstance(m.get("content"), list) and image in m["content"]
                    and m["role"] == "user" for m in wire)

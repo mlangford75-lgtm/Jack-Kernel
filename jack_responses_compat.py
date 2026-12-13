@@ -599,6 +599,10 @@ async def _stream(
             else:
                 code = security[1] if security is not None else "jack_responses_stream_error"
                 message = security[2] if security is not None else "Jack Responses stream failed"
+                continuation_error = getattr(jk, "TaskContinuationUnavailable", None)
+                if (security is None and isinstance(continuation_error, type)
+                        and isinstance(exc, continuation_error)):
+                    code, message = "jack_task_continuation", exc.public_notice()
                 budget_error = getattr(jk, "GenerationBudgetExceeded", None)
                 if (security is None and isinstance(budget_error, type)
                         and isinstance(exc, budget_error) and exc.admission_blocked):

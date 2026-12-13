@@ -403,3 +403,47 @@ def test_omni_output_exhaustion_without_reported_usage_is_not_a_secondary_error(
     assert rendered["status"] == "incomplete"
     assert rendered["incomplete_details"] == {"reason": "max_output_tokens"}
     assert rendered["output_text"] == result.content
+
+def test_omni_receiving_model_qualification_does_not_renew_consumed_inference(k, monkeypatch):
+    import asyncio
+    cfg, backend, controls = _qualified(k, monkeypatch, replace(k.CFG, reasoning_level="x-high"))
+    meter = k.GenerationBudgetMonitor()
+    meter.begin("thesis", True)
+    meter.configure(cfg, backend)
+    ledger = meter.accounting
+    meter.reconcile({"completion_tokens": 50, "completion_tokens_details": {"reasoning_tokens": 40}})
+    remaining = (meter.remaining_reasoning(), meter.remaining_output())
+    meter.begin("thesis", True)
+    backend._resolved_model = "different-model"
+    meter.configure(cfg, backend)
+    assert meter.accounting is ledger
+    assert (meter.remaining_reasoning(), meter.remaining_output()) == remaining
+    assert meter._controls is None
+    with pytest.raises(k.TaskContinuationUnavailable, match="Remaining inference allowance"):
+        asyncio.run(meter.prepare_request({"messages": []}, []))
+    # Restoring compatible accounting is not a task/model ownership condition.
+    # The original logical operation and its consumed allowance remain intact.
+    backend._resolved_model = "test-model"
+    meter.configure(cfg, backend)
+    assert meter._controls is controls
+    assert meter.accounting is ledger
+    assert (meter.remaining_reasoning(), meter.remaining_output()) == remaining
+
+
+def test_omni_new_inference_can_select_other_qualified_receiver(k, monkeypatch):
+    import asyncio
+    cfg, backend, controls = _qualified(k, monkeypatch, replace(k.CFG, reasoning_level="x-high"))
+    fresh = k.GenerationBudgetMonitor()
+    fresh.begin("thesis", True)
+    identity = replace(controls.current, model="other-model", context=32000)
+    qualification = replace(controls.qualification, identity=identity)
+    receiver = replace(controls, current=identity, qualification=qualification)
+    monkeypatch.setattr(k, "discover_qualified_budget_controls", lambda *_: receiver)
+    cfg = replace(cfg, dynamic_reasoning_session=qualification_fingerprint(identity))
+    backend._resolved_model = "other-model"
+    backend.working_context_length = 32000
+    fresh.configure(cfg, backend)
+    assert fresh.model == "other-model"
+    assert fresh.remaining_reasoning() == 31680
+    assert fresh.remaining_output() == 35200
+    assert asyncio.run(fresh.prepare_request({"messages": []}, []))["test_output"] == 35200

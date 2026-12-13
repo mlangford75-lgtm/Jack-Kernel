@@ -225,3 +225,27 @@ def test_security_failure_takes_priority_over_operational_loop():
     assert "response.failed" in output
     assert "jack_restricted_path_hard_interrupt" in output
     assert "response.completed" not in output and CANARY not in output
+
+def test_fixed_host_continuation_guidance_does_not_expose_arbitrary_http_details():
+    class TaskContinuationUnavailable(HTTPException):
+        def __init__(self):
+            super().__init__(409, CANARY)
+        def public_notice(self):
+            return "Preserve the tool result; do not repeat completed tool actions."
+
+    class Kernel:
+        async def stream(self, _body):
+            if False:
+                yield b""
+            raise TaskContinuationUnavailable()
+
+    jk = SimpleNamespace(KERNEL=Kernel(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+                         TaskContinuationUnavailable=TaskContinuationUnavailable)
+    async def collect():
+        return b"".join([chunk async for chunk in compat._stream(jk, {}, {})]).decode()
+    output = asyncio.run(collect())
+    assert CANARY not in output
+    frames = [json.loads(line[6:]) for line in output.splitlines() if line.startswith("data: ")]
+    assert frames[-1]["type"] == "response.failed"
+    assert frames[-1]["error"] == {"code": "jack_task_continuation",
+                                  "message": "Preserve the tool result; do not repeat completed tool actions."}

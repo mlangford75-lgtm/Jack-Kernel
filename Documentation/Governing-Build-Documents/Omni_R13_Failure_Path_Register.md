@@ -70,6 +70,12 @@ The owner clarified that Jack must orchestrate different models on the same task
 
 Broader routing, auxiliary endpoint, native reasoning projection and model-name assumptions require evidence-based review under v1.3. Full scheduler/Hybrid feature expansion is not authorized by this corrective batch. Existing R01–R13 closure conditions and mandatory security controls remain binding.
 
+## v1.3 implementation checkpoint — deterministic qualification pending
+
+Against `1203d0b4`, the first corrective batch removes the original-model equality gate and suspension-wide discovery restrictions for current profiles, retains sealed producer provenance, and accepts exact owned results even without a receiving model. Existing active-request serialization, explicit configured-model selection and checkpoint integrity checks remain. Legacy Deep Reasoning discovery restriction is retained pending its retirement/owner audit. The existing per-checkpoint generation ledger is preserved; a previously extended, consumed or uncertain inference may not silently dispatch on incomparable accounting. Fixed operational guidance is carried on both APIs without reflecting arbitrary diagnostic detail. Historical projection labels caller-reported outcomes using the existing common classifier.
+
+R13-18/20/21: source changes, deterministic and live qualification outstanding. R13-22: reported outcomes corrected; unsupported-media sibling handling remains open. R13-23: fixed continuation guidance corrected; other safe partial-output failure paths remain open. R13-24: existing caller ordering reconsideration remains open. This is neither P0 closure nor full hybrid routing.
+
 ## Closure rule
 
 For every candidate disposition record the exact source and SHA; actual event and authority; security, integrity, functional or resource justification; intervention scope; retained evidence and ownership/budget; safest viable continuation; positive, negative, stream/nonstream and applicable live controls. Unknown, external and unsupported conditions remain distinct. No test result is claimed here. All mandatory findings must be resolved and qualified on one candidate before Inspector live qualification, final Omni gates and explicit owner merge approval.
