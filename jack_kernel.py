@@ -10284,13 +10284,15 @@ def _parse_lmstudio_v0_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
 
 
 def _match_loaded_lmstudio_model(candidates: List[Dict[str, Any]], configured: str) -> List[Dict[str, Any]]:
+    """Prefer an exact loaded instance ID over a shared model-family key."""
     wanted = str(configured or "").strip()
     if not wanted:
         return []
-    return [
-        item for item in candidates
-        if wanted in {str(item.get("instance_id") or ""), str(item.get("model_key") or "")}
-    ]
+    exact = [item for item in candidates if wanted == str(item.get("instance_id") or "")]
+    if exact:
+        # Duplicate exact IDs remain ambiguous. Never choose by list order.
+        return exact
+    return [item for item in candidates if wanted == str(item.get("model_key") or "")]
 
 
 def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tuple[str, ...]:
