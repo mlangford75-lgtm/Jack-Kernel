@@ -227,6 +227,22 @@ def test_managed_local_inspection_contracts_and_operations(monkeypatch, tmp_path
     definitions = k._inspector_local_tool_definitions()
     assert {item["name"] for item in definitions} == {
         "list_directory", "read_file", "find_files", "search_file", "file_metadata"}
+    managed_tools = [{"type": "function", "function": {
+        "name": k._INSPECTOR_LOCAL_PREFIX + entry["name"],
+        "description": entry["description"], "parameters": entry["inputSchema"]}}
+        for entry in definitions]
+    assert k._inspector_project_tools(managed_tools + [READ], "auto") == (managed_tools + [READ], "auto")
+    managed_name = k._INSPECTOR_LOCAL_PREFIX + "list_directory"
+    forced = {"type": "function", "function": {"name": managed_name}}
+    # Conflicting caller schemas cannot advertise a host-owned capability;
+    # optional offsets still belong in its schema, but not required arguments.
+    for bad in (
+        tool(managed_name, {"path": "string"}, ["path"]),
+        tool(managed_name, {"path": "string", "offset": "string"}, ["path"]),
+        tool(managed_name, {"path": "string", "offset": "integer", "command": "string"}, ["path"]),
+    ):
+        assert k._inspector_project_tools([READ, bad], forced) == ([READ], "auto")
+        assert k._inspector_project_tools([bad], "required") == ([], "none")
     for entry in definitions:
         name = entry["name"]
         args = {"path": str(tmp_path.resolve())}

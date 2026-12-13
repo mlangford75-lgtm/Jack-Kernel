@@ -4094,15 +4094,24 @@ def _inspector_call_allowed(call: Any) -> bool:
 
 
 def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, Any]], Any]:
-    """Preserve every nonblocked native definition without rewriting it."""
+    """Preserve native definitions; verify the schema of reserved managed tools."""
     if choice == "none" or not isinstance(tools, list):
         return [], "none"
-    projected = [
-        tool for tool in tools
-        if isinstance(tool, dict) and tool.get("type") == "function"
-        and isinstance(tool.get("function"), dict)
-        and not _inspector_tool_blocked(tool["function"].get("name"))
-    ]
+    projected = []
+    for tool in tools:
+        if (not isinstance(tool, dict) or tool.get("type") != "function"
+                or not isinstance(tool.get("function"), dict)):
+            continue
+        name = tool["function"].get("name")
+        if _inspector_tool_blocked(name):
+            continue
+        # This namespace is a host-owned capability, not a native tool heuristic.
+        # Use the same exact registered inspection contract as Architect; do not
+        # advertise a caller's conflicting argument shape or synthesize a repair.
+        if (name.strip().casefold().startswith(_INSPECTOR_LOCAL_PREFIX)
+                and _debugging_tool_is_direct_mutator(tool)):
+            continue
+        projected.append(tool)
     if not projected:
         return [], "none"
     if isinstance(choice, dict):
