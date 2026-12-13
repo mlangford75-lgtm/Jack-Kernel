@@ -3956,9 +3956,9 @@ def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str
         and t.get("type") == "function"
         and isinstance(t.get("function"), dict)
         and isinstance(t["function"].get("name"), str)
-        and (t["function"].get("name") in _CODER_PLANNER_READ_TOOLS
-             or (_coder_registered_inspection_contract(t["function"].get("name")) is not None
-                 and not _debugging_tool_is_direct_mutator(t)))
+        and (_read_only_capability(t["function"].get("name")) == "native_inspect"
+             or (_read_only_capability(t["function"].get("name")) == "registered_inspect"
+                 and _registered_read_only_schema_matches(t)))
     ]
 
 
@@ -3999,66 +3999,72 @@ def _inspector_local_mcp_enabled() -> bool:
                         for item in _inspector_local_contracts()))
 
 
-def _inspector_tool_blocked(name: Any) -> bool:
-    """Withhold known native local mutation/execution tools, not unknown tools.
+# Inspector is broader than Architect, but neither role grants unknown effects.
+# These are the existing supported native capability identities, not caller
+# descriptions or MCP namespace prefixes. Custom capabilities require the
+# host-owned registry; native executor identity remains an adapter concern.
+_INSPECTOR_NATIVE_RESEARCH_TOOLS = frozenset({
+    "view_image", "webfetch", "websearch", "web_fetch", "web_search",
+    "skill_list", "skill_read",
+    "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+    "get_goal", "create_goal", "update_goal", "request_user_input",
+})
 
-    This is a tool filter, not an OS sandbox. Existing Jack security still
-    governs every retained capability, including MCP and web.
-    """
-    if not isinstance(name, str) or not name.strip():
-        return True
-    exact = name.strip()
+
+def _read_only_capability(name: Any, *, inspector: bool = False) -> Optional[str]:
+    """Resolve stage-authorized native capabilities and host-owned contracts."""
+    if not isinstance(name, str) or not name or name != name.strip():
+        return None
+    if name.casefold().startswith(_INSPECTOR_LOCAL_PREFIX):
+        if not (_inspector_local_mcp_enabled() and
+                name in {_INSPECTOR_LOCAL_PREFIX + item for item in _INSPECTOR_LOCAL_SPECS}):
+            return None
     if _RUNTIME_PATH_POLICY is not None:
         for contract in _runtime_path_policy().custom_tool_contracts:
-            if exact == contract.tool_name and contract.operation == "mutate":
-                return True
+            if name == contract.tool_name:
+                if contract.operation == "inspect":
+                    return "registered_inspect"
+                if inspector and contract.operation == "non_filesystem_read":
+                    return "registered_research"
+                return None
+    if name in _CODER_PLANNER_READ_TOOLS:
+        return "native_inspect"
+    if inspector:
+        if name in _INSPECTOR_NATIVE_RESEARCH_TOOLS:
+            return "native_research"
+        if name == "memory":
+            return "native_memory"
+    return None
 
-    # Reserve the local adapter namespace for the startup-bound service.
-    if exact.casefold().startswith(_INSPECTOR_LOCAL_PREFIX):
-        return not (_inspector_local_mcp_enabled() and
-                    exact in {_INSPECTOR_LOCAL_PREFIX + name for name in _INSPECTOR_LOCAL_SPECS})
-    # A remote MCP operation's name is not a native filesystem contract.
-    if exact.casefold().startswith(("mcp__", "mcp_", "mcp:")):
+
+def _registered_read_only_schema_matches(tool: Any) -> bool:
+    """Compare the advertised schema with the host-owned contract, not its prose."""
+    if not isinstance(tool, dict) or not isinstance(tool.get("function"), dict):
         return False
+    function = tool["function"]
+    name = function.get("name")
+    if _RUNTIME_PATH_POLICY is None:
+        return False
+    contract = next((c for c in _runtime_path_policy().custom_tool_contracts
+                     if c.tool_name == name), None)
+    if contract is None or contract.operation not in ("inspect", "non_filesystem_read"):
+        return False
+    schema = function.get("parameters")
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return False
+    properties, required = schema.get("properties"), schema.get("required", [])
+    return (isinstance(properties, dict) and isinstance(required, list)
+            and all(isinstance(v, str) for v in required)
+            and len(required) == len(set(required))
+            and set(required) == set(contract.required_fields)
+            and set(properties) == set(dict(contract.argument_types))
+            and all(isinstance(properties[key], dict) and properties[key].get("type") == kind
+                    for key, kind in contract.argument_types))
 
-    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", exact)
-    separated = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", separated)
-    normalized = "_".join(re.findall(r"[a-z0-9]+", separated.casefold()))
-    if normalized in {
-        "write", "edit", "patch", "apply_patch", "delete", "remove",
-        "rename", "move", "copy", "create", "append", "replace",
-        "touch", "mkdir", "rmdir", "truncate", "chmod", "chown",
-        "memory_write", "memory_edit", "memory_delete", "memory_move",
-        "memory_create", "memory_update", "skill_write", "skill_edit",
-        "skill_delete", "skill_create", "skill_update", "skill_move",
-        "bash", "powershell", "pwsh", "shell", "terminal", "command",
-        "exec", "cmd", "exec_command", "run_command", "execute_command",
-        "shell_command", "terminal_command", "run_shell", "write_stdin",
-        "python", "javascript", "execute", "run_code", "execute_code",
-        "code_execution", "codemode", "code_mode", "spawn_process",
-        "start_process", "kill_process", "stop_process", "restart_process",
-        "task", "subagent", "delegate", "spawn_agent", "send_input",
-        "close_agent", "multi_agent_v1",
-        "install", "uninstall", "install_package", "uninstall_package",
-        "update_package", "install_plugin", "request_plugin_install",
-        "set_config", "update_config", "write_config", "edit_config",
-        "set_setting", "update_settings", "set_env", "set_environment",
-        "git_commit", "git_checkout", "git_switch", "git_reset",
-        "git_merge", "git_rebase", "git_apply", "git_add", "git_stash",
-        "git_clean", "git_pull", "git_clone",
-    }:
-        return True
 
-    # Recognize explicit local mutation aliases, not arbitrary substrings.
-    words = normalized.split("_")
-    mutation = {"write", "edit", "patch", "delete", "remove", "rename",
-                "move", "copy", "create", "append", "replace", "save",
-                "truncate", "modify", "update", "overwrite", "mkdir", "rmdir"}
-    local_objects = {"file", "files", "directory", "directories", "folder",
-                     "folders", "filesystem", "memory", "skill", "skills",
-                     "config", "configuration", "settings"}
-    return bool(words and words[0] in mutation and
-                any(word in local_objects for word in words[1:]))
+def _inspector_tool_blocked(name: Any) -> bool:
+    """Unknown effects do not confer release authority; preserve verified reads."""
+    return _read_only_capability(name, inspector=True) is None
 
 
 def _inspector_call_allowed(call: Any) -> bool:
@@ -4069,11 +4075,22 @@ def _inspector_call_allowed(call: Any) -> bool:
     if not isinstance(function, dict):
         return False
     name = function.get("name")
-    if _inspector_tool_blocked(name):
+    capability = _read_only_capability(name, inspector=True)
+    if capability is None:
         return False
 
+    if capability in ("registered_inspect", "registered_research"):
+        import jack_path_policy
+        active = _runtime_path_policy()
+        extraction = jack_path_policy.extract_structured_tool_paths(
+            name, function.get("arguments"), path_style=active.path_style,
+            custom_contracts=active.custom_tool_contracts,
+        )
+        return extraction.error is None and (
+            capability == "registered_research" or extraction.applicable)
+
     # Jan memory is mixed-purpose. Keep its native read operations.
-    if name.strip().casefold() == "memory":
+    if capability == "native_memory":
         try:
             def unique_object(pairs):
                 result = {}
@@ -4089,7 +4106,6 @@ def _inspector_call_allowed(call: Any) -> bool:
             return False
         return isinstance(args, dict) and args.get("op") in ("view", "search")
 
-    # No extra schema, path, web, MCP or retrieval restrictions.
     return True
 
 
@@ -4103,13 +4119,11 @@ def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, An
                 or not isinstance(tool.get("function"), dict)):
             continue
         name = tool["function"].get("name")
-        if _inspector_tool_blocked(name):
+        capability = _read_only_capability(name, inspector=True)
+        if capability is None:
             continue
-        # This namespace is a host-owned capability, not a native tool heuristic.
-        # Use the same exact registered inspection contract as Architect; do not
-        # advertise a caller's conflicting argument shape or synthesize a repair.
-        if (name.strip().casefold().startswith(_INSPECTOR_LOCAL_PREFIX)
-                and _debugging_tool_is_direct_mutator(tool)):
+        if (capability in ("registered_inspect", "registered_research")
+                and not _registered_read_only_schema_matches(tool)):
             continue
         projected.append(tool)
     if not projected:
@@ -4680,10 +4694,10 @@ def _coder_planner_tool_errors(calls: Any) -> List[str]:
     for index, call in enumerate(calls):
         function = (call.get("function") or {}) if isinstance(call, dict) else {}
         name = function.get("name") if isinstance(function, dict) else None
-        if isinstance(name, str) and name in _CODER_PLANNER_READ_TOOLS:
+        capability = _read_only_capability(name)
+        if capability == "native_inspect":
             continue
-        contract = _coder_registered_inspection_contract(name)
-        if contract is None:
+        if capability != "registered_inspect":
             errors.append(f"Planner tool call {index}: tool is not read-only")
             continue
         import jack_path_policy
@@ -20242,6 +20256,39 @@ async def _safe_public_stream(
             _AGENTIC_ACTIVE_TURN.set(None)
 
 
+
+@asynccontextmanager
+async def _nonstream_client_lifetime(request: Request):
+    """Cancel only the owning nonstream request after its ASGI disconnect.
+
+    The request body has already been consumed. Keep inference in the original
+    task so ContextVars, resume ownership and existing cleanup remain intact.
+    The receiver is scoped to this request and never cancels sibling work.
+    """
+    owner = asyncio.current_task()
+
+    async def watch_disconnect():
+        try:
+            while True:
+                message = await request.receive()
+                if message.get("type") == "http.disconnect":
+                    if owner is not None and not owner.done():
+                        owner.cancel()
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Missing/unsupported ASGI receive is not proof of disconnect.
+            LOG.debug("Nonstream disconnect receiver unavailable", exc_info=True)
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        yield
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
 @APP.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     await enforce_kernel_auth(request)
@@ -20315,14 +20362,19 @@ async def chat_completions(request: Request):
     token = _AGENTIC_TURN_HINT.set(hint if AGENTIC_MODE else None)
     tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
     try:
-        if executor_context is None:
-            result = await KERNEL.run(body)
-        else:
-            result = await KERNEL.run(
-                body,
-                executor_context=executor_context,
-            )
+        async with _nonstream_client_lifetime(request):
+            if executor_context is None:
+                result = await KERNEL.run(body)
+            else:
+                result = await KERNEL.run(
+                    body,
+                    executor_context=executor_context,
+                )
         return JSONResponse(completion_envelope(result))
+    except asyncio.CancelledError:
+        if AGENTIC_MODE:
+            _agentic_mark_stage1_failure("CancelledError")
+        raise
     except Exception as exc:
         if AGENTIC_MODE:
             _agentic_mark_stage1_failure(type(exc).__name__)
