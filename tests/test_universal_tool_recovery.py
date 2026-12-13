@@ -641,3 +641,93 @@ def test_acg_shared_command_guidance_is_immediate_bounded_and_not_authority(oper
     tracker.fail(operation, error, call_id="denied", policy_denial=True, policy_key="fixed")
     assert "Do not retry" in tracker.advice()
     assert expected not in tracker.advice()
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("obstacle", ["reasoning_only", "tools_off"])
+def test_omni_bounded_stage_recovery_preserves_evidence(monkeypatch, tmp_path, streamed, obstacle):
+    import copy
+    k = load(monkeypatch, tmp_path, mode="off")
+    h = [{"role": "user", "content": "Explain the inspected source."},
+         {"role": "assistant", "content": "Earlier observation: source uses UTF8."}]
+    original = copy.deepcopy(h)
+    attempts = []
+    blocked = call(1700, "write", {"path": "source.py", "content": "not authorized"})
+
+    class Backend:
+        def sample(self, kwargs):
+            attempts.append(copy.deepcopy(kwargs["messages"]))
+            if len(attempts) == 1:
+                if obstacle == "tools_off":
+                    return {"role": "assistant", "content": "", "tool_calls": [blocked]}, "tool_calls"
+                return {"role": "assistant", "content": "", "reasoning_content": "No final answer yet."}, "stop"
+            assert kwargs["tool_choice"] in (None, "none")
+            assert not kwargs["tools"]
+            return {"role": "assistant", "content": "Source uses UTF8."}, "stop"
+
+        async def chat(self, **kwargs):
+            message, finish = self.sample(kwargs)
+            return {"choices": [{"message": message, "finish_reason": finish}]}
+
+        async def chat_stream(self, **kwargs):
+            message, finish = self.sample(kwargs)
+            delta = dict(message)
+            if delta.get("tool_calls"):
+                delta["tool_calls"] = [dict(item, index=i) for i, item in enumerate(delta["tool_calls"])]
+            yield {"choices": [{"delta": delta, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+
+    k.KERNEL.backend = Backend()
+
+    async def run():
+        args = dict(tools=[], tool_choice="none", append=False)
+        if streamed:
+            packets = [packet async for packet in k.KERNEL._run_stage_streamed(h, "", "thesis", {}, **args)]
+            result = next(packet["data"] for packet in packets if packet["kind"] == "result")
+        else:
+            result = await k.KERNEL._run_stage(h, "", "thesis", {}, **args)
+        assert result["choices"][0]["message"]["content"] == "Source uses UTF8."
+        assert not result["choices"][0]["message"].get("tool_calls")
+        assert len(attempts) == 2
+        assert h[:2] == original
+        assert blocked["id"] not in k.KERNEL._pending_tool_resumes
+        assert all(not item.get("tool_calls") for item in h if isinstance(item, dict))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypatch, tmp_path, streamed):
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
+    k = load(monkeypatch, tmp_path, mode="agentic")
+    h = [{"role": "user", "content": "Analyze the source."}]
+    attempts = []
+    partial = "The source establishes an important invariant."
+
+    class Backend:
+        async def chat(self, **kwargs):
+            attempts.append(kwargs)
+            return {"choices": [{"message": {"role": "assistant", "content": partial},
+                                  "finish_reason": "length"}]}
+
+        async def chat_stream(self, **kwargs):
+            attempts.append(kwargs)
+            yield {"choices": [{"delta": {"content": partial}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "length"}]}
+
+    k.KERNEL.backend = Backend()
+
+    async def run():
+        with pytest.raises(k.GenerationBudgetExceeded) as caught:
+            if streamed:
+                async for _ in k.KERNEL._run_stage_streamed(h, "", "extended_initial", {}, append=False):
+                    pass
+            else:
+                await k.KERNEL._run_stage(h, "", "extended_initial", {}, append=False)
+        assert caught.value.partial_content == partial
+        assert caught.value.public_content().count(partial) == 1
+        assert k.MAX_OUTPUT in caught.value.public_content()
+        assert len(attempts) == 1
+        assert not any(item.get("_jack_extended_candidate_response") for item in h)
+
+    asyncio.run(run())
