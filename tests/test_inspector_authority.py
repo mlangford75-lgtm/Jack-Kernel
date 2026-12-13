@@ -891,3 +891,24 @@ def test_forensic_active_owner_isolation_and_completed_replay(tmp_path):
     assert two.match_visible_turn(turn, request_hash, sha256("memory\n\nanswer")) is not None
     assert two.match_visible_turn(turn, request_hash, sha256("forged")) is None
     assert one.get(turn)["status"] == "complete"
+
+
+def test_memory_suffix_dedup_preserves_useful_and_ambiguous_content(monkeypatch, tmp_path):
+    k = inspector(monkeypatch, tmp_path)
+    turn = "jack-turn-" + "a" * 32
+    label = k._agentic_visible_turn_label(turn)
+    assert label is not None
+    receipt = ("\n\n[Jack Tool History - Host-Recorded Receipt]\n"
+               "read: verified observation\n[/Jack Tool History - Host-Recorded Receipt]")
+    trailer = "\n\n[Agentic Turn ID: " + label + "]"
+    useful = "Working state: retain exact observations and decisions."
+    dedup = k._agentic_deduplicate_host_memory_suffix
+    assert dedup(useful + receipt + trailer, receipt, turn) == useful
+    assert dedup(useful + receipt + receipt, receipt, turn) == useful
+    # The same words are not authority to strip arbitrary model content.
+    for text in (useful + receipt + "\nAdditional detail",
+                 useful + "\n[Agentic Turn ID: different]",
+                 useful + "\n[Jack Tool History - Host-Recorded Receipt]\nother observation",
+                 receipt.strip(), trailer.strip()):
+        assert dedup(text, receipt, turn) == text
+    assert dedup(useful + receipt, "", turn) == useful + receipt
