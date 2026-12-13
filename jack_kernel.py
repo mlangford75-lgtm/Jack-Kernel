@@ -1573,9 +1573,7 @@ def _agentic_memory_is_instruction_echo(memory: str) -> bool:
         return False
     candidate = " ".join(memory.split()).casefold()
     trigger = " ".join(_AGENTIC_SOURCE_ONLY_WORKING_STATE_TRIGGER.split()).casefold()
-    if candidate == trigger or (
-        candidate.startswith(trigger) and len(candidate) <= len(trigger) + 80
-    ):
+    if candidate == trigger:
         return True
     # The exact extraction directive varies by Agentic profile, but the
     # memory-commit boundary is shared. Reject standalone substantial spans
@@ -6038,7 +6036,7 @@ def _tool_call_validation_errors(
         schema = schemas.get(name)
         if schema is None:
             if _inspector_enabled() and _inspector_tool_blocked(name):
-                errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
+                errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
             else:
                 errors.append(f"tool call {index} names unavailable tool {name!r}")
             continue
@@ -6063,7 +6061,7 @@ def _tool_call_validation_errors(
         if missing:
             errors.append(f"tool call {index} ({name}): missing required propert{'y' if len(missing)==1 else 'ies'} " + ", ".join(missing))
         elif _inspector_enabled() and not _inspector_call_allowed(call):
-            errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
+            errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
     return errors
 
 
@@ -6123,7 +6121,7 @@ def _phase4_partition_structured_tool_calls(
             if not isinstance(call, dict):
                 continue
             if _inspector_enabled() and not _inspector_call_allowed(call):
-                errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
+                errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
             else:
                 allowed.append(copy.deepcopy(call))
         return allowed, errors
@@ -6149,7 +6147,7 @@ def _phase4_partition_structured_tool_calls(
 
     for index, call in enumerate(calls):
         if _inspector_enabled() and not _inspector_call_allowed(call):
-            errors.append(f"tool call {index}: Inspector blocked local mutation or execution tool")
+            errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
             continue
         if not isinstance(call, dict):
             continue
@@ -6580,6 +6578,8 @@ def _tool_rejection_notice(
             "Inspector has read-only local file authority. The rejected action was not executed. "
             "Decline the prohibited operation and explain that Read-Only Mode is enabled. "
             "Continue the task using read-only actions for local files and the available evidence. "
+            "A withheld capability may be unverified rather than proven mutating; do not claim otherwise. "
+            "Use available authorized research or inspection alternatives, or report the capability limitation. "
             "Authorized web, MCP and session interactions remain available under existing policy. "
             "Describe proposed local file changes rather than performing them. Preserve completed work."
         )
@@ -11892,9 +11892,13 @@ class OpenAICompatibleBackend:
         tool_surface: Dict[str, Any] = {}
         if profile.allow_tools and tools:
             self._apply_tool_policy(tool_surface, tools, tool_choice)
-        kernel_message = _jack_kernel_message(profile, tool_surface)
-        stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
-        stage_system = kernel_message + ("\n\n" + stage_system if stage_system else "")
+        # A tools-off memory pass has its own complete source-only directive.
+        # Do not inject a second operational synopsis into the extraction source:
+        # it offers no executable authority and invites model protocol echoes.
+        if not reasoning_primary:
+            kernel_message = _jack_kernel_message(profile, tool_surface)
+            stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
+            stage_system = kernel_message + ("\n\n" + stage_system if stage_system else "")
 
         cache_probe_regions = ()
         if AGENTIC_MODE:
