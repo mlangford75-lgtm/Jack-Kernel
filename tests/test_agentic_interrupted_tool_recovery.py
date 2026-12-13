@@ -430,3 +430,73 @@ def test_omni_idle_discovery_expires_only_stale_unowned_checkpoints(monkeypatch,
         assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
         assert refreshed == [True]
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_omni_generic_idle_discovery_preserves_selection_and_reacts_to_removal(
+        monkeypatch, tmp_path, configured):
+    async def check():
+        k = load(monkeypatch, tmp_path)
+        backend = k.KERNEL.backend
+        backend.cfg.backend_profile = "openai"
+        backend._configured_model = "old-model" if configured else None
+        backend._resolved_model = None
+        backend._model_metadata_checked = False
+        catalog = [{"id": "old-model", "context_length": 8192}]
+        requests = []
+
+        async def get(url, **kwargs):
+            requests.append(url)
+            return k.httpx.Response(200, json={"data": catalog},
+                                    request=k.httpx.Request("GET", url))
+
+        monkeypatch.setattr(backend._client, "get", get)
+        assert await backend.resolve_model() == "old-model"
+        catalog[:] = [{"id": "new-model", "context_length": 16384},
+                      {"id": "old-model", "context_length": 8192}]
+        assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+        catalog[:] = [{"id": "new-model", "context_length": 16384}]
+        count = len(requests)
+        k.KERNEL._model_discovery_active = 1
+        try:
+            assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+            assert len(requests) == count
+        finally:
+            k.KERNEL._model_discovery_active = 0
+        pending = await install_pending(k, "generic-pinned")
+        assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+        assert len(requests) == count
+        await k.KERNEL._retire_pending_tool_resume(pending)
+        if configured:
+            with pytest.raises(k.HTTPException) as exc:
+                await k.KERNEL._resolve_discovery_model(backend)
+            assert exc.value.status_code == 409
+            assert backend._resolved_model is None
+        else:
+            assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
+            assert backend._detected_context_length == 16384
+    asyncio.run(check())
+
+
+def test_omni_generic_idle_probe_failure_invalidates_observation_not_model(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        backend = k.KERNEL.backend
+        backend.cfg.backend_profile = "openai"
+        backend._resolved_model = "old-model"
+        backend._model_metadata_checked = True
+        backend._detected_context_length = 8192
+        backend._set_working_context(8192, "previous")
+        backend._rolling_observation = backend._rolling_identity()
+
+        async def get(url, **kwargs):
+            raise k.httpx.ConnectError("metadata temporarily unavailable")
+
+        monkeypatch.setattr(backend._client, "get", get)
+        assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+        assert backend._resolved_model == "old-model"
+        assert backend._loaded_working_context == 0
+        assert backend._detected_context_length == 0
+        assert backend._rolling_observation is None
+        assert await backend.resolve_model() == "old-model"
+    asyncio.run(run())
