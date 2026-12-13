@@ -21342,9 +21342,14 @@ def _security_center_summary(cfg: Dict[str, Any]) -> None:
     except Exception:
         print("StreamingIRQ: effective credential sensitivity could not be inspected; secured startup validates it.")
     else:
-        if effective_canaries.canaries.short_match_count():
+        import jack_credential_guard as credentials
+        if credentials.credential_collision_count(effective_canaries):
+            print("STARTUP BLOCKED: configured credentials collide with ordinary model text. "
+                  "Replace affected credentials at both ends of their authorized route; "
+                  "credential protection remains required. Values hidden.")
+        elif effective_canaries.canaries.short_match_count():
             print("WARNING: Canary match threshold below 8 characters may cause ordinary-text hard interrupts. "
-                  "Review sensitivity or use longer credentials. Protection remains active.")
+                  "Use longer high-entropy credentials. Protection remains active.")
     print(_status_value("Core security", "REQUIRED AT SECURED STARTUP"))
 
 
@@ -22791,7 +22796,11 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
     }
     for key, value in values.items():
         env[key] = str(value)
-    _, _, path_raw, canary_raw = _security_center_policies(cfg)
+    _, canary_policy, path_raw, canary_raw = _security_center_policies(cfg)
+    import jack_credential_guard as credentials
+    credentials.require_credential_suitability(
+        _security_center_effective_canaries(cfg, canary_policy)
+    )
     env["JACK_PATH_POLICY_JSON"] = path_raw
     env["JACK_CANARY_POLICY_JSON"] = canary_raw
     return env
