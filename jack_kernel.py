@@ -11461,7 +11461,10 @@ class OpenAICompatibleBackend:
         prepared: List[Dict[str, Any]] = []
         orphan_text = (
             _historical_unpaired_tool_text(source_messages)
-            if AGENTIC_MODE and profile.name == "Agentic native pass 1" else {}
+            # All ordinary history-bearing stages need valid historical
+            # protocol. Architect projects independently after isolation;
+            # Agentic retrospective remains source-only.
+            if not AGENTIC_MODE or profile.name == "Agentic native pass 1" else {}
         )
         historical_data_entries: List[Dict[str, Any]] = []
         previous_user_number = 0

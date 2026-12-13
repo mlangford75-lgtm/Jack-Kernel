@@ -82,9 +82,30 @@ def _tool_output_content(value: Any) -> Any:
             if key in value:
                 return _tool_output_content(value[key])
     if isinstance(value, list):
-        projected = _message_content(value)
+        # Preserve safe siblings without guessing at opaque content or
+        # reflecting its payload. Keep the established text-only join.
+        parts = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+                continue
+            if isinstance(item, dict):
+                typ = item.get("type")
+                if typ in ("input_text", "output_text", "text") and isinstance(item.get("text"), str):
+                    parts.append(item)
+                    continue
+                if typ in ("input_image", "image_url"):
+                    image = item.get("image_url") or item.get("url")
+                    url = image.get("url") if isinstance(image, dict) else image
+                    if isinstance(url, str) and url:
+                        parts.append(item)
+                        continue
+            parts.append({"type": "text", "text":
+                          "[Unsupported tool output part; source not interpreted.]"})
+        projected = _message_content(parts)
         if isinstance(projected, list):
             return projected
+        return _text(parts)
     return _text(value)
 
 
@@ -268,32 +289,26 @@ def _messages(
             pending.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": args}})
         elif typ in {"function_call_output", "custom_tool_call_output"}:
             flush()
-            # A Responses item ID is not a tool call ID. Preserve unlinked
-            # text as explicitly unverified historical data, not as a tool
-            # result, a new user request, or proof of execution. The existing
-            # Kernel admission and content screening still apply.
+            # A Responses item ID is not a tool call ID. Preserve the
+            # reported result role even if identity is unavailable. Only the
+            # Kernel may distinguish a trailing unbound continuation (which
+            # must not restart an old task) from inert historical data before
+            # a genuinely new user request. No fabricated ID or authority.
             call_id = item.get("call_id")
+            result = {"role": "tool", "content": _tool_output_content(item.get("output"))}
             if isinstance(call_id, str) and call_id.strip():
-                result = {"role": "tool", "tool_call_id": call_id,
-                          "content": _tool_output_content(item.get("output"))}
-                # Responses item status describes transport lifecycle, not
-                # executor success. Preserve explicit outcome metadata only.
-                fields = ("is_error", "isError", "success", "tool_outcome",
-                          "error", "exit_code", "exitCode", "details")
-                signals = {key: item[key] for key in fields if key in item}
-                outcome = reported_tool_outcome(signals)
-                if outcome != TOOL_UNKNOWN:
-                    result["tool_outcome"] = outcome
-                out.append(result)
+                result["tool_call_id"] = call_id
             else:
                 note("unlinked_tool_output")
-                output = _text(item.get("output"))
-                if output:
-                    out.append({
-                        "role": "assistant",
-                        "content": "[Unlinked historical tool output; identity and execution unverified]\n"
-                                   + output,
-                    })
+            # Transport status is not executor success, including for
+            # unlinked historical results.
+            fields = ("is_error", "isError", "success", "tool_outcome",
+                      "error", "exit_code", "exitCode", "details")
+            signals = {key: item[key] for key in fields if key in item}
+            outcome = reported_tool_outcome(signals)
+            if outcome != TOOL_UNKNOWN:
+                result["tool_outcome"] = outcome
+            out.append(result)
         elif typ == "reasoning":
             # External/opaque reasoning is not re-injected; Jack owns reasoning state.
             continue

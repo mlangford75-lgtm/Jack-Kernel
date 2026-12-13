@@ -222,8 +222,8 @@ def test_responses_stream_settles_agentic_turn_on_success_and_failure():
 
 
 
-@pytest.mark.parametrize("call_id", [None])
-@pytest.mark.parametrize("kind", ["function_call_output"])
+@pytest.mark.parametrize("call_id", [None, ""])
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
 def test_unlinked_historical_output_is_preserved_without_claiming_execution(call_id, kind):
     diagnostics = {}
     text = "useful historical fixture output\nsecond line"
@@ -236,11 +236,40 @@ def test_unlinked_historical_output_is_preserved_without_claiming_execution(call
     }, diagnostics=diagnostics)
     assert messages[0]["content"] == "original task"
     assert messages[-1]["content"] == "continue"
-    assert messages[1]["role"] == "assistant"
-    assert "identity and execution unverified" in messages[1]["content"]
-    assert messages[1]["content"].endswith(text)
-    assert "tool_call_id" not in messages[1]
+    # Preserve identity absence until the Kernel authenticates the task
+    # frontier. An assistant message here could silently restart an old task.
+    assert messages[1] == {"role": "tool", "content": text}
     assert diagnostics == {"unlinked_tool_output": 1}
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_responses_tool_output_retains_safe_siblings_and_reports_opaque_parts(linked):
+    blocks = [
+        {"type": "input_text", "text": "before"},
+        {"type": "unknown", "payload": "opaque-private-data"},
+        {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        {"type": "input_image", "file_id": "unresolved-private-file"},
+        {"type": "output_text", "text": "after"},
+    ]
+    item = {"type": "function_call_output", "id": "item-not-call",
+            "output": {"body": blocks}, "is_error": True}
+    if linked:
+        item["call_id"] = "known-call"
+    original = json.dumps(item)
+    diagnostics = {}
+    message = compat._messages({"input": [item]}, diagnostics=diagnostics)[0]
+    assert message["role"] == "tool" and message["tool_outcome"] == "FAILED"
+    assert ("tool_call_id" in message) is linked
+    assert diagnostics == ({} if linked else {"unlinked_tool_output": 1})
+    content = message["content"]
+    assert content[0]["text"].startswith("before")
+    assert "Unsupported tool output part" in content[0]["text"]
+    assert content[1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    assert "Unsupported tool output part" in content[2]["text"]
+    assert content[2]["text"].endswith("after")
+    assert "opaque-private-data" not in str(message)
+    assert "unresolved-private-file" not in str(message)
+    assert json.dumps(item) == original
 
 
 def test_opaque_history_limitations_are_reported_without_injecting_payloads():

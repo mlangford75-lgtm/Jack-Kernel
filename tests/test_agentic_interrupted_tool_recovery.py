@@ -15,8 +15,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load(monkeypatch, tmp_path):
-    monkeypatch.setenv("JACK_REASONING_LEVEL", "agentic")
+def load(monkeypatch, tmp_path, reasoning_level="agentic"):
+    monkeypatch.setenv("JACK_REASONING_LEVEL", reasoning_level)
     monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
     monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
     monkeypatch.setenv("JACK_BACKEND_PROFILE", "lmstudio")
@@ -847,3 +847,60 @@ def test_omni_historical_missing_duplicate_and_complete_batches(monkeypatch, tmp
         {**proposal, "_jack_internal_tool_exchange": True}, fresh]) == {}
     assert k._historical_unpaired_tool_text([
         fresh, proposal, result, result]) == {}
+
+
+@pytest.mark.parametrize("reasoning_level", ["agentic", "off"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_omni_responses_unlinked_frontier_requires_new_user(
+        monkeypatch, tmp_path, reasoning_level, streamed):
+    from jack_responses_compat import _chat_body
+
+    async def run():
+        k = load(monkeypatch, tmp_path, reasoning_level)
+        backend = k.KERNEL.backend
+        backend._supports_vision = True
+        image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+        body = {"input": [
+            {"type": "message", "role": "user", "content": "Original task"},
+            {"type": "function_call_output", "id": "item-not-call", "is_error": True,
+             "output": [{"type": "input_text", "text": "Retained observation"}, image]},
+        ], "stream": streamed}
+        original = copy.deepcopy(body)
+        chat, _ = _chat_body(body)
+        assert chat["messages"][-1]["role"] == "tool"
+        assert "tool_call_id" not in chat["messages"][-1]
+        def unexpected(*args, **kwargs):
+            pytest.fail("Unbound result must not reach a cognitive dispatch")
+        monkeypatch.setattr(backend, "chat", unexpected)
+        monkeypatch.setattr(backend, "chat_stream", unexpected)
+        with pytest.raises(k.TaskContinuationUnavailable) as exc:
+            if streamed:
+                async for _ in k.KERNEL.stream(chat):
+                    pass
+            else:
+                await k.KERNEL.run(chat)
+        assert exc.value.reason == "unbound_tool"
+        assert body == original
+        assert k.KERNEL._pending_tool_resumes == {}
+
+        fresh = {"role": "user", "content": "Review the prior observation independently"}
+        body["input"].append({"type": "message", **fresh})
+        chat, _ = _chat_body(body)
+        history = chat["messages"]
+        before = copy.deepcopy(history)
+        profile = k.STAGES["extended_initial" if reasoning_level == "agentic" else "thesis"]
+        payload, _ = backend._build_stage_request(
+            model="test-model", messages=history, secondary_system="", profile=profile,
+            tools=None, tool_choice="none", streamed=streamed)
+        wire = payload["messages"]
+        assert wire[-1] == fresh
+        assert all(m.get("role") != "tool" and not m.get("tool_calls") for m in wire)
+        assert "Reported call ID: (unavailable)" in str(wire)
+        assert "Caller-reported outcome (not independently verified): FAILED" in str(wire)
+        assert "Retained observation" in str(wire)
+        assert any(m.get("role") == "user" and isinstance(m.get("content"), list)
+                   and {"type": "image_url", "image_url": {"url": image["image_url"]}} in m["content"]
+                   for m in wire)
+        assert history == before
+        await backend.close()
+    asyncio.run(run())
