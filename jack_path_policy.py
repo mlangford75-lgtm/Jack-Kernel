@@ -233,12 +233,14 @@ def _parse_custom_tool_contracts(raw: str) -> Tuple[StructuredToolPathContract, 
             name, operation = item["name"], item["operation"]
             fields, schema, required = item["path_fields"], item["argument_types"], item["required_fields"]
             if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
-                    or name.casefold() in reserved or operation not in ("inspect", "mutate")
-                    or type(schema) is not dict or not 1 <= len(schema) <= 64
+                    or name.casefold() in reserved or operation not in ("inspect", "mutate", "non_filesystem_read")
+                    or type(schema) is not dict or not 0 <= len(schema) <= 64
                     or any(type(key) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
                            or value not in ("string", "integer", "number", "boolean")
                            for key, value in schema.items())
-                    or type(fields) is not list or not fields
+                    or type(fields) is not list
+                    or (operation == "non_filesystem_read" and bool(fields))
+                    or (operation != "non_filesystem_read" and not fields)
                     or type(required) is not list
                     or any(type(key) is not str for key in fields + required)
                     or len(set(fields)) != len(fields) or len(set(required)) != len(required)
@@ -961,7 +963,7 @@ def extract_structured_tool_paths(
             error="structured filesystem tool arguments must be an object",
         )
 
-    if contract.argument_types:
+    if contract.argument_types or contract.operation == "non_filesystem_read":
         schema = dict(contract.argument_types)
         types = {"string": (str,), "integer": (int,), "number": (int, float), "boolean": (bool,)}
         if (not set(contract.required_fields).issubset(parsed)
@@ -970,6 +972,9 @@ def extract_structured_tool_paths(
             return StructuredToolPathExtraction(
                 applicable=True, error="structured filesystem arguments violate host-owned contract schema",
             )
+
+    if contract.operation == "non_filesystem_read":
+        return StructuredToolPathExtraction(applicable=False)
 
     targets = []
 
