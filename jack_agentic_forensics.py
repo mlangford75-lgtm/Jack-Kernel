@@ -31,7 +31,11 @@ class ForensicConflict(RuntimeError):
 class AgenticForensicJournal:
     """Persistent SQLite transition journal; records cannot synthesize model content."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, *, runtime_id=None, lane_id=None):
+        if (runtime_id is None) != (lane_id is None):
+            raise ValueError("forensic owner requires both runtime and lane")
+        self.runtime_id = runtime_id
+        self.lane_id = lane_id
         configured = path or os.environ.get("JACK_AGENTIC_FORENSIC_DB")
         self.path = Path(configured).expanduser() if configured else (
             Path.home() / ".jack_kernel" / "agentic_forensic.sqlite3"
@@ -58,6 +62,11 @@ class AgenticForensicJournal:
                 updated REAL NOT NULL
                 )"""
             )
+            # Upgrade in place without losing historical fingerprints or evidence.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
+            for column in ("runtime_id", "lane_id"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE turns ADD COLUMN {column} TEXT")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,9 +133,12 @@ class AgenticForensicJournal:
         finally:
             db.close()
 
-    @staticmethod
-    def _get(db, key):
-        return db.execute("SELECT * FROM turns WHERE turn_id=?", (key,)).fetchone()
+    def _get(self, db, key):
+        """Active transitions require the runtime/lane that minted the turn."""
+        return db.execute(
+            "SELECT * FROM turns WHERE turn_id=? AND runtime_id IS ? AND lane_id IS ?",
+            (key, self.runtime_id, self.lane_id),
+        ).fetchone()
 
     @staticmethod
     def _utc_now():
@@ -178,11 +190,14 @@ class AgenticForensicJournal:
                     )
                     self._event(db, turn_id, a1_attempt, "stage1_active")
                 return
+            self._check(db.execute("SELECT 1 FROM turns WHERE turn_id=?", (turn_id,)).fetchone() is None,
+                        "forensic turn belongs to another runtime or lane")
             now = time.time()
             db.execute(
                 "INSERT INTO turns(turn_id,request_sha256,stage1_attempt,status,"
-                "created,updated) VALUES(?,?,?,?,?,?)",
-                (turn_id, request_hash, a1_attempt, "stage1_active", now, now),
+                "created,updated,runtime_id,lane_id) VALUES(?,?,?,?,?,?,?,?)",
+                (turn_id, request_hash, a1_attempt, "stage1_active", now, now,
+                 self.runtime_id, self.lane_id),
             )
             # BEGIN IMMEDIATE serializes allocations even across processes.
             # Caller hints may group ordinal labels, never authorize evidence,
@@ -344,7 +359,10 @@ class AgenticForensicJournal:
         """Host-only turn number, timestamps and evidence reference."""
         with self._read() as db:
             row = db.execute(
-                "SELECT * FROM turn_ledger WHERE turn_id=?", (turn_id,)
+                "SELECT turn_ledger.* FROM turn_ledger JOIN turns USING(turn_id) "
+                "WHERE turn_id=? AND (turns.status='complete' OR "
+                "(turns.runtime_id IS ? AND turns.lane_id IS ?))",
+                (turn_id, self.runtime_id, self.lane_id)
             ).fetchone()
             return dict(row) if row is not None else None
 
@@ -381,7 +399,11 @@ class AgenticForensicJournal:
 
     def get(self, turn_id):
         with self._read() as db:
-            obj = self._get(db, turn_id)
+            # Completed fingerprints support exact caller replay after a restart;
+            # no other owner can inspect or modify an active transaction.
+            obj = db.execute("SELECT * FROM turns WHERE turn_id=? AND "
+                             "(status='complete' OR (runtime_id IS ? AND lane_id IS ?))",
+                             (turn_id, self.runtime_id, self.lane_id)).fetchone()
             return dict(obj) if obj is not None else None
 
     def match_visible(self, request_hash, wire_hash):
@@ -415,8 +437,10 @@ class AgenticForensicJournal:
     def events(self, turn_id):
         with self._read() as db:
             return [dict(x) for x in db.execute(
-                "SELECT * FROM events WHERE turn_id=? ORDER BY seq",
-                (turn_id,),
+                "SELECT events.* FROM events JOIN turns USING(turn_id) "
+                "WHERE turn_id=? AND (turns.status='complete' OR "
+                "(turns.runtime_id IS ? AND turns.lane_id IS ?)) ORDER BY seq",
+                (turn_id, self.runtime_id, self.lane_id),
             )]
 
     def retry_stage1(self, turn_id, request_hash, new_attempt):
