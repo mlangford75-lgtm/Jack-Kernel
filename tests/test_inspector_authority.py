@@ -939,3 +939,40 @@ def test_stage2_echo_detection_preserves_short_useful_followup(monkeypatch, tmp_
     assert k._agentic_memory_is_instruction_echo(trigger)
     assert not k._agentic_memory_is_instruction_echo(
         trigger + "\n\nVerified fixture sentinel 234-xyz.")
+
+
+@pytest.mark.parametrize("level,profile,expected", [
+    ("inspector", "balanced", True),
+    ("Local Agentic (Preserve Thinking)", "coder", True),
+    ("Local Agentic (Preserve Thinking)", "balanced", False),
+    ("x-high", "balanced", False),
+])
+def test_managed_inspection_reuses_only_explicit_locked_workspace(
+        monkeypatch, tmp_path, level, profile, expected):
+    monkeypatch.delenv("JACK_INSPECTOR_LOCAL_WORKSPACE", raising=False)
+    monkeypatch.setenv("JACK_PATH_POLICY_JSON", json.dumps({
+        "version": 1, "workspace_root": str(tmp_path.resolve()), "never_paths": []}))
+    k = load(monkeypatch, tmp_path, profile=profile, reasoning_level=level)
+    k._bind_runtime_path_policy()
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    assert k._inspector_local_mcp_enabled() is expected
+    assert bool(k._INSPECTOR_LOCAL_WORKSPACE) is expected
+    if expected:
+        assert k._runtime_path_policy().normalize(k._INSPECTOR_LOCAL_WORKSPACE) == (
+            k._runtime_path_policy().workspace_root)
+        monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path / "other"))
+        assert k._inspector_local_mcp_enabled()
+        assert k._runtime_path_policy().normalize(k._INSPECTOR_LOCAL_WORKSPACE) == (
+            k._runtime_path_policy().workspace_root)
+
+
+def test_server_only_inspector_does_not_guess_unconfigured_workspace(monkeypatch, tmp_path):
+    monkeypatch.delenv("JACK_INSPECTOR_LOCAL_WORKSPACE", raising=False)
+    monkeypatch.setenv("JACK_PATH_POLICY_JSON", json.dumps({
+        "version": 1, "workspace_root": None, "never_paths": []}))
+    k = inspector(monkeypatch, tmp_path)
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    assert not k._inspector_local_mcp_enabled()
+    assert not k._INSPECTOR_LOCAL_WORKSPACE
+    assert not any(c.tool_name.startswith("mcp__jack_inspector__")
+                   for c in k._runtime_path_policy().custom_tool_contracts)
