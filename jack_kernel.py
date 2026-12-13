@@ -12218,6 +12218,7 @@ class OpenAICompatibleBackend:
         url = f"{cache_decision.base_url}/chat/completions"
         primary_url = f"{cache_decision.primary_base_url}/chat/completions"
         meter = _DYNAMIC_REASONING_TURN.get()
+        unencoded_payload = payload
         if meter is not None and url == primary_url:
             payload = await meter.prepare_request(payload, messages)
         async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
@@ -12269,9 +12270,24 @@ class OpenAICompatibleBackend:
             response = await post_primary_or_retry(current_payload)
         # At most one removal per optional field; preserve every other
         # request field, including nonzero configured sampling parameters.
+        vision_retried = False
         for _ in range(3):
-            if response.status_code != 400 or (meter is not None and meter.applied_output is not None):
+            if response.status_code != 400:
                 break
+            if meter is not None and meter.applied_output is not None:
+                # An explicitly rejected image capability is a pre-generation
+                # failure, not a new logical inference. Re-render/re-measure
+                # the unencoded wire with the SAME independent ledger.
+                if vision_retried or url != primary_url or not _explicit_unsupported_vision(response.text):
+                    break
+                retry = await meter.prepare_text_only_retry(unencoded_payload, messages)
+                if retry is None:
+                    break
+                vision_retried = True
+                current_payload = retry
+                LOG.info("Backend explicitly rejected vision; retrying remeasured text-only wire projection")
+                response = await post_primary_or_retry(current_payload)
+                continue
             rejected = _rejected_optional_backend_fields(response.text, current_payload)
             if not rejected:
                 original = current_payload.get("messages", [])
@@ -12354,6 +12370,7 @@ class OpenAICompatibleBackend:
         url = f"{cache_decision.base_url}/chat/completions"
         primary_url = f"{cache_decision.primary_base_url}/chat/completions"
         meter = _DYNAMIC_REASONING_TURN.get()
+        unencoded_payload = payload
         if meter is not None and url == primary_url:
             payload = await meter.prepare_request(payload, messages)
 
@@ -12393,9 +12410,27 @@ class OpenAICompatibleBackend:
             response = await send_stream(current_payload)
         # Use the same field-specific, bounded compatibility rules as chat.
         # A removed stream_options field affects usage reporting, not SSE.
+        vision_retried = False
         for _ in range(3):
-            if response.status_code != 400 or (meter is not None and meter.applied_output is not None):
+            if response.status_code != 400:
                 break
+            if meter is not None and meter.applied_output is not None:
+                if vision_retried or url != primary_url:
+                    break
+                raw = (await response.aread()).decode("utf-8", errors="replace")
+                await response.aclose()
+                retry = (await meter.prepare_text_only_retry(unencoded_payload, messages)
+                         if _explicit_unsupported_vision(raw) else None)
+                if retry is None:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Backend rejected streaming stage {profile.name}: {_upstream_diagnostic(raw)}",
+                    )
+                vision_retried = True
+                current_payload = retry
+                LOG.info("Backend explicitly rejected vision; retrying remeasured text-only wire projection")
+                response = await send_stream(current_payload)
+                continue
             raw = (await response.aread()).decode("utf-8", errors="replace")
             await response.aclose()
             rejected = _rejected_optional_backend_fields(raw, current_payload)
@@ -12807,6 +12842,35 @@ class GenerationBudgetMonitor:
             return payload
         self.applied_output = planned.output
         return encoded
+
+    async def prepare_text_only_retry(
+        self, unencoded_payload: Dict[str, Any], history: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """Remeasure an explicitly rejected image request without renewing its ledger.
+
+        The caller has observed a capability rejection before any generation.
+        Never remove already-applied independent controls and send an unbounded
+        fallback. The original wire and canonical evidence remain unchanged.
+        """
+        if self.applied_output is None or self._controls is None:
+            return None
+        original = unencoded_payload.get("messages", [])
+        degraded = _without_unsupported_vision(original)
+        if degraded is original:
+            return None
+        retry = {**unencoded_payload, "messages": degraded}
+        prior_output = self.applied_output
+        self.applied_output = None
+        try:
+            encoded = await self.prepare_request(retry, history)
+            if encoded is retry or self.applied_output is None:
+                return None
+            return encoded
+        finally:
+            # The existing admission proof remains the only one on failure.
+            # No begin(), configure(), reconcile() or ledger replacement.
+            if self.applied_output is None:
+                self.applied_output = prior_output
 
     def exhausted(self, finish_reason: Any, usage: Any) -> bool:
         if self.applied_output is None or finish_reason not in {"length", "max_tokens", "max_output_tokens"}:
