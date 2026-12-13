@@ -6841,6 +6841,35 @@ def _tool_rejection_notice(
 _SEQUENTIAL_TOOL_CALLS: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "jack_sequential_tool_calls", default=False,
 )
+_JSON_OBJECT_OUTPUT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "jack_json_object_output", default=False,
+)
+
+
+def _native_json_object_compatible() -> bool:
+    """Only an unwrapped, authoritative single native answer owns this wire."""
+    return not (SELF_ADVERSARIAL_MODE or AGENTIC_MODE or ULTRA_MODE
+                or ULTRA_REVIEW_MODE or DEEP_REASONING_MODE
+                or CODE_DEBUGGING_MODE or TRANSLATOR_MODE)
+
+
+def _require_json_object_output(content: Any) -> None:
+    """Check exact answer bytes, without extracting, rewriting or logging them."""
+    if not _JSON_OBJECT_OUTPUT.get():
+        return
+
+    def reject_constant(value):
+        raise ValueError("non-JSON numeric constant")
+
+    try:
+        value = json.loads(content, parse_constant=reject_constant) if isinstance(content, str) else None
+    except (ValueError, TypeError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=502, detail=(
+            "Jack Kernel Message: Backend did not produce the requested JSON object. "
+            "The output is not certified as complete; completed tool effects are not replayed."))
+
 _SEQUENTIAL_WITHHELD_NOTICE = (
     "Caller requested sequential tool calls. Additional proposed calls were not executed. "
     "Use the admitted result to reassess remaining work, and propose at most one next call. "
@@ -10390,7 +10419,11 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(output_format, dict) or output_format.get("type") not in (
                 "text", "json_object", "json_schema"):
             raise HTTPException(status_code=400, detail="Unsupported response_format contract")
-        if output_format["type"] != "text":
+        if output_format["type"] == "json_object" and _native_json_object_compatible():
+            if set(output_format) != {"type"}:
+                raise HTTPException(status_code=400, detail="Invalid json_object response_format")
+            sanitized["response_format"] = {"type": "json_object"}
+        elif output_format["type"] != "text":
             raise HTTPException(status_code=400, detail=(
                 "Jack Kernel Message: Strict structured output is not qualified "
                 "for this inference pipeline. Request text output or omit response_format."
@@ -12180,6 +12213,9 @@ class OpenAICompatibleBackend:
             payload["seed"] = stage_seed
 
         payload.update(tool_surface)
+        if (_JSON_OBJECT_OUTPUT.get() and _native_json_object_compatible()
+                and profile.name == STAGES["thesis"].name):
+            payload["response_format"] = {"type": "json_object"}
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
         self._cache_router.apply_hint(payload, cache_decision)
@@ -12965,6 +13001,7 @@ class PendingToolResume:
     deferred_tool_policy_keys: Tuple[str, ...] = ()
     generation_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
     sequential_tools: bool = False
+    json_object_output: bool = False
 
 
 class RuntimeActivityTracker:
@@ -15473,6 +15510,7 @@ class JackQwenKernel:
             deferred_tool_retry_payload=retry_payload,
             deferred_tool_policy_keys=deferred_policy_keys,
             sequential_tools=_SEQUENTIAL_TOOL_CALLS.get(),
+            json_object_output=_JSON_OBJECT_OUTPUT.get(),
         )
         async with self._pending_tool_resume_lock:
             await self._expire_pending_tool_resumes_locked()
@@ -16895,6 +16933,8 @@ class JackQwenKernel:
         owner["state"] = state
         if getattr(state, "sequential_tools", False):
             _SEQUENTIAL_TOOL_CALLS.set(True)
+        if getattr(state, "json_object_output", False):
+            _JSON_OBJECT_OUTPUT.set(True)
         scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
         if scope is not None and isinstance(state, PendingToolResume):
             scope["pending_state"] = state
@@ -17240,6 +17280,11 @@ class JackQwenKernel:
         sequential_token = _SEQUENTIAL_TOOL_CALLS.set(
             isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
         )
+        format_token = _JSON_OBJECT_OUTPUT.set(
+            isinstance(request_body, dict)
+            and request_body.get("response_format") == {"type": "json_object"}
+            and _native_json_object_compatible()
+        )
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -17248,10 +17293,21 @@ class JackQwenKernel:
         )
         try:
             async with self._activity_request_scope("nonstream"):
-                return await self._run_impl(request_body)
+                result = await self._run_impl(request_body)
+                if result.finish_reason == "stop" and not result.tool_calls:
+                    _require_json_object_output(result.content)
+                return result
         except ToolRecoveryExhausted as exc:
+            if _JSON_OBJECT_OUTPUT.get():
+                raise HTTPException(status_code=502, detail=(
+                    "Structured output incomplete after bounded tool recovery; completed tool effects are not replayed."
+                )) from None
             return await self._tool_recovery_handoff_nonstream(exc)
         except RepeatedToolCycleInterrupt as exc:
+            if _JSON_OBJECT_OUTPUT.get():
+                raise HTTPException(status_code=502, detail=(
+                    "Structured output incomplete after repeated tool cycle; completed tool effects are not replayed."
+                )) from None
             _agentic_mark_stage1_failure("RepeatedToolCycleInterrupt")
             return KernelResult(
                 content=str(exc.detail), tool_calls=None, finish_reason="stop",
@@ -17272,6 +17328,7 @@ class JackQwenKernel:
                 if scope_token is not None:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
+                _JSON_OBJECT_OUTPUT.reset(format_token)
                 _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
@@ -17371,6 +17428,11 @@ class JackQwenKernel:
         sequential_token = _SEQUENTIAL_TOOL_CALLS.set(
             isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
         )
+        format_token = _JSON_OBJECT_OUTPUT.set(
+            isinstance(request_body, dict)
+            and request_body.get("response_format") == {"type": "json_object"}
+            and _native_json_object_compatible()
+        )
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -17383,6 +17445,10 @@ class JackQwenKernel:
                     async for chunk in stage_stream:
                         yield chunk
         except ToolRecoveryExhausted as exc:
+            if _JSON_OBJECT_OUTPUT.get():
+                raise HTTPException(status_code=502, detail=(
+                    "Structured output incomplete after bounded tool recovery; completed tool effects are not replayed."
+                )) from None
             async for chunk in self._tool_recovery_handoff_stream(exc):
                 yield chunk
         except GenerationBudgetExceeded as exc:
@@ -17421,6 +17487,7 @@ class JackQwenKernel:
                 if scope_token is not None:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
+                _JSON_OBJECT_OUTPUT.reset(format_token)
                 _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
@@ -18447,6 +18514,7 @@ class JackQwenKernel:
                 for phase in range(2 if needs_ultra_review else 1):
                     first_ultra_pass = needs_ultra_review and phase == 0
                     native_result: Optional[Dict[str, Any]] = None
+                    structured_parts: Optional[List[str]] = [] if _JSON_OBJECT_OUTPUT.get() else None
                     async with contextlib.aclosing(self._run_stage_streamed(
                         history,
                         secondary_system,
@@ -18470,6 +18538,8 @@ class JackQwenKernel:
                                 yield event({"reasoning_content": packet["text"]})
                             elif kind == "content":
                                 if not first_ultra_pass:
+                                    if structured_parts is not None:
+                                        structured_parts.append(packet["text"])
                                     yield event({"content": packet["text"]})
                             elif kind == "tool_calls":
                                 # Ultra withholds unvalidated partial tool calls.
@@ -18524,6 +18594,12 @@ class JackQwenKernel:
                     if pending_state is not None and resume_stage_key == "thesis":
                         await self._retire_pending_tool_resume(pending_state)
                     choice = (native_result.get("choices") or [{}])[0] or {}
+                    if structured_parts is not None:
+                        finish = choice.get("finish_reason")
+                        if finish == "stop":
+                            _require_json_object_output("".join(structured_parts))
+                        elif finish not in {"length", "max_tokens", "max_output_tokens", "content_filter"}:
+                            raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
                     yield event({}, str(choice.get("finish_reason") or "stop"))
                     yield usage_event(usage_delta(usage, response_usage_baseline))
                     yield b"data: [DONE]\n\n"
