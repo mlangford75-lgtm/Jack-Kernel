@@ -93,6 +93,7 @@ def _material(state, context_type):
         "context": context, "in_flight": state.in_flight,
         "created_at": state.created_at, "tools": state.tools,
         "tool_choice": state.tool_choice,
+        "sequential_tools": getattr(state, "sequential_tools", False),
         "secondary_system": state.secondary_system,
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
