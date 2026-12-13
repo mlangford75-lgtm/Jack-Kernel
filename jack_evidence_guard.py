@@ -2265,6 +2265,7 @@ def install(
             canary_policy,
             credential_policy,
         )
+        credential_guard.require_credential_suitability(canary_policy)
 
     if canary_policy.canaries.short_match_count():
         import logging
