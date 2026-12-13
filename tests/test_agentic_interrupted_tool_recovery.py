@@ -612,3 +612,123 @@ def test_omni_tools_off_guidance_does_not_suggest_tool_retry(monkeypatch, tmp_pa
         assert "Do not retry, repair or substitute" in repaired[-1]["content"]
     finally:
         k._TOOL_RECOVERY_STATE.reset(token)
+
+def test_omni_bound_suspension_allows_idle_rediscovery_and_retains_exact_result(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        kernel = k.KERNEL
+        backend = kernel.backend
+        backend.cfg = replace(backend.cfg, backend_profile="custom")
+        backend._configured_model = None
+        backend._resolved_model = None
+        backend._model_metadata_checked = False
+        catalog = [{"id": "original-model", "context_length": 8192}]
+        probes = []
+
+        async def get(url, **kwargs):
+            probes.append(url)
+            return k.httpx.Response(200, json={"data": catalog},
+                                    request=k.httpx.Request("GET", url))
+
+        monkeypatch.setattr(backend._client, "get", get)
+        assert await backend.resolve_model() == "original-model"
+        history = [{"role": "user", "content": "Read the clock source."}]
+        k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "bound-model-read", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        result = await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            tools=None, tool_choice="auto", data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}]})
+        assert result.tool_calls == [call]
+        state = kernel._pending_tool_resumes[call["id"]]
+        assert state.backend_binding[:3] == (
+            backend.cfg.backend_base_url.rstrip("/"), "custom", "original-model")
+        original_history = copy.deepcopy(state.history)
+        original_binding = state.backend_binding
+        ledger = state.generation_budget
+        messages = [history[0], {"role": "tool", "tool_call_id": call["id"],
+                                  "content": "exact observed clock source"}]
+        # Accept the first evidence and simulate a retryable transport failure.
+        assert (await kernel._consume_pending_tool_resume(messages))[0] is state
+        await kernel._rearm_pending_tool_resume(state)
+        accepted = copy.deepcopy(state.accepted_tool_results)
+        catalog[:] = [{"id": "replacement-model", "context_length": 16384}]
+        before = len(probes)
+        kernel._model_discovery_active = 1
+        try:
+            assert await kernel._resolve_discovery_model(backend) == "original-model"
+            assert len(probes) == before
+        finally:
+            kernel._model_discovery_active = 0
+        # A new idle admission no longer waits for the old checkpoint to expire.
+        async with kernel._request_resume_scope():
+            assert await backend.resolve_model() == "replacement-model"
+            with pytest.raises(k.HTTPException, match="checkpoint is retained") as mismatch:
+                await kernel._consume_pending_tool_resume(messages)
+            assert mismatch.value.status_code == 409
+        assert state.history == original_history
+        assert state.accepted_tool_results == accepted
+        assert state.generation_budget is ledger and not state.in_flight
+        assert kernel._pending_tool_resumes[call["id"]] is state
+        # Rebinding caller history or altering the sealed identity is forbidden.
+        state.backend_binding = (*original_binding[:2], "replacement-model", *original_binding[3:])
+        with pytest.raises(k.DynamicAuthorityUnavailable):
+            kernel._pending_authority.verify(state)
+        # Use a separate legitimately sealed transaction for successful restore:
+        # a failed authority verification permanently invalidates the first.
+        await kernel._retire_pending_tool_resume(state)
+        catalog[:] = [{"id": "original-model", "context_length": 8192}]
+        assert await kernel._resolve_discovery_model(backend) == "original-model"
+        await backend.close()
+
+    asyncio.run(run())
+
+
+def test_omni_bound_checkpoint_restores_without_replay_or_budget_renewal(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        kernel = k.KERNEL
+        backend = kernel.backend
+        backend._resolved_model = "original-model"
+        backend._model_metadata_checked = True
+        backend._set_working_context(8192, "measured-original")
+        history = [{"role": "user", "content": "Inspect clock.py"}]
+        k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "restore-read", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            tools=None, tool_choice="auto", data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}]})
+        state = kernel._pending_tool_resumes[call["id"]]
+        ledger = state.generation_budget
+        messages = [history[0], {"role": "tool", "tool_call_id": call["id"], "content": "observed bytes"}]
+        assert (await kernel._consume_pending_tool_resume(messages))[0] is state
+        await kernel._rearm_pending_tool_resume(state)
+        evidence = copy.deepcopy(state.accepted_tool_results)
+        for model, context, signature in [
+            ("replacement-model", 8192, "measured-original"),
+            ("original-model", 4096, "changed-window"),
+            ("original-model", 0, ""),
+        ]:
+            backend._resolved_model = model
+            backend._set_working_context(context, signature)
+            with pytest.raises(k.HTTPException, match="checkpoint is retained"):
+                await kernel._consume_pending_tool_resume(messages)
+            assert state.accepted_tool_results == evidence
+            assert not state.in_flight
+        backend._resolved_model = "original-model"
+        backend._set_working_context(8192, "measured-original")
+        with pytest.raises(k.HTTPException, match="differ from authenticated"):
+            await kernel._consume_pending_tool_resume([messages[0], {**messages[1], "content": "substituted"}])
+        resumed, matched = await kernel._consume_pending_tool_resume(messages)
+        assert resumed is state
+        assert state.generation_budget is ledger
+        assert state.usage == {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        assert matched == list(evidence)
+        await kernel._retire_pending_tool_resume(state)
+        await backend.close()
+    asyncio.run(run())

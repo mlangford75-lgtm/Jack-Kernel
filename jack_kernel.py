@@ -13036,6 +13036,10 @@ class PendingToolResume:
     generation_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
     sequential_tools: bool = False
     json_object_output: bool = False
+    # Exact host-selected endpoint/model, plus the observed working-context
+    # identity when available. None is an unbound legacy/internal checkpoint,
+    # which retains the existing conservative discovery behavior.
+    backend_binding: Optional[Tuple[str, str, str, int, str]] = None
 
 
 class RuntimeActivityTracker:
@@ -13229,6 +13233,58 @@ class JackQwenKernel:
         async with self._pending_debugging_user_resume_lock:
             await self._expire_pending_debugging_user_resumes_locked()
 
+    def _current_backend_binding(self) -> Optional[Tuple[str, str, str, int, str]]:
+        backend = self.backend
+        if not isinstance(backend, OpenAICompatibleBackend) or not backend._resolved_model:
+            return None
+        # Only an observed working window participates in the binding;
+        # operator-configured nominal capacity is not runtime evidence.
+        return (
+            backend.cfg.backend_base_url.rstrip("/"),
+            backend.cfg.backend_profile,
+            backend._resolved_model,
+            backend._loaded_working_context,
+            backend._working_context_signature,
+        )
+
+    async def _bound_suspensions_permit_idle_discovery(self) -> bool:
+        """Called under discovery lock, with no active generation.
+
+        Verify the existing sealed authority before relaxing model pinning.
+        Legacy/unbound or compromised records keep their existing behavior.
+        Debugging/TAS have independent continuation owners and are excluded.
+        """
+        async with self._pending_tool_resume_lock:
+            states = {id(state): state for state in self._pending_tool_resumes.values()}
+            for state in states.values():
+                try:
+                    self._pending_authority.verify(state, allow_interrupted=True)
+                except DynamicAuthorityUnavailable:
+                    return False
+                if state.in_flight or not state.backend_binding:
+                    return False
+            return True
+
+    def _require_checkpoint_backend(self, state: PendingToolResume) -> None:
+        binding = state.backend_binding
+        if binding is None:
+            return
+        current = self._current_backend_binding()
+        # An original measured working window must still be observed; do
+        # not substitute another model or infer continuity from a model name.
+        if (current is None or current[:3] != binding[:3]
+                or (binding[3] > 0 and current[3:] != binding[3:])):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Jack Kernel Message: The original tool transaction's model/context "
+                    "is not currently selected or established. Its checkpoint is retained. "
+                    "Restore the original backend model and observed context, then resubmit "
+                    "the same tool results; do not repeat completed tool actions. "
+                    "An independent new user task may use the available model."
+                ),
+            )
+
     async def _resolve_discovery_model(self, backend: OpenAICompatibleBackend) -> str:
         """Public metadata discovery cannot replace an in-use model selection."""
         async with self._model_discovery_lock:
@@ -13240,10 +13296,10 @@ class JackQwenKernel:
                 and backend._resolved_model is not None
                 and not DEEP_REASONING_MODE
                 and self._model_discovery_active == 0
-                and not self._pending_tool_resumes
                 and not self._pending_debugging_intake_resumes
                 and not self._pending_debugging_user_resumes
                 and not _DEBUGGING_RUNS
+                and await self._bound_suspensions_permit_idle_discovery()
             ):
                 return await backend.refresh_loaded_model()
             return await backend.resolve_model()
@@ -15545,6 +15601,7 @@ class JackQwenKernel:
             deferred_tool_policy_keys=deferred_policy_keys,
             sequential_tools=_SEQUENTIAL_TOOL_CALLS.get(),
             json_object_output=_JSON_OBJECT_OUTPUT.get(),
+            backend_binding=self._current_backend_binding(),
         )
         async with self._pending_tool_resume_lock:
             await self._expire_pending_tool_resumes_locked()
@@ -15779,6 +15836,9 @@ class JackQwenKernel:
                     status_code=409,
                     detail=f"{STAGES[state.stage_key].name} tool-result transaction is already being resumed.",
                 )
+            # Check the host-bound backend before accepting or consuming any
+            # result. A mismatch leaves both ownership and prior evidence intact.
+            self._require_checkpoint_backend(state)
             expected = set(state.expected_tool_call_ids)
             supplied = {i for i in live_ids if i in expected}
             unexpected = set(live_ids) - expected
@@ -17014,10 +17074,10 @@ class JackQwenKernel:
                     and self.backend._resolved_model is not None
                     and self._model_discovery_active == 0
                     and not DEEP_REASONING_MODE
-                    and not self._pending_tool_resumes
                     and not self._pending_debugging_intake_resumes
                     and not self._pending_debugging_user_resumes
-                    and not _DEBUGGING_RUNS):
+                    and not _DEBUGGING_RUNS
+                    and await self._bound_suspensions_permit_idle_discovery()):
                 try:
                     if _dynamic_reasoning_policy(self.cfg)[0]:
                         await self.backend.refresh_dynamic_reasoning()

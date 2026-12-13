@@ -95,6 +95,7 @@ def _material(state, context_type):
         "tool_choice": state.tool_choice,
         "sequential_tools": getattr(state, "sequential_tools", False),
         "json_object_output": getattr(state, "json_object_output", False),
+        "backend_binding": getattr(state, "backend_binding", None),
         "secondary_system": state.secondary_system,
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
