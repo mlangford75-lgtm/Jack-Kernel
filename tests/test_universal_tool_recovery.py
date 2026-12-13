@@ -702,7 +702,13 @@ def test_omni_bounded_stage_recovery_preserves_evidence(monkeypatch, tmp_path, s
              "_jack_cache_work_stage": "thesis"},
             original[1],
         ]
-        for messages in attempts:
+        for internal_messages in attempts:
+            assert internal_messages[:2] == h[:2]
+            # The synthetic backend receives internal stage history. Exercise
+            # the production projection rather than expecting host metadata
+            # to disappear before that boundary.
+            messages = k.BACKEND._stage_messages_for_profile(
+                internal_messages, k.STAGES["thesis"])
             assert original[0] in messages
             assert original[1] in messages
             assert all(not any(key.startswith("_jack_") for key in item)
