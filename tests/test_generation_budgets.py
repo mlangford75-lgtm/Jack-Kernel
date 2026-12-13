@@ -388,3 +388,18 @@ def test_audit_admission_is_not_output_exhaustion_on_either_wire(k, monkeypatch)
         assert k.COMPACTION_REQUIRED.encode() in response
         assert b"response.completed" not in response
     asyncio.run(exercise())
+
+def test_omni_output_exhaustion_without_reported_usage_is_not_a_secondary_error(k, monkeypatch):
+    import asyncio
+    import jack_responses_compat as compat
+    async def fail(_):
+        raise k.GenerationBudgetExceeded("output", partial_content="Safe partial work")
+    monkeypatch.setattr(k.KERNEL, "_run_impl", fail)
+    result = asyncio.run(k.KERNEL.run({"messages": []}))
+    assert result.finish_reason == "length"
+    assert result.usage == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    assert "Safe partial work" in result.content and k.MAX_OUTPUT in result.content
+    rendered = compat._nonstream(k, result, {})
+    assert rendered["status"] == "incomplete"
+    assert rendered["incomplete_details"] == {"reason": "max_output_tokens"}
+    assert rendered["output_text"] == result.content

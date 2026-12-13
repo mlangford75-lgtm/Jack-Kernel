@@ -117,6 +117,7 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
                 {"choices": [{"delta": {"reasoning_content": "think"}}]},
                 {"choices": [{"delta": {"content": "OK"}}]},
                 {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "shell_command", "arguments": "{}"}}]}}]},
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
                 {"usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}, "choices": []},
             ]:
                 yield ("data: " + json.dumps(obj) + "\n\n").encode()
@@ -169,6 +170,7 @@ def test_stream_item_index_stays_with_item(fields):
         for field in fields + fields:
             payload = {"choices": [{"delta": {field: "sample"}}]}
             yield ("data: " + json.dumps(payload) + "\n\n").encode()
+        yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
 
     async def cleanup(_):
         pass
@@ -204,7 +206,7 @@ def test_responses_stream_settles_agentic_turn_on_success_and_failure():
             active.set("owned-turn")
             if fail:
                 raise HTTPException(status_code=502, detail="synthetic")
-            yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\\n\\n'
+            yield b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
 
         jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"),
                              KERNEL=SimpleNamespace(stream=stream), AGENTIC_MODE=True,
@@ -551,7 +553,7 @@ def test_responses_reasoning_display_requests_do_not_change_jack_inference():
 def test_nonstream_reasoning_projection_preserves_committed_content():
     from types import SimpleNamespace
     committed = "distilled memory\n\n[Jack Tool History - Host-Recorded Receipt]\nreceipt\n\nFrozen answer\n\n[Agentic Turn ID: 1234567890123456789012]"
-    result = SimpleNamespace(reasoning_content="stage one and stage two", content=committed, tool_calls=[], usage={})
+    result = SimpleNamespace(reasoning_content="stage one and stage two", content=committed, tool_calls=[], usage={}, finish_reason="stop")
     jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
     response = compat._nonstream(jk, result, {})
     assert response["output_text"] == committed
@@ -614,3 +616,37 @@ def test_empty_auto_allowed_tools_does_not_restore_unrestricted_catalog():
     })
     assert chat["tools"] == []
     assert chat["tool_choice"] == "none"
+
+@pytest.mark.parametrize("reason,status,detail", [
+    ("length", "incomplete", "max_output_tokens"),
+    ("content_filter", "incomplete", "content_filter"),
+    ("unknown", "failed", None),
+    (None, "failed", None),
+])
+def test_omni_responses_preserves_partial_output_without_false_success(reason, status, detail):
+    from types import SimpleNamespace
+    proposal = {"id": "not-admitted", "function": {"name": "read", "arguments": "{}"}}
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
+    partial = "Safe partial work"
+    result = SimpleNamespace(reasoning_content="", content=partial, tool_calls=[proposal],
+                             usage={}, finish_reason=reason)
+    plain = compat._nonstream(jk, result, {})
+    async def source(_):
+        yield ("data: " + json.dumps({"choices": [{"delta": {"content": partial,
+                    "tool_calls": [{"index": 0, **proposal}]}, "finish_reason": reason}]})
+               + "\n\n").encode()
+        yield b"data: [DONE]\n\n"
+    jk.KERNEL = SimpleNamespace(stream=source)
+    async def run():
+        return [json.loads(line[6:]) async for chunk in compat._stream(jk, {}, {})
+                for line in chunk.decode().splitlines() if line.startswith("data: ")]
+    events = asyncio.run(run())
+    assert events[-1]["type"] == "response." + status
+    assert not any(event["type"] == "response.completed" for event in events)
+    for value in (plain, events[-1]["response"]):
+        assert value["status"] == status
+        assert value["output_text"] == partial
+        assert value["incomplete_details"] == ({"reason": detail} if detail else None)
+        assert not any(item["type"] in {"function_call", "custom_tool_call"} for item in value["output"])
+        assert "not-admitted" not in json.dumps(value)
+        assert value["output"][0]["status"] == "incomplete"

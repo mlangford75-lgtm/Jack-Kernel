@@ -184,7 +184,7 @@ def test_typed_security_failure_preserves_public_disposition(kind, status, code,
 
 
 @pytest.mark.parametrize("name", ["RepeatedToolCycleInterrupt", "PartialOutputLoopInterrupt"])
-def test_terminal_operational_loop_completes_notice_without_releasing_tools(name):
+def test_terminal_operational_loop_preserves_incomplete_notice_without_releasing_tools(name):
     loop_type = type(name, (RuntimeError,), {})
     diagnostics = []
     class Kernel:
@@ -199,7 +199,8 @@ def test_terminal_operational_loop_completes_notice_without_releasing_tools(name
         return b"".join([chunk async for chunk in compat._stream(jk, {}, {})]).decode()
     output = asyncio.run(collect())
     frames = [json.loads(line[6:]) for line in output.splitlines() if line.startswith("data: ")]
-    assert frames[-1]["type"] == "response.completed"
+    assert frames[-1]["type"] == "response.failed"
+    assert frames[-1]["response"]["error"]["code"] == "jack_incomplete_task"
     assert "Task incomplete" in frames[-1]["response"]["output_text"]
     assert "partial" in frames[-1]["response"]["output_text"]
     assert not any(item["type"] in ("function_call", "custom_tool_call")

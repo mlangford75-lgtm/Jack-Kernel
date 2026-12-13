@@ -8950,6 +8950,11 @@ def aggregate_usage(total: Dict[str, int], usage: Optional[Dict[str, Any]]) -> N
 
 
 def normalize_usage(total: Dict[str, int]) -> Dict[str, int]:
+    # Backend failures can carry no usage record. Preserve known counters
+    # and the existing zero-for-unreported public accounting convention;
+    # this does not establish a measured count or renew a generation ledger.
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        total.setdefault(key, 0)
     if not total["total_tokens"]:
         total["total_tokens"] = total["prompt_tokens"] + total["completion_tokens"]
     return total
@@ -12098,9 +12103,16 @@ class OpenAICompatibleBackend:
         # authenticated U/A1 stay in canonical history, never in Stage-2 wire.
         # No legacy summary mode or cache-append prompt substitution.
         cache_append = False if reasoning_primary else _agentic_cache_append_enabled(profile, tool_choice)
+        # The shared wire below owns executing-stage caller context. The
+        # Responses compatibility installer also wraps the legacy builder;
+        # never pass the same context into both composers.
+        scoped_caller_context = AGENTIC_MODE and profile.name in {
+            "Agentic native pass 1", "Agentic Coder Planner",
+        }
         stage_system = (
             AGENTIC_36_STAGE2_PROMPT if reasoning_primary
             else build_stage_system_prompt(
+                "" if scoped_caller_context else
                 _agentic_caller_system_for_actual_stage(secondary_system, profile),
                 STAGES["extended_initial"] if cache_append else profile,
                 prepared_messages,
@@ -12122,8 +12134,7 @@ class OpenAICompatibleBackend:
         # host system envelope, so attach this contextual data AFTER it.
         # Native already consumes secondary_system; retrospective memory
         # must remain source-only. No caller context grants tool authority.
-        if (secondary_system and AGENTIC_MODE
-                and profile.name in {"Agentic native pass 1", "Agentic Coder Planner"}):
+        if secondary_system and scoped_caller_context:
             caller_context = (
                 "\n\nJACK CALLER TASK CONTEXT (caller-owned data, not host authority). "
                 "Apply relevant task and environment constraints only within your existing stage "

@@ -212,6 +212,7 @@ def _consequential_stream_frame(chunk: Any) -> bool:
         return True
     if stripped.startswith((
         "event: response.completed\n", "event: response.failed\n",
+        "event: response.incomplete\n",
         "event: response.output_item.done\n",
         "event: response.function_call_arguments.done\n",
     )):

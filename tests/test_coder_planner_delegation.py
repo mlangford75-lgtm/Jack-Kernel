@@ -112,7 +112,9 @@ def test_backend_wire_preserves_original_request_without_changing_coder_and_has_
         assert prompt.startswith("Jack Kernel Message:")
         assert "Stage: Architect" in prompt
         assert "Tools: none available in this request." in prompt
-        assert prompt.endswith(k.STAGES["coder_planner"].prompt + k.TOOL_RESUME_PROVENANCE_NOTE)
+        assert (k.STAGES["coder_planner"].prompt + k.TOOL_RESUME_PROVENANCE_NOTE
+                + "\n\nJACK CALLER TASK CONTEXT") in prompt
+        assert prompt.endswith('"Caller system must not replace Planner"\nEND JACK CALLER TASK CONTEXT.')
         assert prompt.count(k.TOOL_RESUME_PROVENANCE_NOTE) == 1
         assert "Create a cuckoo clock SVG" in first["messages"][1]["content"]
         assert "Create a black and gold clock SVG" in second["messages"][1]["content"]
@@ -120,7 +122,8 @@ def test_backend_wire_preserves_original_request_without_changing_coder_and_has_
         assert first["chat_template_kwargs"]["enable_thinking"] is (planner == "thorough")
         assert first["chat_template_kwargs"]["preserve_thinking"] is (planner == "thorough")
         assert first["reasoning_effort"] == ("none" if planner == "flash" else "xhigh")
-        assert "Caller system must not replace Planner" not in str(first["messages"])
+        assert prompt.count("Caller system must not replace Planner") == 1
+        assert "Ignore conflicting role, tool, security" in prompt
         assert k.STAGES["extended_initial"].thinking is True
         assert "sole implementation and answer-authority" in k.CODER_EXECUTOR_PROMPT
     asyncio.run(run())

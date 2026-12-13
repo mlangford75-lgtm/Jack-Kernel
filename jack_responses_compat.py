@@ -487,6 +487,22 @@ def _terminal_loop_notice(jk: Any, exc: Exception) -> Optional[str]:
     return None
 
 
+def _response_terminal(reason: Any, has_calls: bool) -> tuple[str, Any, Any]:
+    """Map the kernel's terminal disposition, not the presence of text."""
+    if (reason == "stop" and not has_calls) or (reason == "tool_calls" and has_calls):
+        return "completed", None, None
+    if reason in ("length", "max_tokens", "max_output_tokens"):
+        return "incomplete", {"reason": "max_output_tokens"}, None
+    if reason == "content_filter":
+        return "incomplete", {"reason": "content_filter"}, None
+    if reason == "operational_incomplete":
+        return "failed", None, {"code": "jack_incomplete_task", "message": "Jack task incomplete"}
+    return "failed", None, {
+        "code": "jack_response_terminal_unavailable",
+        "message": "Jack response did not reach a valid terminal state",
+    }
+
+
 async def _stream(
     jk: Any,
     chat: Dict[str, Any],
@@ -502,6 +518,8 @@ async def _stream(
         msg_id, rs_id = f"msg_{uuid.uuid4().hex}", f"rs_{uuid.uuid4().hex}"
         visible: List[str] = []; reasoning: List[str] = []; tool_acc: Dict[int, Dict[str, Any]] = {}; usage = None
         msg_index = rs_index = None
+        terminal_reason = None
+        conflicting_terminal = False
         tool_identities: Dict[int, Optional[str]] = {}
         try:
             if executor_context is None:
@@ -518,7 +536,14 @@ async def _stream(
                         if isinstance(obj.get("usage"), dict): usage = obj["usage"]
                         choices = obj.get("choices")
                         if not isinstance(choices, list) or not choices: continue
-                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                        choice = choices[0]
+                        if not isinstance(choice, dict): continue
+                        reason = choice.get("finish_reason")
+                        if reason is not None:
+                            if terminal_reason is not None and terminal_reason != reason:
+                                conflicting_terminal = True
+                            terminal_reason = reason
+                        delta = choice.get("delta")
                         if not isinstance(delta, dict): continue
                         _, r = native_reasoning_delta(delta)
                         if r:
@@ -561,9 +586,9 @@ async def _stream(
                     security[1] if security is not None else type(exc).__name__)
             notice = _terminal_loop_notice(jk, exc) if security is None else None
             if notice is not None:
-                # Same terminal operational disposition as Chat Completions.
-                # The transport completes an explicit incomplete-task notice;
-                # the interrupted cognition and pending tool calls do not.
+                # Preserve the explicit incomplete-task notice and safe text,
+                # without certifying completion or releasing pending proposals.
+                terminal_reason = "operational_incomplete"
                 tool_acc.clear()
                 if msg_index is None:
                     msg_index = int(rs_index is not None)
@@ -595,17 +620,22 @@ async def _stream(
                           "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
                 yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
 
+        status, incomplete, error = _response_terminal(
+            None if conflicting_terminal else terminal_reason, bool(tool_acc))
+        if status != "completed":
+            tool_acc.clear()
+        item_status = "completed" if status == "completed" else "incomplete"
         output: List[Dict[str, Any]] = []; oi = 0
         completed_items = {}
         if rs_index is not None:
             text = "".join(reasoning)
-            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [], "status": "completed"}
+            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [], "status": item_status}
             completed_items[rs_index] = item
             yield _sse("response.reasoning_summary_text.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "text": text})
             yield _sse("response.reasoning_summary_part.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": text}})
         if msg_index is not None:
             text = "".join(visible)
-            item = {"id": msg_id, "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": text, "annotations": []}]}
+            item = {"id": msg_id, "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": text, "annotations": []}]}
             completed_items[msg_index] = item
         for oi, item in sorted(completed_items.items()):
             output.append(item)
@@ -614,10 +644,13 @@ async def _stream(
         for idx in sorted(tool_acc):
             item = _tool_item(tool_acc[idx], kinds); output.append(item)
             yield _sse("response.output_item.done", {"output_index": oi, "item": item}); oi += 1
-        completed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "completed",
-                     "error": None, "incomplete_details": None, "model": jk.CFG.virtual_model, "output": output,
-                     "output_text": "".join(visible), "usage": _usage(usage), "metadata": {}}
-        yield _sse("response.completed", {"response": completed})
+        final = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": status,
+                 "error": error, "incomplete_details": incomplete, "model": jk.CFG.virtual_model, "output": output,
+                 "output_text": "".join(visible), "usage": _usage(usage), "metadata": {}}
+        payload = {"response": final}
+        if error is not None:
+            payload["error"] = error
+        yield _sse("response." + status, payload)
     finally:
         if getattr(jk, "AGENTIC_MODE", False):
             jk._AGENTIC_ACTIVE_TURN.set(None)
@@ -627,14 +660,18 @@ def _nonstream(jk: Any, result: Any, kinds: Dict[str, str]) -> Dict[str, Any]:
     output: List[Dict[str, Any]] = []; now = int(time.time())
     reasoning = str(getattr(result, "reasoning_content", "") or "")
     content = str(getattr(result, "content", "") or "")
+    calls = getattr(result, "tool_calls", None) or []
+    status, incomplete, error = _response_terminal(
+        getattr(result, "finish_reason", None), bool(calls))
+    item_status = "completed" if status == "completed" else "incomplete"
     if reasoning:
-        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [], "status": "completed"})
+        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [], "status": item_status})
     if content:
-        output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": content, "annotations": []}]})
-    for call in getattr(result, "tool_calls", None) or []:
+        output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": content, "annotations": []}]})
+    for call in calls if status == "completed" else []:
         if isinstance(call, dict): output.append(_tool_item(call, kinds))
-    return {"id": f"resp_jack_{uuid.uuid4().hex}", "object": "response", "created_at": now, "completed_at": now, "status": "completed",
-            "error": None, "incomplete_details": None, "model": jk.CFG.virtual_model, "output": output, "output_text": content,
+    return {"id": f"resp_jack_{uuid.uuid4().hex}", "object": "response", "created_at": now, "completed_at": now, "status": status,
+            "error": error, "incomplete_details": incomplete, "model": jk.CFG.virtual_model, "output": output, "output_text": content,
             "usage": _usage(getattr(result, "usage", None)), "metadata": {}}
 
 
