@@ -6749,6 +6749,29 @@ def _tool_rejection_notice(
     return notice
 
 
+_SEQUENTIAL_TOOL_CALLS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "jack_sequential_tool_calls", default=False,
+)
+_SEQUENTIAL_WITHHELD_NOTICE = (
+    "Caller requested sequential tool calls. Additional proposed calls were not executed. "
+    "Use the admitted result to reassess remaining work, and propose at most one next call. "
+    "Do not repeat completed effects."
+)
+
+def _sequential_tool_selection(
+    proposed: List[Dict[str, Any]], admitted: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Restrict an already security-checked batch; never invent or queue calls."""
+    if not _SEQUENTIAL_TOOL_CALLS.get() or len(admitted) <= 1:
+        return admitted, []
+    ids = [call.get("id") if isinstance(call, dict) else None for call in proposed]
+    if (any(not isinstance(value, str) or not value.strip() for value in ids)
+            or len(set(ids)) != len(ids)):
+        return [], ["Sequential tool scheduling requires unambiguous call identities; "
+                    "no call was executed. Propose one authorized operation."]
+    return admitted[:1], [_SEQUENTIAL_WITHHELD_NOTICE]
+
+
 _TOOL_RECOVERY_STATE: contextvars.ContextVar[Optional[ToolRecoveryState]] = (
     contextvars.ContextVar("jack_tool_recovery_state", default=None)
 )
@@ -10161,7 +10184,7 @@ def compact_incoming_history(messages: List[Dict[str, Any]]) -> List[Dict[str, A
 
 
 
-AGENT_REQUEST_ALLOWLIST = frozenset({"messages", "tools", "tool_choice", "stream"})
+AGENT_REQUEST_ALLOWLIST = frozenset({"messages", "tools", "tool_choice", "stream", "parallel_tool_calls", "response_format"})
 AGENT_COGNITION_CONTROL_FIELDS = frozenset({
     "reasoning_effort",
     "reasoning",
@@ -10182,8 +10205,6 @@ AGENT_COGNITION_CONTROL_FIELDS = frozenset({
     "seed",
     "logit_bias",
     "n",
-    "parallel_tool_calls",
-    "response_format",
 })
 
 
@@ -10270,6 +10291,21 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
         "messages": messages,
         "stream": bool(request_body.get("stream", False)),
     }
+    parallel = request_body.get("parallel_tool_calls")
+    if parallel is not None and type(parallel) is not bool:
+        raise HTTPException(status_code=400, detail="parallel_tool_calls must be a boolean")
+    if parallel is False:
+        sanitized["parallel_tool_calls"] = False
+    output_format = request_body.get("response_format")
+    if output_format is not None:
+        if not isinstance(output_format, dict) or output_format.get("type") not in (
+                "text", "json_object", "json_schema"):
+            raise HTTPException(status_code=400, detail="Unsupported response_format contract")
+        if output_format["type"] != "text":
+            raise HTTPException(status_code=400, detail=(
+                "Jack Kernel Message: Strict structured output is not qualified "
+                "for this inference pipeline. Request text output or omit response_format."
+            ))
     normalized_choice = _normalize_agent_tool_choice(request_body.get("tool_choice"), tools)
     if tools is not None:
         sanitized["tools"] = tools
@@ -12001,6 +12037,8 @@ class OpenAICompatibleBackend:
         # it offers no executable authority and invites model protocol echoes.
         if not reasoning_primary:
             kernel_message = _jack_kernel_message(profile, tool_surface)
+            if _SEQUENTIAL_TOOL_CALLS.get() and tool_surface.get("tools") and tool_surface.get("tool_choice") != "none":
+                kernel_message += "\nCaller tool scheduling: propose at most one tool call per generation; wait for its result before another."
             stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
             stage_system = kernel_message + ("\n\n" + stage_system if stage_system else "")
 
@@ -12716,6 +12754,7 @@ class PendingDebuggingIntakeResume:
     user_visible_response: str
     created_at: float
     in_flight: bool = False
+    sequential_tools: bool = False
 
 
 @dataclass
@@ -12731,6 +12770,7 @@ class PendingDebuggingUserResume:
     created_at: float
     debugging_run_id: Optional[str] = None
     in_flight: bool = False
+    sequential_tools: bool = False
 
 
 @dataclass
@@ -12760,6 +12800,7 @@ class PendingToolResume:
     tool_recovery: Optional[ToolRecoveryState] = None
     deferred_tool_policy_keys: Tuple[str, ...] = ()
     generation_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
+    sequential_tools: bool = False
 
 
 class RuntimeActivityTracker:
@@ -13314,6 +13355,9 @@ class JackQwenKernel:
             deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
                 proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
+            allowed_calls, sequential_notices = _sequential_tool_selection(proposed_calls, allowed_calls)
+            path_authorization_errors += sequential_notices
+            deferred_policy_keys += ("",) * len(sequential_notices)
             if path_authorization_errors:
                 if not allowed_calls:
                     LOG.warning(
@@ -14199,6 +14243,9 @@ class JackQwenKernel:
             deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
                 proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
+            allowed_calls, sequential_notices = _sequential_tool_selection(proposed_calls, allowed_calls)
+            path_authorization_errors += sequential_notices
+            deferred_policy_keys += ("",) * len(sequential_notices)
             if path_authorization_errors:
                 if not allowed_calls:
                     LOG.warning(
@@ -14686,6 +14733,7 @@ class JackQwenKernel:
             tool_choice=tool_choice,
             user_visible_response=user_visible_response,
             created_at=time.time(),
+            sequential_tools=_SEQUENTIAL_TOOL_CALLS.get(),
         )
         async with self._pending_debugging_intake_resume_lock:
             await self._expire_pending_debugging_intake_resumes_locked()
@@ -14896,6 +14944,7 @@ class JackQwenKernel:
             tool_choice=tool_choice,
             user_visible_question=user_visible_question,
             created_at=time.time(),
+            sequential_tools=_SEQUENTIAL_TOOL_CALLS.get(),
             debugging_run_id=debugging_run_id,
         )
         async with self._pending_debugging_user_resume_lock:
@@ -15093,6 +15142,8 @@ class JackQwenKernel:
         if not calls or not call_ids:
             raise HTTPException(status_code=500, detail=f"Attempted to checkpoint {stage_key} without a tool call")
 
+        if _SEQUENTIAL_TOOL_CALLS.get() and len(calls) > 1:
+            raise HTTPException(status_code=502, detail="Sequential tool scheduling withheld a parallel checkpoint")
         if _inspector_enabled():
             projected, _ = _inspector_project_tools(tools, tool_choice)
             if _tool_call_validation_errors(calls, projected):
@@ -15227,6 +15278,7 @@ class JackQwenKernel:
             withheld_tool_call_ids=withheld_ids,
             deferred_tool_retry_payload=retry_payload,
             deferred_tool_policy_keys=deferred_policy_keys,
+            sequential_tools=_SEQUENTIAL_TOOL_CALLS.get(),
         )
         async with self._pending_tool_resume_lock:
             await self._expire_pending_tool_resumes_locked()
@@ -15551,6 +15603,8 @@ class JackQwenKernel:
         if state.deferred_tool_rejection_errors:
             if tracker is not None:
                 for index, error in enumerate(state.deferred_tool_rejection_errors):
+                    if error == _SEQUENTIAL_WITHHELD_NOTICE:
+                        continue
                     # Mixed batches may execute authorized siblings. Count the
                     # denied siblings once after their actual results return;
                     # never rerun the rejected operation under a new ID.
@@ -16645,6 +16699,8 @@ class JackQwenKernel:
         if owner["kernel"] is not self or owner["state"] is not None:
             raise RuntimeError("Request attempted to acquire more than one resume checkpoint")
         owner["state"] = state
+        if getattr(state, "sequential_tools", False):
+            _SEQUENTIAL_TOOL_CALLS.set(True)
         scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
         if scope is not None and isinstance(state, PendingToolResume):
             scope["pending_state"] = state
@@ -16989,6 +17045,9 @@ class JackQwenKernel:
         recovery_token = _TOOL_RECOVERY_STATE.set(ToolRecoveryState())
         pending_recovery_token = _TOOL_RECOVERY_PENDING.set(None)
         generation_token = _DYNAMIC_REASONING_TURN.set(GenerationBudgetMonitor())
+        sequential_token = _SEQUENTIAL_TOOL_CALLS.set(
+            isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
+        )
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -17021,6 +17080,7 @@ class JackQwenKernel:
                 if scope_token is not None:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
+                _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
                 _TOOL_RECOVERY_STATE.reset(recovery_token)
@@ -17079,7 +17139,10 @@ class JackQwenKernel:
                 if isinstance(messages, list) and messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool":
                     raise HTTPException(
                         status_code=409,
-                        detail="Tool result arrived without a matching Jack stage checkpoint; Jack will not restart the pipeline from a tool-result turn.",
+                        detail=("Jack Kernel Message: Tool result has no matching authenticated stage checkpoint. "
+                                "Do not rerun the tool solely to recover this conversation. Preserve its result; "
+                                "submit an explicit new user request with the relevant result as unverified historical data. "
+                                "Jack cannot certify execution or resume the lost stage."),
                     )
                 prepared = await self._prepare_commit(request_body)
             if isinstance(prepared, KernelResult):
@@ -17113,6 +17176,9 @@ class JackQwenKernel:
         recovery_token = _TOOL_RECOVERY_STATE.set(ToolRecoveryState())
         pending_recovery_token = _TOOL_RECOVERY_PENDING.set(None)
         generation_token = _DYNAMIC_REASONING_TURN.set(GenerationBudgetMonitor())
+        sequential_token = _SEQUENTIAL_TOOL_CALLS.set(
+            isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
+        )
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -17163,6 +17229,7 @@ class JackQwenKernel:
                 if scope_token is not None:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
+                _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
                 _TOOL_RECOVERY_STATE.reset(recovery_token)
@@ -17321,7 +17388,10 @@ class JackQwenKernel:
                 if messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool":
                     raise HTTPException(
                         status_code=409,
-                        detail="Tool result arrived without a matching Jack stage checkpoint; Jack will not restart the pipeline from a tool-result turn.",
+                        detail=("Jack Kernel Message: Tool result has no matching authenticated stage checkpoint. "
+                                "Do not rerun the tool solely to recover this conversation. Preserve its result; "
+                                "submit an explicit new user request with the relevant result as unverified historical data. "
+                                "Jack cannot certify execution or resume the lost stage."),
                     )
                 secondary_system = merged_secondary_system_prompt(messages)
                 history = (
