@@ -29,7 +29,7 @@ def load(monkeypatch, tmp_path):
     return module
 
 
-async def install_pending(k, call_id):
+async def install_pending(k, call_id, *, created_at=None):
     history = [{"role": "user", "content": "Read the clock source."}]
     k._agentic_begin_turn(history, fresh=True)
     k._agentic_turn_status(history, "awaiting_tool")
@@ -42,7 +42,7 @@ async def install_pending(k, call_id):
         tools=None,
         tool_choice="auto",
         expected_tool_call_ids=(call_id,),
-        created_at=time.time(),
+        created_at=time.time() if created_at is None else created_at,
     )
     state.history.append({"role": "assistant", "tool_calls": [{
         "id": call_id, "type": "function", "function": {
@@ -369,4 +369,64 @@ def test_executor_admission_hard_interrupt_prevents_late_resume(monkeypatch, tmp
         assert k.KERNEL._pending_tool_resumes[other_id] is other
         await k.KERNEL._retire_pending_tool_resume(state)
         await k.KERNEL._retire_pending_tool_resume(other)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("initial_name,retry_name", [(None, "read"), ("read", None)])
+def test_omni_authenticated_retry_accepts_only_redundant_tool_name(
+        monkeypatch, tmp_path, initial_name, retry_name):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        state = await install_pending(k, "omni-retry")
+        result = {"role": "tool", "tool_call_id": "omni-retry",
+                  "content": "actual observed source"}
+        initial = [state.history[0], {**result, **({"name": initial_name} if initial_name else {})}]
+        await k.KERNEL._consume_pending_tool_resume(initial)
+        sealed = copy.deepcopy(state.accepted_tool_results)
+        await k.KERNEL._rearm_pending_tool_resume(state)
+        retry = [state.history[0], {**result, **({"name": retry_name} if retry_name else {})}]
+        for changed in ({"name": "write"}, {"content": "different evidence"},
+                        {"is_error": True}):
+            with pytest.raises(k.HTTPException, match="differ from authenticated"):
+                await k.KERNEL._consume_pending_tool_resume(
+                    [retry[0], {**retry[1], **changed}])
+            assert state.accepted_tool_results == sealed and not state.in_flight
+        resumed = await k.KERNEL._consume_pending_tool_resume(retry)
+        assert resumed[0] is state
+        assert state.accepted_tool_results == sealed
+        assert resumed[1][0].get("name") == initial_name
+        await k.KERNEL._retire_pending_tool_resume(state)
+    asyncio.run(run())
+
+
+def test_omni_idle_discovery_expires_only_stale_unowned_checkpoints(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        backend = k.KERNEL.backend
+        backend._resolved_model = "old-model"
+        backend._model_metadata_checked = True
+        refreshed = []
+
+        async def refresh():
+            refreshed.append(True)
+            backend._resolved_model = "new-model"
+            return "new-model"
+
+        monkeypatch.setattr(backend, "refresh_loaded_model", refresh)
+        stale = await install_pending(k, "expired", created_at=time.time() - 7 * 60 * 60)
+        live = await install_pending(k, "live")
+        k.KERNEL._model_discovery_active = 1
+        try:
+            assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+            assert k.KERNEL._pending_tool_resumes["expired"] is stale
+            assert not refreshed
+        finally:
+            k.KERNEL._model_discovery_active = 0
+        assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
+        assert "expired" not in k.KERNEL._pending_tool_resumes
+        assert k.KERNEL._pending_tool_resumes["live"] is live
+        assert not refreshed
+        await k.KERNEL._retire_pending_tool_resume(live)
+        assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
+        assert refreshed == [True]
     asyncio.run(run())
