@@ -1744,7 +1744,12 @@ def _agentic_stage2_put_authenticated_user_last(
     for index, source in enumerate(source_view):
         if index == user_index or not isinstance(source, dict) or source.get("role") != "user":
             continue
-        if source.get("_jack_internal_tool_validation_rejection") is not True:
+        validation_notice = source.get("_jack_internal_tool_validation_rejection") is True
+        empty_notice = (
+            source.get("_jack_internal_protocol_recovery") is True
+            and source.get("content") == _EMPTY_STREAM_RECOVERY_NOTICE
+        )
+        if not (validation_notice or empty_notice):
             raise ForensicConflict("Stage-2 source contains an unowned secondary user message")
         notice_wire = prepared_messages[index]
         location = next(
@@ -1760,7 +1765,9 @@ def _agentic_stage2_put_authenticated_user_last(
         stage_messages.insert(system_end, {
             "role": "system",
             "content": (
-                "Jack-owned current-turn tool validation note (not a user request):\n"
+                ("Jack-owned current-turn tool validation note (not a user request):\n"
+                 if validation_notice else
+                 "Jack-owned current-turn generation recovery note (not a user request):\n")
                 + _content_to_text(notice_wire.get("content"))
             ),
         })
@@ -6712,6 +6719,12 @@ def _deferred_tool_policy_keys(
     return tuple(keys)
 
 
+_TOOLS_OFF_RECOVERY_ERROR = (
+    "This stage has no tool authority. No proposed call executed. "
+    "Complete the existing stage output contract in text using available evidence."
+)
+
+
 def _tool_rejection_notice(
     errors: Iterable[str],
     stage_name: str,
@@ -6724,7 +6737,13 @@ def _tool_rejection_notice(
         or "shell command is outside the inspection-only grammar" in item
         for item in items
     )
-    if _inspector_enabled() and any("Inspector " in item for item in items):
+    if _TOOLS_OFF_RECOVERY_ERROR in items:
+        guidance = (
+            "Do not retry, repair or substitute a tool invocation. "
+            "Use only the existing stage evidence and finish its text-only contract. "
+            "Preserve completed work; report unavailable evidence without inventing results."
+        )
+    elif _inspector_enabled() and any("Inspector " in item for item in items):
         guidance = (
             "Jack Kernel Message: Read-Only Mode Enabled\n\n"
             "Inspector has read-only local file authority. The rejected action was not executed. "
@@ -6873,7 +6892,7 @@ def _tool_recovery_check(
     count = tracker.fail(operation, "; ".join(errors),
                          policy_denial=immutable_denial, policy_key=policy_key)
     advisory = _stage_recovery_advice(tracker.advice(), stage_key)
-    if advisory and not immutable_denial:
+    if advisory and not immutable_denial and _TOOLS_OFF_RECOVERY_ERROR not in errors:
         repaired[-1]["content"] += "\n[JACK TOOL RECOVERY GUIDANCE]\n" + advisory
     # Early operational help for repeated native authority gaps. Do not
     # treat these as immutable denials, shorten the universal retry ceiling,
@@ -13304,8 +13323,7 @@ class JackQwenKernel:
             if not (AGENTIC_CODER_MODE and stage_key == "coder_planner"):
                 if not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_tools_off_recovery"):
                     history[:] = _tool_recovery_check(
-                        history, msg, ["This stage has no tool authority. No proposed call executed. "
-                                       "Complete the existing stage output contract in text using available evidence."],
+                        history, msg, [_TOOLS_OFF_RECOVERY_ERROR],
                         stage_key, secondary_system, usage)
                     history[-1]["_jack_internal_tools_off_recovery"] = stage_key
                     return await self._run_stage(
@@ -14166,8 +14184,7 @@ class JackQwenKernel:
                 if ((not message["content"] or provisional)
                         and not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_tools_off_recovery")):
                     history[:] = _tool_recovery_check(
-                        history, message, ["This stage has no tool authority. No proposed call executed. "
-                                           "Complete the existing stage output contract in text using available evidence."],
+                        history, message, [_TOOLS_OFF_RECOVERY_ERROR],
                         stage_key, secondary_system, usage)
                     history[-1]["_jack_internal_tools_off_recovery"] = stage_key
                     async with contextlib.aclosing(self._run_stage_streamed(
