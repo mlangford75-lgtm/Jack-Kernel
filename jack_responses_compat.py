@@ -333,6 +333,20 @@ def _chat_body(
         diagnostics["previous_response_id_unresolved"] = 1
     if body.get("model") is not None:
         chat["model"] = body["model"]  # virtual only; sanitize_agent_request removes authority.
+    # Preserve caller presentation and scheduling constraints across APIs.
+    # Kernel admission owns supported-format decisions and executable release.
+    if "parallel_tool_calls" in body:
+        chat["parallel_tool_calls"] = body["parallel_tool_calls"]
+    text_options = body.get("text")
+    if isinstance(text_options, dict) and "format" in text_options:
+        fmt = text_options["format"]
+        if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+            chat["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {key: value for key, value in fmt.items() if key != "type"},
+            }
+        else:
+            chat["response_format"] = fmt
     requested_choice = body.get("tool_choice", "auto")
     # A caller's restricted catalog is an additional constraint, not an
     # authority grant. Resolve identities only against the already translated
