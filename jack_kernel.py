@@ -481,7 +481,7 @@ def _phase4_current_executor_context() -> Optional[Phase4ExecutorRequestContext]
 
 def _bind_runtime_path_policy() -> Any:
     """Bind exactly one immutable host-owned Phase-4 policy to this runtime/lane."""
-    global _RUNTIME_PATH_POLICY
+    global _RUNTIME_PATH_POLICY, _INSPECTOR_LOCAL_WORKSPACE
 
     if _RUNTIME_PATH_POLICY is not None:
         return _RUNTIME_PATH_POLICY
@@ -497,6 +497,16 @@ def _bind_runtime_path_policy() -> Any:
         ),
     )
 
+    # Server-only runtimes can reuse an explicitly locked workspace. Never
+    # discover a base directory from a caller message, header or process cwd.
+    # Preserve the existing operator/launcher override, including when lock is off.
+    if _managed_inspection_mode() and not _INSPECTOR_LOCAL_WORKSPACE and policy.workspace_enabled:
+        try:
+            root = Path(policy.workspace_root)
+            if root.is_absolute() and root.is_dir():
+                _INSPECTOR_LOCAL_WORKSPACE = str(root)
+        except (OSError, ValueError):
+            pass
     if _managed_inspection_mode() and _INSPECTOR_LOCAL_WORKSPACE:
         # Bind exact adapter contracts into the existing immutable measured
         # registry before any release/admission guard is installed.
@@ -19421,6 +19431,12 @@ def _runtime_identity_details() -> Dict[str, Any]:
         "stage_controls": stage_controls,
         "coder_planner_profile": CFG.coder_planner_profile if AGENTIC_CODER_MODE else None,
         "inspector_local_mcp": _inspector_local_mcp_enabled(),
+        "inspector_local_mcp_status": (
+            "available" if _inspector_local_mcp_enabled() else
+            "not_applicable" if not _managed_inspection_mode() else
+            "workspace_not_configured" if not _INSPECTOR_LOCAL_WORKSPACE else
+            "secured_authority_unavailable"
+        ),
         "context_policy": {
             "context_length": BACKEND.context_length,
             "context_length_source": BACKEND.context_length_source,
@@ -22490,7 +22506,7 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
     print("Orchestration proto: v2 [run-bound IDs + sequence + replay]")
     print(f"Event replay buffer: {ORCHESTRATION_EVENTS.replay_limit} events")
     print(f"Build agent bridge : {_build_agent_bridge_display()}")
-    print(f"Listen address     : {cfg['host']}:{cfg['port']}")
+    print(f"Requested listen   : {cfg['host']}:{cfg['port']} (actual endpoint reported after bind)")
     print(f"Virtual model  : {cfg['virtual_model']}")
     print(f"Context monitor: {'ON (separate Windows window)' if cfg.get('context_monitor_enabled', True) else 'OFF'}")
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
