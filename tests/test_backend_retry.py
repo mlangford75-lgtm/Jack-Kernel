@@ -464,3 +464,101 @@ def test_omni_vision_retry_remeasures_qualified_wire_without_renewing_budget(mon
                     m._DYNAMIC_REASONING_TURN.reset(token)
 
     asyncio.run(run())
+
+
+def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypatch):
+    import copy
+    import pytest
+
+    # Use a real native-profile module rather than changing Agentic's stage
+    # flags or replacing its stage prompt with a synthetic native prompt.
+    monkeypatch.setenv("JACK_REASONING_LEVEL", "off")
+    monkeypatch.setenv("JACK_BACKEND_PROFILE", "custom")
+    monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
+    module_name = "jack_native_json_" + uuid.uuid4().hex
+    native_spec = importlib.util.spec_from_file_location(module_name, SRC)
+    native = importlib.util.module_from_spec(native_spec)
+    monkeypatch.setitem(sys.modules, module_name, native)
+    native_spec.loader.exec_module(native)
+
+    class JSONClient(Client):
+        def __init__(self, content, reason="stop"):
+            self.content = content
+            self.reason = reason
+            self.requests = []
+
+        def reply(self, payload, streamed):
+            self.requests.append(copy.deepcopy(payload))
+            if streamed:
+                return Response(200, lines=[
+                    "data: " + json.dumps({"choices": [{"delta": {
+                        "content": self.content}, "finish_reason": self.reason}]}),
+                    "", "data: [DONE]", ""])
+            return Response(200, data={"choices": [{"message": {
+                "role": "assistant", "content": self.content},
+                "finish_reason": self.reason}], "usage": {}})
+
+        async def post(self, *args, **kwargs):
+            return self.reply(kwargs["json"], False)
+
+        def build_request(self, *args, **kwargs):
+            return kwargs["json"]
+
+        async def send(self, request, stream=False):
+            return self.reply(request, True)
+
+    async def run():
+        kernel = native.KERNEL
+        backend = kernel.backend
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+
+        async def refresh():
+            return "test-model"
+
+        monkeypatch.setattr(backend, "refresh_loaded_model", refresh)
+        body = {"messages": [{"role": "user", "content": "Return a JSON object."}],
+                "response_format": {"type": "json_object"}}
+
+        backend._client = JSONClient('{"value":42}')
+        result = await kernel.run(body)
+        assert result.content == '{"value":42}' and result.finish_reason == "stop"
+        assert backend._client.requests[-1]["response_format"] == body["response_format"]
+        assert not native._JSON_OBJECT_OUTPUT.get()
+
+        backend._client = JSONClient('{"value":42}')
+        wire = b"".join([part async for part in kernel.stream({**body, "stream": True})])
+        assert b'"finish_reason": "stop"' in wire
+        assert backend._client.requests[-1]["response_format"] == body["response_format"]
+        assert not native._JSON_OBJECT_OUTPUT.get()
+
+        for content, reason in (("not JSON", "stop"), ("[42]", "stop"),
+                                ('{"value":NaN}', "stop"), ('{"value":42}', "unknown")):
+            backend._client = JSONClient(content, reason)
+            with pytest.raises(native.HTTPException):
+                await kernel.run(body)
+            assert not native._JSON_OBJECT_OUTPUT.get()
+
+        backend._client = JSONClient("not JSON")
+        chunks = []
+        with pytest.raises(native.HTTPException):
+            async for part in kernel.stream({**body, "stream": True}):
+                chunks.append(part)
+        assert b'"finish_reason": "stop"' not in b"".join(chunks)
+        assert not native._JSON_OBJECT_OUTPUT.get()
+
+        backend._client = JSONClient("ordinary answer")
+        result = await kernel.run({"messages": body["messages"]})
+        assert result.content == "ordinary answer"
+        assert "response_format" not in backend._client.requests[-1]
+
+        with pytest.raises(native.HTTPException):
+            native.sanitize_agent_request({**body, "response_format": {
+                "type": "json_schema", "json_schema": {"name": "unqualified",
+                    "schema": {"type": "object"}, "strict": True}}})
+        # Agentic retains its explicit incompatibility and cannot be
+        # silently converted to a native JSON-only response.
+        with pytest.raises(m.HTTPException):
+            m.sanitize_agent_request(body)
+
+    asyncio.run(run())
