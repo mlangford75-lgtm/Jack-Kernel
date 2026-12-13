@@ -213,3 +213,20 @@ def test_debugging_read_names_and_host_instruction_projection():
     assert k._runtime_activity_stage_number("coder_planner") == 0
     assert [k._runtime_activity_stage_number("deep_reasoning_" + stage)
             for stage in ("thesis", "antithesis", "synthesis")] == [1, 2, 3]
+
+
+def test_omni_debugger_without_inspection_tools_retains_report_only_contract():
+    k = load("code-debugging")
+    for catalog in (None, [], [
+        {"type": "function", "function": {"name": "write_file",
+                                           "parameters": {"type": "object"}}},
+    ]):
+        assert k._debugging_report_only_tool_surface(catalog, "auto") == ([], "none")
+    read = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
+    write = {"type": "function", "function": {"name": "write_file", "parameters": {"type": "object"}}}
+    kept, choice = k._debugging_report_only_tool_surface([read, write], "auto")
+    assert kept == [read]
+    assert choice == "auto"
+    synopsis = k._jack_kernel_message(k.STAGES["debug_pass_1"], {})
+    assert "Report-only" in synopsis
+    assert "External files and runtime behavior are unverified" in synopsis
