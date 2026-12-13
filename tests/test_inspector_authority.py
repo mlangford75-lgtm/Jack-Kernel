@@ -183,11 +183,19 @@ def test_inspector_stage_catalog_and_direct_answer(monkeypatch, tmp_path, stream
     (["read_file", "list_dir", "find_files", "shell"], "find_files, list_dir"),
 ])
 def test_inspector_directory_read_recovery_uses_projected_catalog(monkeypatch, tmp_path, names, expected):
+    # Alternative native shapes need host-owned capability evidence, not an alias heuristic.
+    if "read_file" in names:
+        monkeypatch.setenv("JACK_STRUCTURED_TOOL_CONTRACTS_JSON", json.dumps({
+            "version": 1, "tools": [
+                {"name": name, "operation": "inspect", "path_fields": ["path"],
+                 "argument_types": {"path": "string"}, "required_fields": ["path"]}
+                for name in ("read_file", "list_dir", "find_files")]}))
     k = inspector(monkeypatch, tmp_path, "thorough")
     import copy
     failed = call("read_file" if "read_file" in names else "read",
                   {"path": str(tmp_path)}, "read-directory")
-    tools = [tool(name, {"path": "string"}) for name in names]
+    tools = [tool(name, {"path": "string"}, ["path"] if name in
+                  ("read_file", "list_dir", "find_files") else []) for name in names]
     state = k.PendingToolResume(
         resume_id="inspection-resume", stage_key="extended_initial",
         history=[{"role": "user", "content": "List directory"},
@@ -835,3 +843,51 @@ def test_nonstream_disconnect_only_cancels_owned_task(monkeypatch, tmp_path):
         assert not asyncio.current_task().cancelled()
 
     asyncio.run(run())
+
+
+def test_mixed_host_contract_restricts_operation_not_entire_tool(monkeypatch, tmp_path):
+    name = "mcp__catalog__access"
+    monkeypatch.setenv("JACK_STRUCTURED_TOOL_CONTRACTS_JSON", json.dumps({
+        "version": 1, "tools": [{"name": name, "operation": "mixed",
+            "path_fields": [], "argument_types": {"action": "string", "key": "string"},
+            "required_fields": ["action", "key"], "read_operation_field": "action",
+            "read_operations": ["lookup", "search"]}]}))
+    k = inspector(monkeypatch, tmp_path)
+    mixed = tool(name, {"action": "string", "key": "string"}, ["action", "key"])
+    assert k._inspector_project_tools([mixed], "auto") == ([mixed], "auto")
+    read = call(name, {"action": "lookup", "key": "item"}, "mixed-read")
+    mutate = call(name, {"action": "delete", "key": "item"}, "mixed-write")
+    ambiguous = call(name, {"action": "lookup", "key": "item"}, "mixed-ambiguous")
+    ambiguous["function"]["arguments"] = '{"action":"lookup","action":"delete","key":"item"}'
+    allowed, errors = k._phase4_partition_structured_tool_calls([read, mutate, ambiguous])
+    assert [item["id"] for item in allowed] == ["mixed-read"]
+    assert len(errors) == 2
+    assert not k._inspector_call_allowed(call(name, {"action": "lookup"}))
+    assert not k._inspector_call_allowed(call(name, {"action": "lookup", "key": "x", "command": "write"}))
+    assert k._coder_planner_tools([READ, mixed]) == [READ]
+
+
+def test_forensic_active_owner_isolation_and_completed_replay(tmp_path):
+    from jack_agentic_forensics import AgenticForensicJournal, ForensicConflict, sha256, attempt_id
+    path = tmp_path / "shared.sqlite3"
+    one = AgenticForensicJournal(path, runtime_id="runtime-one", lane_id="lane-one")
+    two = AgenticForensicJournal(path, runtime_id="runtime-two", lane_id="lane-two")
+    turn = "jack-turn-owner-fixture"
+    a1, a2 = attempt_id(), attempt_id()
+    request_hash = sha256("request")
+    one.begin(turn, request_hash, a1)
+    assert one.get(turn)["runtime_id"] == "runtime-one"
+    assert one.get(turn)["lane_id"] == "lane-one"
+    assert two.get(turn) is None and two.ledger(turn) is None and not two.events(turn)
+    with pytest.raises(ForensicConflict):
+        two.begin(turn, request_hash, a1)
+    with pytest.raises(ForensicConflict):
+        two.freeze(turn, a1, "answer")
+    one.freeze(turn, a1, "answer")
+    one.stage2(turn, a1, a2, sha256("answer"))
+    with pytest.raises(ForensicConflict):
+        two.commit(turn, a2, "answer", "memory", "")
+    one.commit(turn, a2, "answer", "memory", "")
+    assert two.match_visible_turn(turn, request_hash, sha256("memory\n\nanswer")) is not None
+    assert two.match_visible_turn(turn, request_hash, sha256("forged")) is None
+    assert one.get(turn)["status"] == "complete"
