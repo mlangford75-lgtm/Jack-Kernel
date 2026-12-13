@@ -1,0 +1,627 @@
+# Omni v1.2 — R13 cross-kernel resilience audit register (initial inventory)
+
+**Mandatory / OPEN.** Generated against PR #188 candidate `413e4bc75c4acd8aeeb6adaee67771ec8ff97373` on December 13, 2026. The permanent Jack Building Philosophy and Omni v1.2 pp. 26–33 govern dispositions. This register is not a new whitepaper, a qualification result, or permission to merge.
+
+## Method and limitations
+
+Candidate anchors were extracted from the retrieved source using broad lexical patterns for HTTP errors, exceptions, terminal outcomes, retention operations, and recovery/capability decisions. A line can belong to more than one category. Function grouping is approximate (lexical, not AST or control-flow analysis), and matches can occur in strings, documentation or ordinary non-failure paths. Unmatched constructs and uninspected files remain open. Every consequential path must still be traced from event through policy/ownership, emitted outcome, preserved evidence and budget/settlement, with positive and negative tests. No numerical threshold defines correctness.
+
+| Source | Lines | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---:|---:|---:|---:|---:|---:|
+| `jack_kernel.py` | 23314 | 325 | 464 | 99 | 130 | 204 |
+| `jack_responses_compat.py` | 801 | 20 | 11 | 2 | 2 | 7 |
+| `jack_path_policy.py` | 3767 | 0 | 114 | 11 | 6 | 13 |
+| `jack_evidence_guard.py` | 2379 | 0 | 93 | 15 | 5 | 6 |
+| `jack_credential_guard.py` | 1016 | 0 | 41 | 1 | 4 | 0 |
+| `jack_phase10_dynamic_authority.py` | 281 | 0 | 22 | 0 | 5 | 0 |
+| `deep_reasoning_pi_stream.py` | 207 | 0 | 13 | 5 | 1 | 3 |
+| `jack_consequence_gate.py` | 491 | 2 | 16 | 4 | 0 | 0 |
+| `jack_phase9b_enforcement.py` | 774 | 0 | 19 | 2 | 2 | 5 |
+| `jack_phase11_privacy.py` | 191 | 1 | 5 | 0 | 0 | 0 |
+| `jack_dynamic_reasoning.py` | 383 | 0 | 13 | 0 | 0 | 3 |
+| `jack_agent_connections.py` | 810 | 0 | 44 | 0 | 1 | 1 |
+| `jack_secure_entrypoint.py` | 400 | 0 | 12 | 0 | 2 | 0 |
+| `jack_executor_contract.py` | 101 | 0 | 4 | 0 | 0 | 4 |
+| `jack_credential_resource_guard.py` | 222 | 0 | 18 | 0 | 0 | 0 |
+
+Unavailable attempted source files: none. This is a selected first sweep, not a complete repository inventory. Harness bridge scripts, every backend adapter and other modules not listed above require explicit subsequent coverage.
+
+## Initial source-reviewed dispositions
+
+| ID | Anchor / condition | Disposition and required next evidence |
+|---|---|---|
+| R13-01 | `jack_kernel.py`: `_run_stage`, `_run_stage_streamed`, sequential selection and deferred rejection | Initial R03 implementation conflated scheduling/schema withholding with filesystem denial in logging and recovery classification. Source correction at `413e4bc7` distinguishes actual path-policy errors; existing admission checks remain intact. Reproduce ordinary sequential scheduling, ambiguous identities, mixed authorized/denied siblings and actual restricted-path interruptions; verify guidance and logs. OPEN / unqualified. Maps R03, R05, R09. |
+| R13-02 | `OpenAICompatibleBackend.chat`, `chat_stream`: explicit unsupported-vision rejection when generation meter has applied output | Current retry loop excludes extended-budget dispatches. Confirmed capability projection works before dispatch, but unknown capability and explicit rejection under a metered request remain open. Establish non-consumption and budget accounting before adapting. Maps R01, K3/U7. |
+| R13-03 | `_agentic_require_completed_stage`, `_complete_commit`, `_agentic_degraded_result`, `_prepare_commit`, `_stream_impl` | Existing degraded-result path preserves frozen A1 on eligible retrospective failure. Do not replace it wholesale; classify terminal exceptions and qualify frozen A1 preservation, no fake M, no duplicate emission, and security containment. OPEN qualification. Maps R09/R10. |
+| R13-04 | `_consume_pending_tool_resume`, `_request_resume_scope`, `PendingAuthority.verify_request` | Live checkpoint binding, withheld IDs, altered evidence and compromised ownership are genuine integrity controls, not mere protocol dogma. Retain fail-closed authority; separate unavailable or expired ownership and inert historical evidence. Durable restart recovery still OPEN (R06/R07). |
+| R13-05 | `sanitize_agent_request`, `jack_responses_compat._chat_body` | Strict structured output now explicitly unsupported, not silently ignored. Full supported-format path remains mandatory under R03. No format injection into internal stages. |
+| R13-06 | `credential_collision_count`, `require_credential_suitability`, `_config_to_env`, secured installation | Demonstrated ordinary-text collisions are now configuration findings; no runtime credential or scanner exemption. Witnesses are not an entropy test or proof of universal suitability. Qualify startup, rotation, non-disclosure, actual protected output and ordinary text. R12 remains OPEN pending full acceptance. |
+
+## Closure rule
+
+For every candidate disposition record the exact source and SHA; actual event and authority; security, integrity, functional or resource justification; intervention scope; retained evidence and ownership/budget; safest viable continuation; positive, negative, stream/nonstream and applicable live controls. Unknown, external and unsupported conditions remain distinct. No test result is claimed here. All mandatory findings must be resolved and qualified on one candidate before Inspector live qualification, final Omni gates and explicit owner merge approval.
+
+## Candidate anchors
+
+The following generated lists are a starting index, not conclusions. Line numbers refer to the pinned blobs above, not to later branch revisions.
+
+### jack_kernel.py
+
+Blob: `2440bc31015e70d28d2d3dd7f14fa0bd2225fb88`; 23314 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `(module)` | — | 993, 997, 1001, 1005, 1138, 1140, 1158, 1162, 1165, 1181, 1188 | 100 | 1270, 1360, 1472, 3967, 4025 | 1434, 1508, 1511, 2745, 3925 |
+| `SecurityOutcome` | — | — | 138 | — | — |
+| `is_hard_security_outcome` | — | — | 153 | — | — |
+| `Phase4RestrictedPathInterrupt` | — | — | 159 | — | — |
+| `KernelConfig.backend_secret_header_names` | — | 320, 321, 323 | — | — | — |
+| `KernelConfig.backend_extra_headers` | — | 330, 331, 333 | — | — | — |
+| `_bind_runtime_path_policy` | — | 508, 516, 520, 522 | — | — | — |
+| `_runtime_path_policy` | — | 531 | — | — | — |
+| `_pid_liveness` | — | 609, 615, 617, 619 | — | — | — |
+| `_pid_is_alive` | — | 628 | — | — | — |
+| `_windows_process_birth` | — | 657 | — | — | — |
+| `_runtime_registry_lock` | — | 711, 713 | — | — | — |
+| `_reap_stale_runtime_manifests` | — | 746 | — | — | — |
+| `_runtime_registry_payload` | — | 783 | — | — | — |
+| `_write_runtime_manifest` | — | 817, 825, 835, 837, 843 | — | — | — |
+| `_remove_runtime_manifest` | — | 872 | — | — | — |
+| `_list_runtime_manifests` | — | 885 | — | — | — |
+| `_open_listener_socket` | — | 914, 916 | — | — | — |
+| `_bind_runtime_listener` | — | 936, 938, 944, 946, 948, 962, 964 | — | — | — |
+| `_ultra_transition_reminder` | — | — | — | — | 1654 |
+| `_agentic_stage2_put_authenticated_user_last` | — | 1730, 1736, 1740, 1748, 1754, 1771, 1778 | — | 1755, 1772 | — |
+| `_agentic_stage2_chronological_source` | — | 1792, 1801 | — | — | — |
+| `_coder_stage2_spec_source` | — | 1911, 1915 | — | — | — |
+| `_without_unsupported_vision` | — | — | — | — | 1974 |
+| `_explicit_unsupported_vision` | — | 2010 | — | — | 2006, 2007, 2014 |
+| `_normalize_backend_finish_reason` | — | — | 2034 | — | — |
+| `_agentic_stage2_project_historical_evidence` | — | 2094, 2101, 2105, 2107, 2110, 2115, 2118, 2124, 2149, 2171, 2253 | — | 2095 | — |
+| `_agentic_stage1_review_put_authenticated_user_last` | — | 2284, 2287, 2290, 2296, 2304, 2321 | — | — | — |
+| `_agentic_stage1_review_put_authenticated_user_last._remove_exact` | — | 2313 | — | 2314 | — |
+| `_agentic_translated_project_completed_answer` | — | 2341, 2356, 2359 | — | — | — |
+| `_agentic_translated_guard_literal_tool_call` | — | 2390, 2398 | — | — | — |
+| `_agentic_stage2_test_history` | 2499, 2502, 2509, 2513, 2532, 2542 | 2604, 2607, 2610, 2612, 2614 | — | 2584, 2585, 2586 | — |
+| `_agentic_visible_turn_label` | — | 2654 | — | — | — |
+| `_debugging_completed_index` | — | 2985, 2987 | — | — | — |
+| `_debugging_close_completed_index` | — | 3000 | — | — | — |
+| `_debugging_claim_run` | 3014 | — | — | — | — |
+| `_debugging_retire_run` | — | 3036 | — | 3043 | — |
+| `_debugging_completed_run_for_history` | 3105, 3106 | 3104 | — | — | — |
+| `_debugging_followup_history` | 3127, 3131 | — | — | — | — |
+| `_debugging_initial_request` | — | 3152, 3155 | — | — | — |
+| `_debugging_pending_durability_run_for_request` | 3198, 3199 | — | — | — | 3202 |
+| `_debugging_pending_final_report_run_for_request` | 3223, 3224 | — | — | — | 3227 |
+| `_debugging_create_run` | — | 3241, 3243 | — | — | — |
+| `_debugging_get_run` | 3264 | — | — | — | — |
+| `_debugging_append_intake_turn` | 3272 | — | — | — | — |
+| `_debugging_render_report_through` | — | 3333 | — | — | — |
+| `_debugging_freeze_intake` | — | — | — | 3360 | — |
+| `_debugging_report_text` | — | 3375 | — | — | — |
+| `_debugging_validate_report_through` | 3382, 3386, 3390, 3391 | — | — | — | — |
+| `_debugging_exact_user_authority_projection` | 3408 | — | — | — | — |
+| `_debugging_user_question_from_result` | 3681 | — | — | — | — |
+| `_debugging_pass_summary_from_result` | 3701 | — | — | — | — |
+| `_debugging_atomic_replace_report` | — | 3715, 3718 | — | — | — |
+| `_debugging_retry_pending_pass_summary` | 3729, 3730, 3741, 3742 | — | — | 3733, 3737, 3756 | — |
+| `_debugging_commit_pass_summary` | 3770, 3771, 3779, 3780, 3788, 3789 | — | — | 3774, 3783 | — |
+| `_debugging_retry_pending_final_report` | 3822, 3823, 3833, 3834 | — | — | 3826 | — |
+| `_debugging_commit_final_report` | 3870, 3871, 3880, 3881, 3888, 3889, 3902, 3903 | — | — | 3884 | — |
+| `_coder_registered_inspection_contract` | — | — | — | — | 4039 |
+| `_coder_planner_tools` | — | — | — | — | 4056, 4057 |
+| `_read_only_capability` | — | — | — | — | 4111 |
+| `_inspector_tool_blocked` | — | — | — | — | 4166 |
+| `_read_only_operation_allowed.unique_object` | — | 4176 | — | — | — |
+| `_read_only_operation_allowed` | — | 4180 | — | — | — |
+| `_inspector_call_allowed` | — | — | — | — | 4193, 4194, 4197, 4206, 4210, 4213 |
+| `_inspector_project_tools` | — | — | — | — | 4229, 4230, 4232 |
+| `_local_inspection_cycle` | — | — | — | 4307, 4308, 4309, 4314, 4315, 4316, 4321, 4322, 4323, 4325, 4335, 4336, 4337, 4341, 4342, 4343, 4346, 4350 | — |
+| `_coder_planner_failed_inspection_key` | — | — | — | 4457 | — |
+| `_coder_authenticated_request_text` | — | 4551 | — | — | — |
+| `_coder_planner_host_handoff_result` | — | 4601, 4604 | 4636 | — | — |
+| `_coder_planner_log_rejection` | — | 4662 | — | — | — |
+| `_coder_planner_safe_inspection_command` | — | 4722 | — | — | — |
+| `_coder_planner_tool_errors` | — | — | — | — | 4830, 4831, 4833 |
+| `_coder_architect_task_source` | — | 4929 | — | — | 4929 |
+| `_coder_isolate_planner_request` | — | 4943, 4945, 4957 | — | — | — |
+| `_runtime_artifact_sha256` | — | 5232, 5237, 5247 | — | — | — |
+| `_register_runtime_manifest_components` | — | 5286 | — | — | — |
+| `_shell_segment_tokens` | — | 5338 | — | — | — |
+| `_tool_argument_object` | — | 5458 | — | — | — |
+| `_tool_call_artifact_effect` | — | — | — | — | 5475 |
+| `RepeatedToolCycleInterrupt.__init__` | 5518 | — | — | — | — |
+| `_agentic_tool_action_signature` | — | 5544 | — | — | — |
+| `_agentic_exact_tool_cycle` | — | — | — | 5626 | — |
+| `recover_pi_tool_evidence` | — | 5966, 5974, 5982, 5992, 6013, 6016, 6017 | — | — | — |
+| `_tool_call_validation_errors` | — | 6145, 6151 | — | — | — |
+| `_phase4_partition_structured_tool_calls` | — | 6322 | 6320 | — | 6209, 6292, 6394 |
+| `_phase4_executor_admission_decision` | 6441, 6442, 6458, 6459, 6464, 6465, 6471, 6472, 6478, 6479, 6485, 6486, 6492, 6493, 6499, 6500, 6506, 6507, 6515, 6516, 6525, 6530, 6531, 6535, 6536, 6542, 6543, 6548, 6549, 6558, 6559, 6564, 6565 | 6557 | — | — | 6460 |
+| `_deferred_tool_policy_keys` | — | 6654 | — | — | — |
+| `_tool_rejection_notice` | — | — | — | — | 6680, 6681, 6700, 6717 |
+| `_tool_recovery_check` | — | 6816, 6851 | — | — | — |
+| `_directory_recovery_advice` | — | — | — | — | 6941, 6942 |
+| `_filesystem_recovery_advice` | — | — | — | — | 7011 |
+| `_tool_recovery_record_results` | — | 7075 | — | — | — |
+| `_schema_retry_payload.unique_object` | — | 7137 | — | — | — |
+| `_schema_retry_payload` | — | 7143, 7170 | — | — | — |
+| `build_stage_system_prompt` | — | 7720, 7721 | — | — | — |
+| `_capture_agentic_stage1_forensic_snapshot` | — | — | — | 7834 | — |
+| `_discard_agentic_stage1_forensic_snapshot` | — | — | — | 7872 | — |
+| `_prepare_agentic_stage1_archive` | — | 7923 | — | — | — |
+| `_write_agentic_stage1_archive` | — | 7950, 7954 | — | — | — |
+| `_finish_agentic_stage1_archive` | — | 7972 | — | — | — |
+| `_archive_agentic_stage1_forensic` | — | 7993 | — | — | — |
+| `_archive_agentic_stage1_forensic_async` | — | 8025, 8033, 8040 | — | — | 8017, 8028, 8029, 8038 |
+| `_archive_extended_forensic` | — | 8101 | — | — | — |
+| `_coder_has_plan` | — | 8147, 8153, 8156 | — | — | — |
+| `_coder_append_plan` | — | 8238, 8244, 8250 | 8252 | — | — |
+| `_coder_retire_planner_reasoning` | — | — | — | 8308 | — |
+| `_coder_preserve_goal_artifact` | — | 8339, 8341, 8368 | — | — | — |
+| `_coder_stage_sequence` | — | 8376, 8379, 8383, 8388, 8392, 8394 | — | — | — |
+| `_coder_project_executor_request` | — | 8414, 8418, 8421, 8425, 8436 | — | 8438 | — |
+| `_one_shot_initial_history` | 8456 | — | — | — | — |
+| `_ultra_initial_history` | — | — | — | 8476, 8477 | — |
+| `_ultra_begin_review` | 8525, 8529, 8532 | — | 8528 | — | — |
+| `_ultra_project_review_request` | — | 8568, 8570, 8573, 8576, 8589, 8597, 8609, 8611, 8613, 8635 | — | — | — |
+| `_ultra_project_review_request.remove_exact` | — | 8618 | — | 8619 | — |
+| `_agentic_begin_final_review` | 8684, 8687, 8690, 8692 | — | 8683 | — | — |
+| `append_extended_candidate_response` | 8724, 8725 | — | — | 8729, 8730 | — |
+| `append_ultra_intermediate_response` | 8778 | — | — | — | — |
+| `_agentic_peak_stage_usage` | — | 8857 | — | — | — |
+| `_agentic_unwrap_visible_memory` | — | 8957 | — | — | — |
+| `_agentic_flash_completed_response` | — | 8971 | — | — | — |
+| `_agentic_unwrap_flash_trailing_id` | — | 8990 | — | — | — |
+| `_format_agentic_completed_response` | — | 9001, 9006 | — | — | — |
+| `_agentic_project_committed_artifact_pair` | — | 9517 | — | — | — |
+| `_agentic_retire_consumed_one_hop` | — | — | — | 9610, 9611, 9612, 9613 | — |
+| `_agentic_context_report_request` | — | 9798, 9813 | — | — | — |
+| `_compact_agentic_completed_capsules` | — | — | — | 9820, 9857, 9866, 9871, 9882, 9887, 9888, 9926, 9929 | — |
+| `_compact_completed_ultra_reasoning` | — | — | — | 10085, 10105 | — |
+| `compact_incoming_history` | — | — | — | 10141, 10143 | — |
+| `_normalize_agent_tool_choice` | 10223, 10224, 10245, 10246 | — | — | — | 10228, 10232, 10250 |
+| `sanitize_agent_request` | 10268, 10296, 10303, 10305 | — | — | — | 10326 |
+| `_parse_lmstudio_v1_loaded_llms` | — | 10512 | — | — | — |
+| `_parse_lmstudio_v0_loaded_llms` | — | 10551 | — | — | — |
+| `_rejected_optional_backend_fields` | — | 10594 | — | — | 10580, 10582, 10601, 10621, 10635 |
+| `OpenAICompatibleBackend._external_rolling_metadata` | — | 10755 | — | — | — |
+| `OpenAICompatibleBackend.rolling_evidence` | — | 10783 | — | — | — |
+| `OpenAICompatibleBackend._extract_context_length` | — | 10847 | — | — | — |
+| `OpenAICompatibleBackend._completion_backend_request` | — | — | — | 10892 | — |
+| `OpenAICompatibleBackend._lmstudio_loaded_models` | 10912, 10913 | 10909 | — | — | — |
+| `OpenAICompatibleBackend._resolve_lmstudio_model` | 10938, 10942, 10943, 10951, 10952, 10962 | 10966 | — | — | — |
+| `OpenAICompatibleBackend.refresh_loaded_model` | — | 10987, 10995 | — | 10990, 10997 | — |
+| `OpenAICompatibleBackend._ollama_loaded_context` | — | 11012 | — | — | — |
+| `OpenAICompatibleBackend.refresh_dynamic_reasoning` | — | 11055 | — | — | — |
+| `OpenAICompatibleBackend.resolve_model` | 11082, 11083, 11090, 11091, 11100, 11101 | 11081 | — | — | — |
+| `OpenAICompatibleBackend._seed_for_stage` | — | 11176 | — | — | — |
+| `OpenAICompatibleBackend._ultra_thesis_history_projection` | — | — | — | — | 11198 |
+| `OpenAICompatibleBackend._stage_messages_for_profile` | — | — | — | 11390, 11454, 11465, 11466, 11467, 11473, 11474, 11475, 11485, 11486, 11487 | — |
+| `OpenAICompatibleBackend._fold_model_facing_system_messages` | — | 11552 | — | 11566 | — |
+| `OpenAICompatibleBackend._model_native_reasoning_template_control` | — | 11599, 11604, 11607, 11610, 11612, 11614, 11615 | — | — | 11577 |
+| `OpenAICompatibleBackend._apply_qwen_controls` | — | 11715 | — | 11681 | — |
+| `OpenAICompatibleBackend._apply_tool_policy` | 11741, 11742, 11757, 11758 | — | — | — | — |
+| `OpenAICompatibleBackend._agentic_cache_prefix_probe` | — | 11857 | — | — | — |
+| `OpenAICompatibleBackend._agentic_log_optional_backend_cache_usage` | — | 11889 | — | — | — |
+| `OpenAICompatibleBackend._stabilize_stage1_tool_cache_system` | — | 11937 | — | — | — |
+| `OpenAICompatibleBackend._build_stage_request` | — | 12051, 12095 | — | — | 12061 |
+| `OpenAICompatibleBackend.chat.post_backend` | 12133, 12134 | 12129, 12131, 12132 | — | — | — |
+| `OpenAICompatibleBackend.chat.post_primary_or_retry` | 12143 | 12142 | — | — | — |
+| `OpenAICompatibleBackend.chat` | 12151, 12157, 12158, 12201, 12202, 12212, 12214, 12216 | 12149, 12156, 12211 | 12224 | — | 12178, 12190 |
+| `OpenAICompatibleBackend.chat_stream.send_stream` | 12269, 12272 | 12266, 12268, 12271 | — | — | — |
+| `OpenAICompatibleBackend.chat_stream` | 12310, 12311, 12333, 12334, 12348, 12351, 12358, 12359, 12362, 12364, 12377 | 12279, 12281, 12357 | 12367 | — | 12304, 12317 |
+| `KernelResult` | — | — | 12394 | — | — |
+| `_dynamic_reasoning_policy` | — | 12437, 12445 | — | — | — |
+| `GenerationBudgetMonitor.prepare_request` | — | 12693, 12703, 12704, 12705 | — | — | — |
+| `GenerationBudgetMonitor.exhausted` | — | — | 12711, 12712 | — | — |
+| `RuntimeActivityTracker.request_scope` | — | 12849, 12851, 12852, 12854 | — | 12858 | 12850 |
+| `JackQwenKernel._expire_idle_discovery_checkpoints` | — | — | — | 12984 | — |
+| `JackQwenKernel._activity_update` | — | 13021 | — | — | — |
+| `JackQwenKernel._activity_request_scope` | — | 13033, 13043, 13050, 13052, 13053, 13060, 13061, 13062, 13066 | — | — | 13050, 13051 |
+| `JackQwenKernel._cache_bind_stage_work` | — | 13104 | — | — | 13074, 13093 |
+| `JackQwenKernel._run_stage` | 13230, 13254, 13263 | 13206, 13215 | 13188, 13189, 13205, 13213, 13217, 13267 | 13340, 13341, 13342, 13343 | 13118, 13120, 13124, 13135, 13146, 13151, 13173, 13224, 13226, 13250, 13252, 13301, 13302, 13319, 13321, 13333, 13335, 13383, 13385, 13432, 13434, 13450, 13452, 13457, 13472, 13474, 13488 |
+| `JackQwenKernel._run_stage_streamed` | 14008, 14009, 14068, 14069, 14075, 14076, 14121, 14130 | 13751, 13801, 13804, 13875, 13881, 13888, 13891, 13932, 13962, 14506, 14508 | 13718, 13872, 13873, 13874, 13930, 13959, 13983, 14032, 14074, 14134, 14459 | 13795, 14231, 14232, 14233, 14234 | 13573, 13575, 13576, 13577, 13591, 13602, 13613, 13618, 13704, 13889, 13890, 13920, 13939, 13941, 13942, 13943, 13969, 13998, 14001, 14002, 14003, 14012, 14030, 14045, 14048, 14049, 14050, 14112, 14114, 14115, 14116, 14170, 14172, 14173, 14174, 14196, 14198, 14199, 14200, 14218, 14221, 14222, 14223, 14288, 14291, 14292, 14293, 14335, 14348, 14351, 14352, 14353, 14370, 14373, 14374, 14375, 14386, 14403, 14406, 14407, 14408, 14496 |
+| `JackQwenKernel._run_stage_streamed.observe_long_cycle` | — | 13695 | — | — | — |
+| `JackQwenKernel._run_stage_streamed.recover_optional_empty_stream` | — | — | — | — | 14475 |
+| `JackQwenKernel._tool_interrupt` | — | — | 14531 | — | — |
+| `JackQwenKernel._tool_call_ids` | 14547, 14548, 14553, 14554 | — | — | — | — |
+| `JackQwenKernel._expire_pending_tool_resumes_locked` | — | — | — | 14583 | — |
+| `JackQwenKernel._roll_tool_frontier` | — | — | — | 14636 | — |
+| `JackQwenKernel._expire_pending_debugging_intake_resumes_locked` | — | — | — | 14701 | — |
+| `JackQwenKernel._register_debugging_intake_resume` | 14719, 14724 | — | 14755 | — | — |
+| `JackQwenKernel._consume_pending_debugging_intake_resume` | 14777, 14795, 14798 | — | — | — | — |
+| `JackQwenKernel._retire_pending_debugging_intake_resume` | — | — | — | 14815 | — |
+| `JackQwenKernel._run_debugging_intake_nonstream` | 14864 | — | — | — | 14832, 14836, 14861 |
+| `JackQwenKernel._expire_pending_debugging_user_resumes_locked` | — | — | — | 14903 | — |
+| `JackQwenKernel._register_debugging_user_resume` | 14924 | — | 14967 | — | — |
+| `JackQwenKernel._consume_pending_debugging_user_resume` | 14990, 15008, 15009, 15014 | — | — | — | — |
+| `JackQwenKernel._retire_pending_debugging_user_resume` | — | — | — | 15030 | — |
+| `JackQwenKernel._resume_debugging_user_stage_nonstream` | 15052, 15053 | — | — | — | 15082 |
+| `JackQwenKernel._register_stage_tool_resume` | 15146, 15152, 15155, 15159, 15163, 15257, 15258, 15296, 15297 | 15189 | 15315 | 15261, 15267 | — |
+| `JackQwenKernel._phase4_pending_tool_call_snapshot` | 15333, 15334, 15343, 15345, 15348, 15349, 15370, 15378, 15381, 15382 | 15342, 15377 | 15374 | — | — |
+| `JackQwenKernel._consume_pending_tool_resume` | 15484, 15486, 15487, 15503, 15504, 15511, 15512, 15519, 15521, 15522, 15529, 15530, 15539, 15540, 15570, 15571 | 15483, 15518 | — | — | — |
+| `JackQwenKernel._pending_tool_resume_history` | — | 15607, 15642 | — | — | — |
+| `JackQwenKernel._retire_pending_tool_resume` | — | — | — | 15689, 15691 | — |
+| `JackQwenKernel._rearm_pending_tool_resume` | — | 15703 | — | — | — |
+| `JackQwenKernel._required_completed_answer_from_stage` | 15716 | — | — | — | — |
+| `JackQwenKernel._agentic_require_completed_stage` | 15725, 15726 | — | 15723 | — | — |
+| `JackQwenKernel._complete_commit` | 15752, 15755, 15757 | 15775, 15779 | — | 15783 | — |
+| `JackQwenKernel._complete_one_shot_execution` | — | 15799, 15814, 15823 | 15803, 15809, 15828 | 15807, 15827 | — |
+| `JackQwenKernel._complete_flash_stage1` | — | 15841, 15844, 15853 | 15859 | 15857 | — |
+| `JackQwenKernel._agentic_degraded_result` | — | 15878 | 15889 | 15881 | — |
+| `JackQwenKernel._build_ultra_committed_result` | — | — | 15904, 15947 | — | — |
+| `JackQwenKernel._finalize_ultra_synthesis_nonstream` | — | — | 15978 | — | — |
+| `JackQwenKernel._run_code_debugging_nonstream` | 16084 | — | 16054, 16069, 16092 | — | — |
+| `JackQwenKernel._resume_tool_stage_nonstream` | 16111, 16130, 16131, 16143, 16144, 16210, 16211, 16246, 16270, 16295 | 16262, 16312, 16314 | 16313, 16350 | — | 16178, 16328 |
+| `JackQwenKernel._coder_finish_after_planner_nonstream` | 16386 | 16362, 16399, 16401 | 16400 | — | — |
+| `JackQwenKernel._prepare_commit` | 16413, 16415, 16433, 16443, 16519, 16557, 16558, 16585, 16586, 16623, 16624 | 16537, 16539 | 16538, 16633, 16696 | — | 16651, 16678 |
+| `JackQwenKernel._claim_request_resume` | — | 16709 | — | — | — |
+| `JackQwenKernel._note_outer_stream_failure` | — | — | 16731 | — | — |
+| `JackQwenKernel._request_resume_scope` | — | 16763, 16782, 16784 | — | — | 16766 |
+| `JackQwenKernel._agentic_phase3g_settle_scope` | — | — | — | — | 16882, 16902 |
+| `JackQwenKernel._tool_recovery_handoff_nonstream` | — | 16973 | 16947, 16979 | — | — |
+| `JackQwenKernel._tool_recovery_handoff_stream.chunk` | — | — | 16990, 16994 | — | — |
+| `JackQwenKernel._tool_recovery_handoff_stream` | — | 17038 | 17003, 17045 | — | — |
+| `JackQwenKernel.run` | 17080 | 17069, 17071, 17077 | 17074, 17084 | — | — |
+| `JackQwenKernel._run_impl` | 17149, 17150 | — | 17168 | — | 17127 |
+| `JackQwenKernel.stream` | — | 17202, 17205, 17208 | 17232, 17235 | — | — |
+| `JackQwenKernel._stream_impl.event` | — | — | 17269, 17277 | — | — |
+| `JackQwenKernel._stream_impl` | 17298, 17300, 17365, 17379, 17380, 17398, 17399, 17425, 17426, 17450, 17451, 17515, 17516, 17522, 17724, 17726, 17728, 17793, 17853, 17856, 17858, 17920, 17994, 18000, 18052, 18129, 18238, 18242, 18304 | 17692, 17698, 17701, 17718, 17798, 17800, 17881, 17885, 17890, 17892, 17894 | 17524, 17526, 17697, 17716, 17754, 17773, 17775, 17799, 17811, 17833, 17835, 17891, 17906, 17915, 18024, 18157, 18181, 18214, 18248, 18250, 18330, 18344, 18346 | 17889 | 17688, 17957, 18059, 18067, 18072, 18097, 18108, 18110, 18141, 18143, 18173, 18175, 18185, 18187, 18275 |
+| `JackQwenKernel._stream_impl.run_self_adversarial_stage` | 17650 | 17630 | — | — | 17533, 17540, 17555, 17557 |
+| `_find_pi_control_bridge_manifests` | — | 18402 | — | — | — |
+| `_load_pi_control_bridge` | — | 18422, 18435, 18457 | — | — | — |
+| `_require_pi_control_bridge` | 18488, 18490, 18492 | — | — | — | — |
+| `_proxy_pi_control_request` | 18581, 18583 | 18580, 18582 | — | — | — |
+| `_orchestration_replay_limit` | — | 18596 | — | — | — |
+| `OrchestrationEventHub.close` | — | — | — | 18630 | 18625 |
+| `OrchestrationEventHub.probe` | 18647, 18649, 18653, 18655 | 18650, 18651, 18652, 18654 | — | — | — |
+| `OrchestrationEventHub.subscribe` | 18670, 18671 | — | — | — | — |
+| `OrchestrationEventHub.unsubscribe` | — | — | — | 18685 | — |
+| `OrchestrationEventHub._source_run_epoch` | — | 18739 | — | — | — |
+| `OrchestrationEventHub._publish` | — | 18780 | — | — | — |
+| `OrchestrationEventHub._consume_stream` | — | 18800, 18816 | — | — | — |
+| `OrchestrationEventHub._run` | — | 18839, 18840, 18841 | — | — | — |
+| `app_lifespan` | — | 18861 | — | — | — |
+| `enforce_kernel_auth` | 18892 | — | — | — | — |
+| `_agentic_turn_transport_hint_from_request` | 18917, 18921, 18923 | — | — | — | — |
+| `_agentic_shadow_capture_user_request` | — | 18999 | — | — | — |
+| `_agentic_forensic_project_visible` | — | 19049 | — | — | — |
+| `_agentic_forensic_freeze` | — | 19144 | — | — | — |
+| `_agentic_flash_stage2_result` | — | 19159, 19166, 19173, 19176 | 19182 | — | — |
+| `_agentic_current_forensic_binding` | — | 19207, 19209 | — | — | — |
+| `_agentic_forensic_commit` | — | 19224 | — | — | — |
+| `_agentic_begin_turn` | — | 19354, 19407, 19453, 19455 | — | 19473 | — |
+| `_agentic_shadow_record_commit` | — | — | — | 19590 | — |
+| `_phase4_executor_context_from_request` | 19630, 19631, 19639, 19640, 19647, 19648, 19653, 19654, 19659, 19660, 19665, 19666 | 19646 | — | — | — |
+| `completion_envelope` | — | — | 19698 | — | — |
+| `tool_lifecycle_observe` | 19897, 19899, 19901, 19912 | 19896, 19911 | — | — | — |
+| `runtime_activity_status` | — | 19926 | — | — | — |
+| `orchestration_tasks` | — | — | — | — | 19960 |
+| `orchestration_cancel` | — | — | — | — | 19961, 19962 |
+| `orchestration_events` | 19985, 19987 | 19984 | — | — | — |
+| `orchestration_events.relay` | — | 19998 | — | — | — |
+| `phase4_executor_path_admission` | 20025, 20028, 20029, 20035, 20036 | 20024 | — | — | — |
+| `_project_tool_evidence_release` | 20047 | — | — | — | — |
+| `jack_tool_evidence` | 20064, 20072 | 20062, 20067, 20070 | — | — | — |
+| `_inspector_local_checked_path` | — | 20120, 20123, 20126, 20128, 20133 | — | — | — |
+| `_inspector_local_handle_path` | — | 20145, 20149, 20152 | — | — | — |
+| `_inspector_local_verify_opened_path` | — | 20159 | — | — | — |
+| `_inspector_local_verify_fd` | — | 20173 | — | — | — |
+| `_inspector_local_windows_names` | — | 20196, 20210, 20215, 20222, 20225 | — | — | — |
+| `_inspector_local_metadata` | — | 20242, 20276, 20281, 20285, 20307 | — | — | — |
+| `_inspector_local_execute` | — | 20330, 20339, 20341, 20349, 20363, 20365, 20371, 20377 | — | — | — |
+| `_inspector_local_pending_execute` | 20395, 20422, 20426, 20435, 20437, 20441 | 20416 | 20433 | — | 20395 |
+| `_jack_inspector_mcp` | 20462, 20467, 20469, 20473, 20492, 20495, 20511 | 20466, 20498, 20500, 20502, 20504, 20506, 20509 | — | — | — |
+| `lmstudio_compatible_models` | 20560, 20561 | — | — | — | — |
+| `_safe_public_stream` | — | 20627 | 20661, 20669 | — | — |
+| `chat_completions` | 20682, 20698, 20769 | 20681, 20696, 20697, 20758, 20761, 20762, 20772 | 20770 | — | 20692, 20694, 20696, 20698 |
+| `_enable_cli_branding` | — | 20841, 20865, 20872 | — | — | — |
+| `_terminal_width` | — | 20899 | — | — | — |
+| `_load_cli_config` | — | 21053, 21106, 21108, 21109 | — | 21134 | — |
+| `_legacy_secondary_prompt_path` | — | 21180 | — | — | — |
+| `_cli_input` | — | 21210, 21212, 21218, 21238 | — | 21225 | — |
+| `_run_transactional_editor` | — | — | — | 21251 | — |
+| `_security_center_policies` | — | 21292, 21299, 21317, 21318 | — | 21301 | — |
+| `_security_center_summary` | — | 21351 | — | — | — |
+| `_edit_security_center.apply_candidate` | — | 21381 | — | — | — |
+| `_edit_security_center.remove_index` | — | 21390 | — | 21396 | 21389 |
+| `_edit_security_center` | — | 21420, 21426, 21499, 21514, 21548 | — | 21460, 21540 | 21444, 21472, 21534 |
+| `_prompt_value` | — | 21598 | — | — | — |
+| `_apply_backend_preset` | — | — | — | 21658 | — |
+| `_query_lmstudio_loaded_models_cli` | — | 21747, 21751 | — | — | — |
+| `_backend_model_status` | — | 21761 | — | — | — |
+| `_edit_loop_detector` | — | 22030 | — | — | 22022 |
+| `_qualify_rolling_cli` | — | 22125, 22174 | 22164 | 22062 | — |
+| `_edit_dynamic_reasoning` | — | 22231, 22232 | — | — | 22211 |
+| `_edit_model_selection` | — | — | — | 22305 | — |
+| `_edit_network` | — | 22431 | — | — | — |
+| `_edit_advanced` | — | 22498, 22499 | — | — | — |
+| `_probe_backend_models` | — | 22568, 22570 | — | — | — |
+| `_prepare_backend_for_start` | — | 22632, 22640, 22659, 22669 | — | — | 22658 |
+| `_test_backend` | — | 22704, 22716 | — | — | — |
+| `_config_to_env` | — | — | — | 22738, 22739, 22740, 22741, 22742, 22743 | — |
+| `_start_server_from_cli` | — | 22839, 22842, 22843, 22861, 22912, 22914 | — | — | — |
+| `_connect_agent_from_cli` | — | 22956, 22957 | — | — | — |
+| `run_cli` | — | 23012, 23083 | — | — | — |
+| `_launch_context_monitor_failsoft` | — | 23132 | — | — | — |
+| `run_server` | — | 23141, 23201 | — | — | — |
+| `_delegate_secured_serving` | — | 23281, 23287 | — | — | — |
+| `main` | — | 23294, 23297, 23305 | — | — | — |
+
+### jack_responses_compat.py
+
+Blob: `78d214d1cdb2cff819269d6a21e6d3c20014b4c7`; 801 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `_tools` | 134, 146 | — | — | — | 195 |
+| `_messages` | 234 | — | — | — | 304 |
+| `_messages.flush` | — | — | — | 244 | — |
+| `_choice` | 315 | — | — | — | 315 |
+| `_chat_body` | 358, 362, 365, 370, 375, 379, 384, 385, 403, 409 | — | — | — | — |
+| `_tool_item` | 448 | 439 | — | — | — |
+| `_chat_events` | — | 470 | — | — | — |
+| `_stream` | — | 550 | 586 | 567 | — |
+| `register.responses` | 690, 691, 728, 780, 784 | 690, 726, 727, 766, 769, 770, 774, 779 | 781 | — | 722, 724, 726, 728 |
+
+### jack_path_policy.py
+
+Blob: `05e0299e11d353e5ea5d6c688a13cfc178947bca`; 3767 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `PathAuthorizationOutcome` | — | — | 77 | — | — |
+| `PathAuthorizationDecision.hard` | — | — | 88 | — | — |
+| `CommandPathExtraction` | — | — | — | — | 140 |
+| `_parse_custom_tool_contracts` | — | 217, 225, 234, 251, 261, 263, 270, 271 | — | — | — |
+| `RuntimePathPolicy.__post_init__` | — | 296, 298, 303, 305, 308, 311, 316, 321, 327, 330, 335, 338, 347 | — | — | 305, 311 |
+| `_expand_known_environment.percent` | — | 428 | — | — | — |
+| `_expand_known_environment.powershell` | — | 439 | — | — | — |
+| `_expand_known_environment` | — | 453 | — | — | — |
+| `_normalize_known_windows_prefix` | — | 471, 480, 485 | — | — | 472, 481 |
+| `_normalize_standard_win32_segment_endings` | — | 503 | — | — | — |
+| `_policy_object_windows_path` | — | 523, 532 | — | — | — |
+| `_require_canonical_absolute` | — | 557, 559, 561 | — | — | — |
+| `normalize_represented_windows_path` | — | 579, 584, 587, 600, 606, 612, 619, 633 | — | — | — |
+| `_normalize_policy_path` | — | 645, 646, 647, 648, 649, 650 | — | — | — |
+| `path_is_within_or_equal` | — | 661 | — | — | — |
+| `_default_windows_never_roots` | — | 701 | — | — | — |
+| `_canonical_windows_root` | — | 715 | — | — | — |
+| `build_runtime_path_policy` | — | 767, 776, 779, 789, 791, 792, 793, 799, 803, 812, 817, 818, 823, 829, 834, 847, 850, 851, 853, 856, 863, 873, 874, 884, 885, 898, 901, 902, 903, 919 | — | — | 812, 835 |
+| `extract_structured_tool_paths.unique_object` | — | 965 | — | — | — |
+| `extract_structured_tool_paths` | — | 969 | — | — | — |
+| `is_command_capability_tool_name` | — | — | — | — | 1037, 1038 |
+| `_command_text_from_arguments` | — | 1081 | — | — | — |
+| `_expand_known_bash_environment.repl` | — | 1129 | — | — | — |
+| `_expand_shell_home` | — | 1145, 1149 | — | — | — |
+| `_normalize_powershell_filesystem_target` | — | 1197, 1202 | — | — | — |
+| `_prepare_command_target` | — | 1220, 1222 | — | — | — |
+| `_shell_tokens` | — | 1302 | — | — | — |
+| `_bash_segment_targets` | — | — | — | 1572, 1590, 1604, 1615, 1658, 1701 | — |
+| `_safe_default_windows_read` | — | 2571, 2617 | — | — | 2632 |
+| `_default_windows_never_only` | — | 2716 | — | — | — |
+| `authorize_command_tool_call` | — | 2797, 2810, 2812 | 2790, 2845, 2862 | — | 2736, 2741, 2748 |
+| `_native_target_base` | — | 2941, 2944 | — | — | — |
+| `_authorize_codex_command` | — | 2968 | 3003, 3017 | — | — |
+| `extract_native_patch_targets` | — | 3072 | — | — | — |
+| `_authorize_native_patch` | — | — | 3158 | — | — |
+| `_authorize_native_image_read` | — | 3191 | — | — | — |
+| `rewrite_literal_bash_home_call_for_workspace_release` | — | 3338 | — | — | — |
+| `rewrite_structured_tool_call_for_workspace_release` | — | 3403, 3419, 3435, 3448 | — | — | — |
+| `authorize_structured_tool_call` | — | 3479 | 3545, 3547 | — | — |
+| `inspect_represented_path` | — | 3579, 3586, 3603, 3629, 3640, 3658 | — | — | — |
+| `authorize_represented_path` | — | — | 3753 | — | — |
+
+### jack_evidence_guard.py
+
+Blob: `455aa47fca51695e9dd81b00227dff77506f8f65`; 2379 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `StreamingIRQTextQuarantine` | — | — | — | 30 | 29 |
+| `StreamingIRQTextQuarantine.__init__` | — | 36, 38, 40, 42, 44 | — | — | — |
+| `terminal_stream_failure` | — | — | 87, 104, 106 | — | — |
+| `resolve_tool_fragment_index` | — | 121, 130, 133, 134, 136, 141, 146, 149 | — | — | — |
+| `tool_argument_text` | — | 161, 162, 163 | — | — | — |
+| `merge_tool_argument_fragment` | — | 177, 185 | — | — | — |
+| `iter_backend_sse_payloads` | — | 220 | — | — | — |
+| `checkpoint_retiring_failure` | — | — | 244, 257 | — | — |
+| `public_security_failure` | — | — | 281, 283, 284, 285 | — | — |
+| `CanaryPattern.__post_init__` | — | 327, 329, 331, 333, 335, 337, 341 | — | — | 331 |
+| `StreamingIRQCanaryInterrupt.__init__` | — | 357 | — | — | — |
+| `DeterministicCanarySet.__init__` | — | 395, 397, 403, 412, 414, 426 | — | — | — |
+| `RuntimeCanaryPolicy.__post_init__` | — | 544, 546, 548, 551, 553, 559 | — | — | — |
+| `build_static_runtime_canary_policy` | — | 648, 665, 666, 671, 676, 687, 696, 698, 703, 708, 716, 722, 735, 741, 747, 749, 757, 766, 768, 779, 782 | — | — | 677, 724 |
+| `StreamingCanaryDetector.__init__` | — | 800 | — | — | — |
+| `_parse_sse_object` | — | 1057 | — | — | — |
+| `_flush_event` | — | — | 1194 | — | — |
+| `_guarded_stream` | — | 1222, 1282, 1302, 1343, 1430, 1477, 1696, 1757, 1785, 1882, 1888, 1904, 1927 | 1682, 1774, 1863, 1872, 1887 | 1566, 1856, 1883, 1912 | — |
+| `_private_tool_proposal_values` | — | 2099 | — | — | — |
+| `_install_private_tool_recovery_screen.screen` | — | 2138, 2141 | — | — | — |
+| `_install_tool_evidence_release` | — | 2152 | — | — | — |
+| `_install_tool_evidence_release.guarded_evidence` | — | 2161, 2180, 2187 | — | — | — |
+| `install` | — | 2216, 2221, 2249, 2254, 2259 | — | — | — |
+| `install.guarded_run` | — | 2304 | — | — | — |
+| `install.guarded_stream` | — | 2333, 2337 | — | — | — |
+| `nonstream_client_lifetime.watch_disconnect` | — | 2367, 2368, 2369 | — | — | 2365 |
+| `nonstream_client_lifetime` | — | — | — | — | 2377 |
+
+### jack_credential_guard.py
+
+Blob: `9de9f8b1643f9b003827c30ee9d78ee64889ecd8`; 1016 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `ProtectedCredential.__post_init__` | — | 76, 78, 80, 82, 84, 86 | — | — | — |
+| `ProtectedCredentialInterrupt.__init__` | — | 118 | — | — | — |
+| `RuntimeCredentialPolicy.__post_init__` | — | 136, 138, 140, 142, 144, 150, 152, 154 | — | — | — |
+| `RuntimeCredentialPolicy.guard_model_payload` | — | 235 | — | — | — |
+| `_validated_secret` | — | 249 | — | — | — |
+| `_extra_header_sources` | — | 288, 290, 300, 315 | — | — | — |
+| `_logical_sources` | — | 322, 360, 361 | — | — | — |
+| `build_runtime_credential_policy` | — | 420, 422 | — | — | — |
+| `merge_runtime_canary_policy` | — | 498, 500, 502, 504, 513 | — | — | — |
+| `credential_collision_count` | — | 564 | — | — | — |
+| `require_credential_suitability` | — | 578 | — | — | — |
+| `_release_match` | — | 628 | — | — | — |
+| `_orchestration_stream_project` | — | — | — | 782, 785 | — |
+| `_clear_orchestration_stream_state` | — | — | — | 812 | — |
+| `_orchestration_block_payload` | — | — | 818 | — | — |
+| `_install_orchestration_release_guard` | — | 859 | — | — | — |
+| `_install_orchestration_release_guard.guarded_consume` | — | — | — | 950 | — |
+| `install` | — | 968, 974, 979, 981, 986, 991 | — | — | — |
+
+### jack_phase10_dynamic_authority.py
+
+Blob: `dec8e0dd28ec9aad29d2f284d48e97732e42ff4a`; 281 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `_ids` | — | 23, 25 | — | — | — |
+| `_recovery_material` | — | 33, 35 | — | — | — |
+| `_material` | — | 58, 70, 74, 84, 86 | — | — | — |
+| `PendingAuthority._verify_index` | — | 132 | — | — | — |
+| `PendingAuthority._digest` | — | 142, 143 | — | — | — |
+| `PendingAuthority.register` | — | 151 | — | — | — |
+| `PendingAuthority.verify` | — | 161, 164, 166 | — | — | — |
+| `PendingAuthority.verify_request` | — | 179, 190 | — | — | — |
+| `PendingAuthority.interrupt` | — | 202 | — | — | — |
+| `PendingAuthority.transition` | — | 218, 223 | — | — | — |
+| `PendingAuthority.freeze` | — | 243 | — | — | — |
+| `PendingAuthority.expire` | — | — | — | 258, 266, 267 | — |
+| `PendingAuthority.retire` | — | — | — | 270, 276 | — |
+
+### deep_reasoning_pi_stream.py
+
+Blob: `9440509fec68700e7a9ba3f936672cb73517f2e3`; 207 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `ReasoningSink.offer` | — | 42 | — | — | — |
+| `interrupt_current_reasoning_stream` | — | 60 | — | — | 71 |
+| `settle_interrupted_reasoning_stream` | — | 80, 82, 83 | — | — | — |
+| `_sse_chunk` | — | — | 97, 103 | — | — |
+| `deep_reasoning_pi_stream` | — | 137, 156, 159, 166, 194, 196, 197 | 154, 157, 183 | 188 | 113 |
+| `deep_reasoning_pi_stream._consume_background_failure` | — | 204 | — | — | 201 |
+
+### jack_consequence_gate.py
+
+Blob: `cce7d5e457543f84e08a7e950b0d113c664e9b62`; 491 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `(module)` | — | — | 18 | — | — |
+| `_enum_values` | — | 144, 145 | — | — | — |
+| `_require_compatible_outcome_type` | — | 150 | — | — | — |
+| `_decision_for_fact` | — | 230, 234 | 176 | — | — |
+| `evaluate_consequence` | — | 247, 249, 254, 273, 279, 282 | 269, 275 | — | — |
+| `_legacy_path_decision` | — | 300, 301 | — | — | — |
+| `install.governed_admission` | 476, 478 | 474, 476, 478 | — | — | — |
+
+### jack_phase9b_enforcement.py
+
+Blob: `714805e11e2e54b4cff4bab8af64665f51c7a35f`; 774 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `(module)` | — | — | — | — | 5 |
+| `_http_authority_scopes` | — | — | — | — | 51 |
+| `Phase9BASGIGuard.__call__` | — | 121, 187, 193 | — | — | — |
+| `Phase9BASGIGuard.__call__.guarded_send` | — | 167, 181 | — | — | — |
+| `_consequential_stream_frame` | — | — | 221, 232 | — | — |
+| `_selected_required_routes` | — | 244, 278, 281 | — | — | 252 |
+| `install` | — | 373, 375, 377, 393, 413, 592, 606, 636, 648 | — | 727, 729 | 725, 726 |
+| `install.guarded_stream` | — | 444, 448 | — | — | — |
+
+### jack_phase11_privacy.py
+
+Blob: `b8295de6ec717be83dc744e1f24c4a32c931b225`; 191 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `PrivacyBoundary.permits_archive` | — | 80 | — | — | — |
+| `ProtectedDiagnosticFormatter.format` | — | 101 | — | — | — |
+| `install` | — | 110 | — | — | — |
+| `install_http_diagnostic_guard.authority_unavailable` | 147 | — | — | — | — |
+| `install_http_diagnostic_guard.guarded` | — | 176, 182 | — | — | — |
+
+### jack_dynamic_reasoning.py
+
+Blob: `6350d999f955846ba89e776c375697c49875c05c`; 383 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `_count` | — | 21 | — | — | — |
+| `admission_message` | — | 42 | — | — | — |
+| `AttemptAccounting` | — | — | — | — | 52 |
+| `IndependentBudget.__post_init__` | — | 114 | — | — | — |
+| `independent_stage_budget` | — | 131, 133, 147 | — | — | — |
+| `QualificationIdentity.__post_init__` | — | 202, 204 | — | — | — |
+| `BackendQualification` | — | — | — | — | 211 |
+| `startup_dynamic_reasoning_choice` | — | 245 | — | — | 234 |
+| `independent_request_budget` | — | 282 | — | — | — |
+| `measure_llamacpp_rendered_tokens` | — | 340, 344, 381 | — | — | — |
+
+### jack_agent_connections.py
+
+Blob: `5aecb96b729060f06bcb26ef89d9a71e648afb4a`; 810 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `_registered_codex_executable` | — | 79 | — | — | — |
+| `_local_endpoint` | — | 110, 118 | — | — | — |
+| `_identity_request` | — | 132, 135, 138, 140, 141 | — | — | — |
+| `discover_live_runtimes` | — | 166, 171 | — | — | — |
+| `verify_runtime` | — | 188, 190, 200, 203, 206 | — | — | — |
+| `launch_pi` | — | 237, 240, 245, 263, 278 | — | — | — |
+| `_codex_command` | — | 297, 300, 303, 307 | — | — | — |
+| `_codex_overrides` | — | 356 | — | — | — |
+| `_codex_session_overrides` | — | 477, 487, 506 | — | — | — |
+| `_codex_session_home` | — | 535 | — | — | — |
+| `_windows_codex_console` | — | 570 | — | — | — |
+| `launch_codex` | — | 589, 612 | — | — | — |
+| `_run_owned_codex_foreground` | — | 635, 637 | — | — | 626 |
+| `_windows_direct_child` | — | 694 | — | — | — |
+| `wait_for_managed_runtime` | — | 714, 717, 729, 734, 743 | — | — | — |
+| `stop_managed_server` | — | 754, 760 | — | — | — |
+| `run_managed_harness` | — | 775, 777 | — | 784 | — |
+
+### jack_secure_entrypoint.py
+
+Blob: `b77dbdbcff2174e209665d716aba81b5fed15913`; 400 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `_record_phase8_source_event_failsoft` | — | 57, 59, 64 | — | — | — |
+| `_Phase8OrderedLedgerObserver.disable` | — | — | — | 103 | — |
+| `_Phase8OrderedLedgerObserver.observe` | — | 141, 153, 158 | — | 134 | — |
+| `_install_phase8_ledger_observer` | — | 211 | — | — | — |
+| `_install_phase8_ledger_observer.observed_verify_now` | — | 277, 280 | — | — | — |
+| `_install_phase8_ledger_observer.observed_suspend` | — | 311, 314 | — | — | — |
+| `main` | — | 333 | — | — | — |
+
+### jack_executor_contract.py
+
+Blob: `451a38c2f0e7c6da9a7265d2829bc106e39b7aeb`; 101 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `(module)` | — | — | — | — | 5 |
+| `effective_protection` | — | 27, 30 | — | — | 27 |
+| `ExecutorCapability` | — | — | — | — | 48 |
+| `ExecutorQualification` | — | — | — | — | 65 |
+| `require_strict_qualification` | — | 92, 100 | — | — | — |
+
+### jack_credential_resource_guard.py
+
+Blob: `00dbae6596b48880da671c4dc2ab169d53995d7d`; 222 source lines.
+
+| Lexically grouped source scope | HTTP | Exception | Terminal | Retention | Recovery |
+|---|---|---|---|---|---|
+| `ProtectedCredentialResource.__post_init__` | — | 30, 32 | — | — | — |
+| `RuntimeCredentialResourcePolicy.__post_init__` | — | 49, 51, 53, 58, 60, 62 | — | — | — |
+| `CredentialResourceAuthorityFact.__post_init__` | — | 81, 83, 85 | — | — | — |
+| `_canonical_resource_path` | — | 98, 102 | — | — | — |
+| `_resource_id_for_path` | — | 118 | — | — | — |
+| `install` | — | 161, 168, 174 | — | — | — |
+| `fact_for_canonical_target` | — | 211 | — | — | — |
