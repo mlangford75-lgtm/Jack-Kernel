@@ -912,3 +912,30 @@ def test_memory_suffix_dedup_preserves_useful_and_ambiguous_content(monkeypatch,
                  receipt.strip(), trailer.strip()):
         assert dedup(text, receipt, turn) == text
     assert dedup(useful + receipt, "", turn) == useful + receipt
+
+
+def test_mixed_operation_predicate_is_static_policy_material(monkeypatch, tmp_path):
+    from dataclasses import replace
+    from jack_policy_integrity import _canonical_material
+    monkeypatch.setenv("JACK_STRUCTURED_TOOL_CONTRACTS_JSON", json.dumps({
+        "version": 1, "tools": [{"name": "mcp__catalog__access", "operation": "mixed",
+            "path_fields": [], "argument_types": {"action": "string", "key": "string"},
+            "required_fields": ["action", "key"], "read_operation_field": "action",
+            "read_operations": ["lookup"]}]}))
+    k = inspector(monkeypatch, tmp_path)
+    policy = k._runtime_path_policy()
+    contract = next(c for c in policy.custom_tool_contracts if c.tool_name == "mcp__catalog__access")
+    original = _canonical_material("path", policy, b"test-key")
+    for altered in (replace(contract, read_operations=("lookup", "delete")),
+                    replace(contract, read_operation_field="key")):
+        changed = replace(policy, custom_tool_contracts=tuple(
+            altered if c is contract else c for c in policy.custom_tool_contracts))
+        assert _canonical_material("path", changed, b"test-key") != original
+
+
+def test_stage2_echo_detection_preserves_short_useful_followup(monkeypatch, tmp_path):
+    k = inspector(monkeypatch, tmp_path)
+    trigger = k._AGENTIC_SOURCE_ONLY_WORKING_STATE_TRIGGER
+    assert k._agentic_memory_is_instruction_echo(trigger)
+    assert not k._agentic_memory_is_instruction_echo(
+        trigger + "\n\nVerified fixture sentinel 234-xyz.")
