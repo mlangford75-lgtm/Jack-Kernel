@@ -550,13 +550,31 @@ _CREDENTIAL_COLLISION_WITNESSES = (
 )
 
 
+# Actual string values in ordinary Chat Completions request structure.
+# RuntimeCredentialPolicy.find scans string VALUES, not object keys. These
+# are exact input-DLP witnesses, not extra output-fragment restrictions.
+# A configured secret equal to or contained in such a value can interrupt
+# otherwise legitimate inference before the backend receives any request.
+_MODEL_INPUT_PROTOCOL_VALUES = (
+    "system", "developer", "user", "assistant", "tool",
+    "function", "auto", "none", "required",
+    "object", "array", "string", "number", "integer", "boolean", "null",
+    "text", "image_url",
+)
+
+
+class CredentialSuitabilityError(RuntimeError):
+    """Host-generated, value-free diagnostic for a demonstrated collision."""
+
+
 def credential_collision_count(
     effective_canary_policy: Any, credential_policy: RuntimeCredentialPolicy
 ) -> int:
     """Return the count of automatic credentials with demonstrated collisions.
 
     Use the exact runtime matching semantics, including configured fragment
-    sensitivity, and never disclose the matching value, fragment, or witness.
+    sensitivity on ordinary text and exact input-DLP on protocol values.
+    Never disclose the matching value, fragment, or witness.
     Custom Canaries are outside this automatic-credential suitability check.
     A zero count is not a certificate of entropy or general suitability.
     """
@@ -576,7 +594,8 @@ def credential_collision_count(
         if pattern is None or pattern.value != credential.value:
             raise RuntimeError("Credential suitability policy binding mismatch")
         scanner = DeterministicCanarySet((pattern,))
-        if any(scanner.find(witness) is not None for witness in _CREDENTIAL_COLLISION_WITNESSES):
+        if (any(scanner.find(witness) is not None for witness in _CREDENTIAL_COLLISION_WITNESSES)
+                or any(credential.value in value for value in _MODEL_INPUT_PROTOCOL_VALUES)):
             count += 1
     return count
 
@@ -586,9 +605,9 @@ def require_credential_suitability(
 ) -> None:
     """Refuse an unusable secured configuration without reducing protection."""
     if credential_collision_count(effective_canary_policy, credential_policy):
-        raise RuntimeError(
-            "Credential configuration collides with ordinary model text under "
-            "the active Canary policy. Replace the affected configured credentials "
+        raise CredentialSuitabilityError(
+            "Credential configuration collides with ordinary model text or protocol "
+            "under active credential protection. Replace the affected configured credentials "
             "with distinct high-entropy values at both ends of their authorized "
             "route before starting Jack. Credential protection remains required."
         )
