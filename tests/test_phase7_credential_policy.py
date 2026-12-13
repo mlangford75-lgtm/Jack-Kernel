@@ -402,3 +402,45 @@ def test_omni_custom_canary_id_does_not_impersonate_credential_ownership():
     assert guard.credential_collision_count(effective, policy) == 0
     guard.require_credential_suitability(effective, policy)
     assert effective.canaries.find("administrator").canary_id == custom.canary_id
+
+
+@pytest.mark.parametrize("secret,field", [
+    ("system", {"messages": [{"role": "system", "content": "Review the source."}]}),
+    ("function", {"tools": [{"type": "function", "function": {"name": "read"}}]}),
+    ("auto", {"tool_choice": "auto"}),
+    ("object", {"tools": [{"function": {"parameters": {"type": "object"}}}]}),
+])
+def test_omni_exact_input_protocol_collision_is_detected_before_dispatch(secret, field):
+    jack = _jack(api_key=secret, backend_api_key="", backend_header_value="",
+                 backend_password="", backend_authorization_value="")
+    jack._load_pi_control_bridge = lambda: {}
+    policy = guard.build_runtime_credential_policy(jack)
+    initial = evidence.build_static_runtime_canary_policy(
+        runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID, raw_json="")
+    effective = guard.merge_runtime_canary_policy(initial, policy)
+    # This is an actual collision at the existing model input boundary,
+    # not a guess based on the credential length or provider name.
+    with pytest.raises(guard.ProtectedCredentialInterrupt):
+        policy.guard_model_payload(field)
+    assert guard.credential_collision_count(effective, policy) == 1
+    with pytest.raises(guard.CredentialSuitabilityError) as caught:
+        guard.require_credential_suitability(effective, policy)
+    assert secret not in str(caught.value)
+    assert effective.canaries.find(secret) is not None
+
+
+def test_omni_protocol_values_are_not_extra_partial_match_witnesses():
+    # The short fragment "obj" overlaps a protocol value, but the complete
+    # secret is not present in it; the exact input-DLP guard permits it.
+    jack = _jack(api_key="objQ7m", backend_api_key="", backend_header_value="",
+                 backend_password="", backend_authorization_value="")
+    jack._load_pi_control_bridge = lambda: {}
+    policy = guard.build_runtime_credential_policy(jack)
+    initial = evidence.RuntimeCanaryPolicy(
+        runtime_id=jack.RUNTIME_ID, lane_id=jack.LANE_ID,
+        canaries=evidence.DeterministicCanarySet(()), sensitivity_percent=50)
+    effective = guard.merge_runtime_canary_policy(initial, policy)
+    assert effective.canaries.find("object") is not None
+    policy.guard_model_payload({"type": "object"})
+    assert guard.credential_collision_count(effective, policy) == 0
+    guard.require_credential_suitability(effective, policy)
