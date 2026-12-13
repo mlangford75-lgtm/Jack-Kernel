@@ -13359,14 +13359,17 @@ class JackQwenKernel:
             path_authorization_errors += sequential_notices
             deferred_policy_keys += ("",) * len(sequential_notices)
             if path_authorization_errors:
+                actual_path_denial = any(
+                    "Restricted Paths / Workspace Lock" in error for error in path_authorization_errors
+                )
                 if not allowed_calls:
                     LOG.warning(
-                        "%s rejected filesystem action under Restricted Paths / Workspace Lock before execution",
-                        STAGES[stage_key].name,
+                        "%s withheld a tool proposal before execution: path_policy=%s",
+                        STAGES[stage_key].name, actual_path_denial,
                     )
                     repair_history = _tool_recovery_check(
                         history, msg, path_authorization_errors,
-                        stage_key, secondary_system, usage, path_denial=True,
+                        stage_key, secondary_system, usage, path_denial=actual_path_denial,
                     )
                     history[:] = repair_history
                     return await self._run_stage(
@@ -13383,11 +13386,11 @@ class JackQwenKernel:
                     )
 
                 LOG.warning(
-                    "%s selectively withheld %d recoverably denied Restricted Paths / Workspace Lock "
-                    "tool call(s) while preserving %d releasable sibling(s)",
+                    "%s withheld tool proposal(s): notices=%d, releasable=%d, path_policy=%s",
                     STAGES[stage_key].name,
                     len(path_authorization_errors),
                     len(allowed_calls),
+                    actual_path_denial,
                 )
                 allowed_ids = {
                     str(call.get("id") or "").strip()
@@ -14247,20 +14250,26 @@ class JackQwenKernel:
             path_authorization_errors += sequential_notices
             deferred_policy_keys += ("",) * len(sequential_notices)
             if path_authorization_errors:
+                actual_path_denial = any(
+                    "Restricted Paths / Workspace Lock" in error for error in path_authorization_errors
+                )
                 if not allowed_calls:
                     LOG.warning(
-                        "%s rejected streamed filesystem action under Restricted Paths / Workspace Lock before execution",
-                        STAGES[stage_key].name,
+                        "%s withheld a streamed tool proposal before execution: path_policy=%s",
+                        STAGES[stage_key].name, actual_path_denial,
                     )
                     repair_history = _tool_recovery_check(
                         history, message, path_authorization_errors,
-                        stage_key, secondary_system, usage, path_denial=True,
+                        stage_key, secondary_system, usage, path_denial=actual_path_denial,
                     )
                     yield {
                         "kind": "reasoning",
                         "text": (
-                            "\n[JACK TOOL AUTHORITY — ACTION WITHHELD BEFORE EXECUTION; "
+                            "\n[JACK TOOL PROPOSAL WITHHELD BEFORE EXECUTION; "
                             "CONTINUING AUTHORIZED WORK]\n"
+                            if not actual_path_denial
+                            else "\n[JACK TOOL AUTHORITY — ACTION WITHHELD BEFORE EXECUTION; "
+                                 "CONTINUING AUTHORIZED WORK]\n"
                             if not any(_immutable_path_denial([error])
                                        for error in path_authorization_errors)
                             else "\n[JACK SECURITY — RESTRICTED PATHS: ACTION DENIED BEFORE "
@@ -14287,11 +14296,11 @@ class JackQwenKernel:
                     return
 
                 LOG.warning(
-                    "%s selectively withheld %d streamed recoverably denied "
-                    "Restricted Paths / Workspace Lock tool call(s) while preserving %d releasable sibling(s)",
+                    "%s withheld streamed tool proposal(s): notices=%d, releasable=%d, path_policy=%s",
                     STAGES[stage_key].name,
                     len(path_authorization_errors),
                     len(allowed_calls),
+                    actual_path_denial,
                 )
                 allowed_ids = {
                     str(call.get("id") or "").strip()
