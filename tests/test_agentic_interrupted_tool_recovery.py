@@ -755,7 +755,9 @@ def test_omni_checkpoint_accepts_evidence_across_receivers_without_replay_or_bud
 
 @pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize("vision", [True, False])
-def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, tmp_path, streamed, vision):
+@pytest.mark.parametrize("structured_proposal", [False, True])
+def test_omni_mixed_incomplete_history_projects_data_not_execution(
+        monkeypatch, tmp_path, streamed, vision, structured_proposal):
     k = load(monkeypatch, tmp_path)
     backend = k.KERNEL.backend
     backend._supports_vision = vision
@@ -765,6 +767,14 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
             {"id": "missing", "type": "function", "function": {"name": "read", "arguments": "{}"}},
         ]}
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    proposal_image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ=="}}
+    if structured_proposal:
+        proposal["content"] = [
+            {"type": "text", "text": "Earlier proposed inspection"},
+            {"type": "unknown", "payload": "opaque-proposal-not-model-data"},
+            proposal_image,
+            {"type": "text", "text": "Safe proposal sibling"},
+        ]
     returned = {"role": "tool", "tool_call_id": "seen", "content": [
         {"type": "text", "text": "Observed image description"}, image]}
     extra = {"role": "tool", "tool_call_id": "extra", "content": [
@@ -791,6 +801,11 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
     assert "Additional safe observation" in text
     assert "Unsupported historical content part" in text
     assert "opaque-payload-not-model-data" not in text
+    if structured_proposal:
+        assert "Safe proposal sibling" in text
+        assert "opaque-proposal-not-model-data" not in text
+        assert "END UNVERIFIED PROPOSAL" in text
+        assert (proposal_image["image_url"]["url"] in text) is vision
     if vision:
         assert any(isinstance(m.get("content"), list) and image in m["content"]
                    and m["role"] == "user" for m in wire)
@@ -812,6 +827,10 @@ def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, 
     assert "Earlier independent evidence" in str(pw)
     assert all(m.get("role") != "tool" and not m.get("tool_calls") for m in pw)
     assert (image["image_url"]["url"] in str(pw)) is vision
+    if structured_proposal:
+        assert "Safe proposal sibling" in str(pw)
+        assert "opaque-proposal-not-model-data" not in str(pw)
+        assert (proposal_image["image_url"]["url"] in str(pw)) is vision
     assert history == original
 
 
