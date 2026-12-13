@@ -21246,7 +21246,10 @@ def _load_cli_config() -> Dict[str, Any]:
             "Note: legacy Jack secondary prompt file is preserved but ignored: "
             f"{legacy_prompt}. Configure the agent system contract in Pi/the caller."
         )
-    _security_center_policies(cfg)
+    # Configuration inspection must remain possible when credential
+    # enrollment conflicts with a valid static policy. Save/start still
+    # require the effective policy to validate.
+    _security_center_policies(cfg, inspect_only=True)
     # Older launcher files stored an independent buffer ceiling. It no
     # longer participates in local policy; retain the chosen sensitivity.
     if isinstance(cfg.get("security_irq_settings"), dict):
@@ -21403,8 +21406,13 @@ def _security_center_effective_canaries(cfg: Dict[str, Any], canary_policy: Any,
     return credentials.merge_runtime_canary_policy(canary_policy, credential_policy)
 
 
-def _security_center_policies(cfg: Dict[str, Any]):
-    """Validate local startup configuration using the existing policy owners."""
+def _security_center_policies(cfg: Dict[str, Any], *, inspect_only: bool = False):
+    """Validate static policy; enforce effective enrollment for save/start.
+
+    Inspection never starts a runtime or installs a policy. It permits the
+    launcher to show and repair a credential enrollment conflict while the
+    normal validation boundary still refuses to publish that configuration.
+    """
     import jack_path_policy as paths
     import jack_evidence_guard as evidence
     try:
@@ -21436,8 +21444,9 @@ def _security_center_policies(cfg: Dict[str, Any]):
         canary_raw = os.getenv(evidence.STATIC_CANARY_POLICY_ENV, "").strip() or session_raw
         path_policy = paths.build_runtime_path_policy(runtime_id=RUNTIME_ID, lane_id=LANE_ID, raw_json=path_raw)
         canary_policy = evidence.build_static_runtime_canary_policy(runtime_id=RUNTIME_ID, lane_id=LANE_ID, raw_json=canary_raw)
-        if canary_policy.canaries.count:
-            # Preserve existing validation and collision semantics.
+        if canary_policy.canaries.count and not inspect_only:
+            # Preserve existing validation and collision semantics at
+            # configuration publication and startup.
             _security_center_effective_canaries(cfg, canary_policy)
     except Exception:
         raise RuntimeError("Invalid security policy; Kernel start refused. Correct local settings or environment.") from None
@@ -21445,7 +21454,7 @@ def _security_center_policies(cfg: Dict[str, Any]):
 
 
 def _security_center_summary(cfg: Dict[str, Any]) -> None:
-    paths, canaries, _, _ = _security_center_policies(cfg)
+    paths, canaries, _, _ = _security_center_policies(cfg, inspect_only=True)
     print(_status_value("Workspace Lock", "ON" if paths.workspace_root is not None else "OFF"))
     print(_status_value("Filesystem protection", {
         "standard": "STANDARD (represented targets; no workspace containment)",
@@ -21475,12 +21484,15 @@ def _security_center_summary(cfg: Dict[str, Any]) -> None:
         credential_policy = _security_center_credential_policy(cfg)
         effective_canaries = _security_center_effective_canaries(
             cfg, canaries, credential_policy=credential_policy)
-    except Exception:
-        print("StreamingIRQ: effective credential sensitivity could not be inspected; secured startup validates it.")
-    else:
         import jack_credential_guard as credentials
-        if credentials.credential_collision_count(effective_canaries, credential_policy):
-            print("STARTUP BLOCKED: configured credentials collide with ordinary model text. "
+        collisions = credentials.credential_collision_count(effective_canaries, credential_policy)
+    except Exception:
+        print("STARTUP BLOCKED: effective credential/Canary configuration could not be validated. "
+              "Inspect configured credential routes and custom Canaries; "
+              "repair conflicts before starting Jack. Values hidden.")
+    else:
+        if collisions:
+            print("STARTUP BLOCKED: configured credentials collide with ordinary model text or protocol. "
                   "Replace affected credentials at both ends of their authorized route; "
                   "credential protection remains required. Values hidden.")
         elif effective_canaries.canaries.short_match_count():
@@ -21677,7 +21689,7 @@ def _edit_security_center(cfg: Dict[str, Any]) -> None:
                 continue
             apply_candidate("_security_session_canaries", candidate)
         elif choice == "7":
-            path_policy, canary_policy, _, _ = _security_center_policies(cfg)
+            path_policy, canary_policy, _, _ = _security_center_policies(cfg, inspect_only=True)
             print("Custom Canary active quarantine:", canary_policy.canaries.required_window, "characters")
             print("Global sensitivity:", "Adaptive (25%, minimum 16; short values exact)"
                   if canary_policy.sensitivity_percent is None else f"{canary_policy.sensitivity_percent}%")
@@ -22952,6 +22964,7 @@ def _server_command() -> List[str]:
 
 def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
     from jack_agent_connections import discover_agents, run_managed_harness
+    from jack_credential_guard import CredentialSuitabilityError
 
     installation = None
     workspace = None
@@ -22987,6 +23000,10 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
         _save_cli_config(candidate)
         cfg.update(candidate)
         env["JACK_DYNAMIC_REASONING_SESSION"] = _dynamic_reasoning_startup(candidate)
+    except CredentialSuitabilityError:
+        print("Security configuration collides with ordinary model text or protocol; Kernel start refused. "
+              "Replace affected credentials at both ends of their authorized route. Values hidden.")
+        return
     except (RuntimeError, OSError):
         print("Security configuration could not be validated or saved; Kernel start refused.")
         return
