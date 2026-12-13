@@ -1,6 +1,6 @@
 # Agents
 
-This directory corresponds exactly to **3 — Agents** in Jack's launcher. The harness is selected independently under **4 — Harness Launcher**.
+This directory describes **3 — Agents** in the experimental candidate; Inspector is not yet a released Main selection. The harness is selected independently under **4 — Harness Launcher**.
 
 | Menu | Agent | Documentation |
 | --- | --- | --- |
@@ -21,3 +21,5 @@ Listed under Coder's Architect submenu as **Coming Soon**. It cannot currently b
 These are the current launcher selections, including the explicitly disabled Low entry. Historical TAS, Deep Reasoning and Ultra are not separate current selections. The Kernel retains universal runtime and security authority.
 
 This is the documentation entrance for all nine launcher entries. The shared implementation and runtime-consumed Debugger instructions remain at their existing paths. No duplicate implementation or source relocation is introduced.
+
+See [Cognition and Context](../Documentation/COGNITION_AND_CONTEXT.md), [Inspector technical overview](../Documentation/INSPECTOR.md) and [One-Shot Max](../Documentation/DYNAMIC_REASONING.md#one-shot-max) for experimental profiles and their qualification status. The complete development program is tracked in [Release Status](../Documentation/RELEASE_STATUS.md).

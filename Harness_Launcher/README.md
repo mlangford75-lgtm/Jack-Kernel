@@ -11,7 +11,7 @@ Select an independently installed harness, then an existing workspace, then **1 
 
 **Interactive launch contract for every harness:** use the independently installed normal harness, preserve its user configuration, extensions/plugins, MCP, native tool policies and session history, select the workspace, and apply only the session-local settings required to connect to the verified Jack runtime. Do not substitute a clean-test home or disable unrelated capabilities. Isolated test and worker profiles are explicit and separate. Retain Jack credential isolation and document any necessary provider compatibility exceptions.
 
-Codex Desktop, OpenCode, Jan.ai CLI/Desktop and other detected harness integrations remain unqualified; apply this same contract when implementing them. Use the actual bound Jack endpoint and verify runtime identity.
+Codex Desktop, OpenCode, JanAI CLI/Desktop and Odysseus (PewDiePie harness) remain unqualified; apply this same contract when implementing them. See [Compatibility](../Documentation/COMPATIBILITY.md). Use the actual bound Jack endpoint and verify runtime identity.
 
 This is the single documentation entrance for harness integrations. Existing `Pi/` and `Codex/` implementation paths remain unchanged for compatibility and security. There is no second copy of either implementation.
 

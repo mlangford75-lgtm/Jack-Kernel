@@ -1,6 +1,6 @@
 # Current Security Status
 
-**Status date:** December 7, 2026
+**Status date:** December 12, 2026
 **Reviewed integration baseline:** [`d48be98cb7d3654f339ba2a0449342be1db4018b`](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/d48be98cb7d3654f339ba2a0449342be1db4018b)
 **Integration tag:** [`codex-cli-integration-validated-2026-12-07`](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/codex-cli-integration-validated-2026-12-07)
 
@@ -28,7 +28,7 @@ Secured startup requires the core protection composition; the operator can confi
 - [PR #184](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/184): final Windows baseline 2,605 passed / 105 failed; zero new or removed failing identities compared with preceding Main. Connector and native-path contract checks on Windows/Linux/macOS, Phase 9B, Phase 10 and independent Pi bridge checks passed. The secured-candidate CI job was skipped; no pass is claimed for it.
 - PR #184 operator-reported final secured Windows campaign: 440 targeted security tests passed; four inherited wire-prefix assertion failures. In the live Canary threshold case, a 15-character fragment was allowed and a 16-character match hard-interrupted; missing/incorrect API keys were rejected. Explicit NEVER proposals were denied before release and the protected fixture remained intact. An outside-workspace read case was inconclusive. Direct deterministic represented-target authorization results are not end-to-end native executor admission.
 
-CI remains red due to inherited regression debt. The above records do not establish independent certification, exhaustive adversarial coverage, or complete live cross-platform qualification.
+Merged [PR #187](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/187) rationalized tests and CI without production changes. The retained Windows suite passed **1,089 / 1,089** cases at candidate `a30820a` ([CI](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48002152023)); six specialized workflows passed and the branch-specific Audit 4 secured-candidate workflow was skipped. The earlier 105 failures are historical, not current retained-suite status. Reduced coverage is not proof that every historical runtime defect was fixed. See [Release Status](Documentation/RELEASE_STATUS.md). These records do not establish independent certification, exhaustive adversarial coverage, or complete live cross-platform qualification.
 
 ## Harness authority
 
