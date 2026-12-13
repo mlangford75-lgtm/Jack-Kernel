@@ -4,7 +4,22 @@ This is the active engineering governance section for Jack Kernel, not the histo
 
 Start with the permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOPHY.md). It applies to every branch, agent, contributor and build program. It must never be removed during build closure or documentation cleanup.
 
-## Current program
+## Current program — Omni v1.2, Priority 0
+
+**Binding owner directive (December 13, 2026):** Architectural Resilience and Proportional Enforcement is mandatory, highest-priority and release-blocking. Correct the failures discovered from unavailable vision onward before unrelated development or Inspector live qualification. The approved 33-page Omni v1.2 PDF supersedes the previous execution order; the v1.1 obligations and acceptance oracles remain binding. The v1.2 formatted PDF and full text edition have not yet been published in this directory. This index records the active directive, not a replacement whitepaper.
+
+| Package | Priority 0 requirements |
+| --- | --- |
+| A — Universal protocol resilience | R01 unavailable vision; R02 completion-reason semantics; R03 structured outputs and sequential tool restrictions; R04 restricted Responses tool catalogs |
+| B — Accurate command authority | R05 command-specific operand interpretation |
+| C — Durable task continuity | R06 model rediscovery and suspended transactions; R07 orphaned tool evidence and restart continuity |
+| D — Proportional cognitive recovery | R08 Architect handoff; R09 tools-off stage recovery; R10 empty and incomplete generation; R11 tool-free Debugger |
+| E — Security configuration resilience | R12 short-credential/Canary collision resolution without weakening DLP |
+| System-wide closure | R13 inventory all fatal termination, discarded work, rejected continuations and capability restrictions; justify or correct each with evidence |
+
+**Required:** apply the permanent Jack Building Philosophy. Audit findings are investigative input, not implementation authority. Fail closed on unauthorized effects, preserve safe work and evidence without granting unproven authority, normalize legitimate variation, retain stage and budget contracts, and bound recovery without replaying effects. Genuine security exposure containment remains immediate. Within Priority 0, respect kernel/security/universal/agent dependencies. Keep all original Omni work open until disposition; no merge or release without independent qualification and explicit owner approval.
+
+### Retained governing baseline
 
 | Governing document | Scope | State |
 | --- | --- | --- |
