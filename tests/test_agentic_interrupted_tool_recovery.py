@@ -547,7 +547,11 @@ def test_omni_historical_projection_does_not_rewrite_paired_or_opaque_results(
     owned = {**text, "_jack_internal_tool_exchange": True}
     new = {"role": "user", "content": "New task"}
     assert k._historical_unpaired_tool_text([proposal, paired, new]) == {}
-    assert k._historical_unpaired_tool_text([opaque, text, new]) == {}
+    mixed = k._historical_unpaired_tool_text([opaque, text, new])
+    assert opaque["content"][0] in mixed[0]
+    assert text["content"] in mixed[1]
+    unsupported = {**opaque, "content": [{"type": "unknown", "payload": "retain"}]}
+    assert k._historical_unpaired_tool_text([unsupported, text, new]) == {}
     assert k._historical_unpaired_tool_text([owned, new]) == {}
     # One-Shot Max retains only the independent new request.
     assert k._one_shot_initial_history([text, new]) == [new]
@@ -732,3 +736,70 @@ def test_omni_bound_checkpoint_restores_without_replay_or_budget_renewal(monkeyp
         await kernel._retire_pending_tool_resume(state)
         await backend.close()
     asyncio.run(run())
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("vision", [True, False])
+def test_omni_mixed_incomplete_history_projects_data_not_execution(monkeypatch, tmp_path, streamed, vision):
+    k = load(monkeypatch, tmp_path)
+    backend = k.KERNEL.backend
+    backend._supports_vision = vision
+    proposal = {"role": "assistant", "content": "Earlier proposed inspection",
+        "tool_calls": [
+            {"id": "seen", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+            {"id": "missing", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+        ]}
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    returned = {"role": "tool", "tool_call_id": "seen", "content": [
+        {"type": "text", "text": "Observed image description"}, image]}
+    extra = {"role": "tool", "tool_call_id": "extra", "content": "Earlier independent evidence"}
+    fresh = {"role": "user", "content": "Review the earlier observations independently."}
+    history = [{"role": "user", "content": "Old task"}, proposal, returned, extra, fresh]
+    original = copy.deepcopy(history)
+    payload, _ = backend._build_stage_request(
+        model="test-model", messages=history, secondary_system="",
+        profile=k.STAGES["extended_initial"], tools=None, tool_choice="none", streamed=streamed)
+    wire = payload["messages"]
+    assert wire[-1] == fresh
+    assert all(m.get("role") != "tool" and not m.get("tool_calls") for m in wire)
+    assert all(not any(key.startswith("_jack_") for key in m) for m in wire)
+    text = str(wire)
+    for marker in ("Earlier proposed inspection", "Observed image description",
+                   "Earlier independent evidence", "UNVERIFIED HISTORICAL TOOL DATA"):
+        assert marker in text
+    if vision:
+        assert any(isinstance(m.get("content"), list) and image in m["content"]
+                   and m["role"] == "user" for m in wire)
+    else:
+        assert "Image content is unavailable" in text
+        assert image["image_url"]["url"] not in text
+    assert history == original
+    assert k.active_response_target(history)["history_index"] == 4
+    assert k._historical_unpaired_tool_text(history[:-1]) == {}
+
+    # Architect uses the same caller-only historical data, before the actual
+    # task. No historical proposal can appear as its own executable tool call.
+    monkeypatch.setattr(k, "AGENTIC_CODER_MODE", True)
+    planned, _ = backend._build_stage_request(
+        model="test-model", messages=history, secondary_system="",
+        profile=k.STAGES["coder_planner"], tools=None, tool_choice="none", streamed=streamed)
+    pw = planned["messages"]
+    assert fresh["content"] in pw[-1]["content"]
+    assert "Earlier independent evidence" in str(pw)
+    assert all(m.get("role") != "tool" and not m.get("tool_calls") for m in pw)
+    assert (image["image_url"]["url"] in str(pw)) is vision
+    assert history == original
+
+
+def test_omni_historical_missing_duplicate_and_complete_batches(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    call = {"id": "old", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+    proposal = {"role": "assistant", "content": "", "tool_calls": [call]}
+    result = {"role": "tool", "tool_call_id": "old", "content": "exact historical observation"}
+    fresh = {"role": "user", "content": "Independent task"}
+    assert k._historical_unpaired_tool_text([proposal, result, fresh]) == {}
+    assert set(k._historical_unpaired_tool_text([proposal, fresh])) == {0}
+    assert set(k._historical_unpaired_tool_text([proposal, result, result, fresh])) == {0, 1, 2}
+    assert k._historical_unpaired_tool_text([
+        {**proposal, "_jack_internal_tool_exchange": True}, fresh]) == {}
+    assert k._historical_unpaired_tool_text([
+        fresh, proposal, result, result]) == {}
