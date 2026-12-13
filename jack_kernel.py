@@ -4462,6 +4462,14 @@ def _coder_planner_repeated_failed_inspection(
     return False
 
 
+def _stage_recovery_notice_seen(history: List[Dict[str, Any]], stage_key: str, marker: str) -> bool:
+    """Check a host-created recovery marker only within the active stage/turn."""
+    target = active_response_target(history)
+    start = int(target["history_index"]) + 1 if target is not None else 0
+    return any(isinstance(item, dict) and item.get(marker) == stage_key
+               for item in history[start:])
+
+
 def _coder_planner_repeated_inspection_pending(history: List[Dict[str, Any]]) -> bool:
     target = active_response_target(history)
     return bool(target is not None and any(
@@ -13123,6 +13131,26 @@ class JackQwenKernel:
         if isinstance(msg.get("tool_calls"), list):
             msg["tool_calls"] = normalize_tool_calls_for_distribution(msg.get("tool_calls"))
         screened_proposal = _screen_private_tool_recovery(msg["tool_calls"]) if msg.get("tool_calls") else False
+        if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
+                and not msg.get("tool_calls")
+                and choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}):
+            # Backend output exhaustion is incomplete, not a successful frozen A1.
+            raise GenerationBudgetExceeded("output", partial_content=_content_to_text(msg.get("content")),
+                                           usage=dict(usage))
+        if not _content_to_text(msg.get("content")).strip() and not msg.get("tool_calls") and choice.get("finish_reason") == "stop":
+            if not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery"):
+                history.append({"role": "user", "content": _EMPTY_STREAM_RECOVERY_NOTICE,
+                                "_jack_internal_protocol_recovery": True,
+                                "_jack_internal_nonstream_empty_recovery": stage_key})
+                return await self._run_stage(
+                    history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
+                    append=append, same_stage_resume=True,
+                    tool_validation_repair_depth=tool_validation_repair_depth,
+                    tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                )
+            if AGENTIC_CODER_MODE and stage_key == "coder_planner":
+                return _coder_planner_host_handoff_result(history)
+            raise HTTPException(status_code=502, detail=f"Stage {profile.name} returned no answer or tool after bounded recovery.")
         # Tool validation is a universal kernel control, not a cognition-mode
         # feature. Native and Deep Reasoning tool calls require the same schema
         # checks as Agentic, Deep Research, and Code Debugging.
@@ -13132,6 +13160,21 @@ class JackQwenKernel:
         )
         schema_siblings = None
         schema_rejection_errors: List[str] = []
+        if msg.get("tool_calls") and (not profile.allow_tools or not effective_tools or effective_tool_choice == "none"):
+            if not (AGENTIC_CODER_MODE and stage_key == "coder_planner"):
+                if not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_tools_off_recovery"):
+                    history[:] = _tool_recovery_check(
+                        history, msg, ["This stage has no tool authority. No proposed call executed. "
+                                       "Complete the existing stage output contract in text using available evidence."],
+                        stage_key, secondary_system, usage)
+                    history[-1]["_jack_internal_tools_off_recovery"] = stage_key
+                    return await self._run_stage(
+                        history, secondary_system, stage_key, usage, tools=[], tool_choice="none",
+                        append=append, same_stage_resume=True,
+                        tool_validation_repair_depth=tool_validation_repair_depth + 1,
+                        tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                    )
+                raise HTTPException(status_code=502, detail=f"{profile.name}: repeated proposal in tools-off stage")
         if governed_stage and msg.get("tool_calls"):
             if not profile.allow_tools:
                 if AGENTIC_CODER_MODE and stage_key == "coder_planner":
@@ -13186,8 +13229,20 @@ class JackQwenKernel:
         if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
                 and msg.get("tool_calls")
                 and _coder_planner_repeated_failed_inspection(history, msg["tool_calls"])):
-            LOG.warning("Planner repeated a failed read-only inspection; handing authenticated task to Coder")
-            return _coder_planner_host_handoff_result(history, str(msg.get("content") or ""))
+            if _stage_recovery_notice_seen(history, stage_key, "_jack_internal_failed_read_recovery"):
+                LOG.warning("Planner repeated a failed inspection after guidance; handing task to Coder")
+                return _coder_planner_host_handoff_result(history, str(msg.get("content") or ""))
+            history[:] = _tool_recovery_check(
+                history, msg, ["This exact read-only inspection already failed; no duplicate call was executed. "
+                               "Use another authorized inspection with a different target or finish the plan from existing evidence."],
+                stage_key, secondary_system, usage)
+            history[-1]["_jack_internal_failed_read_recovery"] = stage_key
+            return await self._run_stage(
+                history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
+                append=append, same_stage_resume=True,
+                tool_validation_repair_depth=tool_validation_repair_depth + 1,
+                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+            )
 
         if AGENTIC_CODER_MODE and stage_key == "coder_planner" and msg.get("tool_calls"):
             span = _coder_planner_inspection_cycle(history, msg["tool_calls"])
@@ -13281,6 +13336,20 @@ class JackQwenKernel:
                 )
                 msg["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
                 msg["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
+
+        if (_stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery")
+                and msg.get("tool_calls")
+                and _recovery_repeats_completed_mutation(history, msg["tool_calls"], stage_key=stage_key)):
+            history[:] = _tool_recovery_check(
+                history, msg, ["This exact mutation already returned a tool result; do not replay it. "
+                               "Continue with a new authorized operation or finish."],
+                stage_key, secondary_system, usage)
+            return await self._run_stage(
+                history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
+                append=append, same_stage_resume=True,
+                tool_validation_repair_depth=tool_validation_repair_depth + 1,
+                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+            )
 
         # A read-only Inspector can stall on successful multi-call batches.
         # This is operational recovery, not a security interrupt.
@@ -13803,6 +13872,11 @@ class JackQwenKernel:
             "role": "assistant",
             "content": "".join(content_parts),
         }
+        if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
+                and not tool_state and finish_reason in {"length", "max_tokens", "max_output_tokens"}):
+            # Stage-1 content has been streamed as provisional reasoning, not
+            # authoritative output. Return it once with explicit incomplete status.
+            raise GenerationBudgetExceeded("output", partial_content=message["content"], usage=dict(usage))
         if not message["content"] and not reasoning_content_parts and not reasoning_parts and not tool_state:
             if AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"}:
                 # A wholly empty SSE completion has released no model content or
@@ -13938,6 +14012,30 @@ class JackQwenKernel:
         )
         schema_siblings = None
         schema_rejection_errors: List[str] = []
+        if message.get("tool_calls") and (not profile.allow_tools or not effective_tools or effective_tool_choice == "none"):
+            if not (AGENTIC_CODER_MODE and stage_key == "coder_planner"):
+                # Do not concatenate a retry onto already-visible answer bytes.
+                # Stage 1/2 provisional output is not authoritative content.
+                provisional = AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"}
+                if ((not message["content"] or provisional)
+                        and not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_tools_off_recovery")):
+                    history[:] = _tool_recovery_check(
+                        history, message, ["This stage has no tool authority. No proposed call executed. "
+                                           "Complete the existing stage output contract in text using available evidence."],
+                        stage_key, secondary_system, usage)
+                    history[-1]["_jack_internal_tools_off_recovery"] = stage_key
+                    async with contextlib.aclosing(self._run_stage_streamed(
+                        history, secondary_system, stage_key, usage, tools=[], tool_choice="none",
+                        append=append, same_stage_resume=True,
+                        tool_validation_repair_depth=tool_validation_repair_depth + 1,
+                        correction_loop_detector=detector, loop_retry_depth=loop_retry_depth,
+                        empty_stream_retry_depth=empty_stream_retry_depth,
+                        tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+                    )) as retry_packets:
+                        async for packet in retry_packets:
+                            yield packet
+                    return
+                raise HTTPException(status_code=502, detail=f"{profile.name}: tools-off proposal could not be recovered without duplicating output")
         if governed_stage and message.get("tool_calls"):
             if not profile.allow_tools:
                 if AGENTIC_CODER_MODE and stage_key == "coder_planner":
@@ -13999,10 +14097,27 @@ class JackQwenKernel:
         if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
                 and message.get("tool_calls")
                 and _coder_planner_repeated_failed_inspection(history, message["tool_calls"])):
-            LOG.warning("Planner repeated a failed read-only inspection; handing authenticated task to Coder")
-            fallback = _coder_planner_host_handoff_result(history, message["content"])
-            yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}
-            yield {"kind": "result", "data": fallback}
+            if _stage_recovery_notice_seen(history, stage_key, "_jack_internal_failed_read_recovery"):
+                LOG.warning("Planner repeated a failed inspection after guidance; handing task to Coder")
+                fallback = _coder_planner_host_handoff_result(history, message["content"])
+                yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}
+                yield {"kind": "result", "data": fallback}
+                return
+            history[:] = _tool_recovery_check(
+                history, message, ["This exact read-only inspection already failed; no duplicate call was executed. "
+                                   "Use another authorized inspection with a different target or finish the plan from existing evidence."],
+                stage_key, secondary_system, usage)
+            history[-1]["_jack_internal_failed_read_recovery"] = stage_key
+            async with contextlib.aclosing(self._run_stage_streamed(
+                history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
+                append=append, same_stage_resume=True,
+                tool_validation_repair_depth=tool_validation_repair_depth + 1,
+                correction_loop_detector=detector, loop_retry_depth=loop_retry_depth,
+                empty_stream_retry_depth=empty_stream_retry_depth,
+                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
+            )) as retry_packets:
+                async for packet in retry_packets:
+                    yield packet
             return
 
         if AGENTIC_CODER_MODE and stage_key == "coder_planner" and message.get("tool_calls"):
