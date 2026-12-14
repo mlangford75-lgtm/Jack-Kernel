@@ -68,6 +68,12 @@ def test_interrupted_accepted_tool_evidence_is_retryable_and_immutable(
             {"role": "user", "content": "Read the clock source."},
             {"role": "tool", "tool_call_id": call_id, "content": "actual observed source"},
         ]
+        # A matching call ID does not authorize attaching results to a
+        # different explicitly replayed task, even before first acceptance.
+        other_task = [{**messages[0], "content": "A different task."}, messages[1]]
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await k.KERNEL._consume_pending_tool_resume(other_task)
+        assert state.accepted_tool_results is None and not state.in_flight
         original = await k.KERNEL._consume_pending_tool_resume(messages)
         assert original is not None and state.in_flight
         assert len(state.accepted_tool_results) == 1
@@ -99,7 +105,12 @@ def test_interrupted_accepted_tool_evidence_is_retryable_and_immutable(
         assert await k.KERNEL._consume_pending_tool_resume(unknown) is None
         assert state.in_flight is False
 
-        second = await k.KERNEL._consume_pending_tool_resume(messages)
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await k.KERNEL._consume_pending_tool_resume(other_task)
+        assert state.in_flight is False
+        # Result-only native continuation remains valid. The original user
+        # artifact and immutable evidence come from the sealed checkpoint.
+        second = await k.KERNEL._consume_pending_tool_resume(messages[1:])
         assert second is not None and second[0] is state
         assert second[1][0]["content"] == "actual observed source"
         assert state.in_flight is True
