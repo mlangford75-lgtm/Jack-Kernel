@@ -1209,7 +1209,50 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         assert recovered.generation_budget.context is None
         with pytest.raises(k.DynamicAuthorityUnavailable):
             fourth._pending_authority.start_inference(accepted)
+        # An accepted pre-dispatch record also has useful evidence when its
+        # owner is demonstrably absent. Observation must not claim that record.
+        observer = k.JackQwenKernel(kernel.backend, k.CFG)
+        observer._pending_authority._durable = k.DurablePendingStore(
+            path, key, scope, lambda _: True, owner_dead=lambda pid: pid == live_pid + 1)
+        before = path.read_bytes()
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await observer._recover_interrupted_task_evidence(next_messages[:-1])
+        with monkeypatch.context() as probe:
+            probe.setattr(store_os, "getpid", lambda: live_pid + 2)
+            accepted_work = await observer._recover_interrupted_task_evidence(next_messages[:-1])
+        assert accepted_work["generation_authority"] is False
+        assert accepted_work["evidence"][-1]["content"] == "new exact evidence"
+        assert path.read_bytes() == before
+        # A private successor stays process-local. Its publication must
+        # retire the prior executable record, preserving the independently
+        # screened accepted batch even if normal cleanup follows.
+        from jack_phase10_dynamic_authority import _material
+        store = dead._pending_authority._durable
+        dead._pending_authority.start_inference(recovered)
+        private_call = {**call, "id": "private-successor"}
+        private_state = copy.copy(recovered)
+        private_state.resume_id = "private-successor-resume"
+        private_state.history = [*recovered.history, {
+            "role": "assistant", "tool_calls": [private_call],
+            "content": "private successor content"}]
+        private_state.expected_tool_call_ids = (private_call["id"],)
+        private_state.in_flight = False
+        private_state.accepted_tool_results = None
+        private_state.accepted_executor_context = None
+        store._permits = lambda value: "private successor content" not in json.dumps(value)
+        target = k.active_response_target(recovered.history)
+        assert store.publish(_material(private_state, dead._pending_authority._context_type),
+                             predecessor=recovered.resume_id,
+                             predecessor_target_index=int(target["history_index"])) is False
+        assert store.load((private_call["id"],)) is None
+        with pytest.raises(k.DynamicAuthorityUnavailable):
+            store.load((successor_call["id"],))
         await dead._retire_pending_tool_resume(recovered)
+        retained_private = await observer._recover_interrupted_task_evidence(next_messages[:-1])
+        assert retained_private["generation_authority"] is False
+        assert retained_private["evidence"][-1]["content"] == "new exact evidence"
+        assert private_call["id"] not in json.dumps(retained_private)
+        assert "private successor content" not in json.dumps(retained_private)
         await third._retire_pending_tool_resume(resumed)
         await kernel.backend.close()
 
