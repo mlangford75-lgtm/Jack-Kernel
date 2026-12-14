@@ -496,6 +496,24 @@ def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeyp
 
     asyncio.run(exercise())
 
+    if outcome == "backend_rejection":
+        # Failure to record an ordinary memory-stage failure cannot erase
+        # the already authenticated answer or trigger another inference.
+        import sqlite3
+        journal = k._agentic_forensic_journal()
+
+        def unavailable(*_args, **_kwargs):
+            raise sqlite3.OperationalError("simulated journal write outage")
+
+        monkeypatch.setattr(journal, "fail", unavailable)
+        backend.calls = backend.closed = 0
+        asyncio.run(exercise())
+        record = k._AGENTIC_TURN_LIFECYCLES[k._AGENTIC_ACTIVE_TURN.get()] if (
+            k._AGENTIC_ACTIVE_TURN.get() is not None
+        ) else list(k._AGENTIC_TURN_LIFECYCLES.values())[-1]
+        assert record.status == "memory_failed"
+        assert record.failure == "durable_failure_disposition_unavailable"
+
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("finish", ["stop", "length"])

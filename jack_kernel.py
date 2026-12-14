@@ -17450,14 +17450,24 @@ class JackQwenKernel:
         record = _agentic_forensic_turn(history)
         if record is None or not record.frozen_a1_sha256:
             raise ForensicConflict("Flash direct commit requires an authenticated frozen Stage 1")
+        if _sha256_text(frozen_answer) != record.frozen_a1_sha256:
+            raise ForensicConflict("Flash answer differs from owned frozen A1")
         wire = _agentic_flash_completed_response(frozen_answer, record.turn_id)
         publisher = self._committed_wire_publisher(record, frozen_answer, wire, usage)
-        journal = _agentic_forensic_journal()
-        if publisher is None:
-            journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire)
-        else:
-            journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire,
-                                 before_publish=publisher)
+        try:
+            journal = _agentic_forensic_journal()
+            if publisher is None:
+                journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire)
+            else:
+                journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire,
+                                     before_publish=publisher)
+        except (sqlite3.OperationalError, OSError):
+            # A storage outage cannot justify losing the authenticated A1 or
+            # starting another model call. Neither transport can advertise the
+            # unconfirmed Work ID as a successful durable publication.
+            return self._agentic_degraded_result(
+                history, usage, frozen_answer, "Flash journal publication unavailable"
+            )
         record.status = "complete"
         # Optional forensic archiving is strictly post-commit and non-authoritative.
         try:
@@ -17477,8 +17487,13 @@ class JackQwenKernel:
         *, capacity_notice: Optional[str] = None,
     ) -> KernelResult:
         """Preserve exact frozen A1; append only a host-classified capacity notice."""
+        record = _agentic_forensic_turn(history)
+        if (record is not None and record.frozen_a1_sha256
+                and _sha256_text(frozen_stage1_answer) != record.frozen_a1_sha256):
+            raise ForensicConflict("Degraded answer differs from owned frozen A1")
         _discard_agentic_stage1_forensic_snapshot(history)
-        _agentic_forensic_fail_memory(history, reason)
+        if not _agentic_forensic_fail_memory(history, reason):
+            reason += "; durable failure disposition unavailable"
         _coder_preserve_goal_artifact(history)
         try:
             # Preserve host-authenticated tool evidence even when the model's
@@ -19758,7 +19773,8 @@ class JackQwenKernel:
                         completed = self._agentic_degraded_result(
                             history, usage, agentic_frozen_stage1_answer, detail
                         )
-                        yield event({"reasoning_content": "\n" + (completed.reasoning_content or "") + "\n"})
+                    if completed.reasoning_content:
+                        yield event({"reasoning_content": "\n" + completed.reasoning_content + "\n"})
                     if pending_state is not None:
                         await self._retire_pending_tool_resume(pending_state, retain_frozen=True)
                     yield event({"content": completed.content or ""})
@@ -21259,13 +21275,25 @@ def _agentic_forensic_commit(
     record.status = "complete"
 
 
-def _agentic_forensic_fail_memory(history: List[Dict[str, Any]], reason: str) -> None:
+def _agentic_forensic_fail_memory(history: List[Dict[str, Any]], reason: str) -> bool:
     record = _agentic_forensic_turn(history)
     if record is None or not record.frozen_a1_sha256:
-        return
-    _agentic_forensic_journal().fail(
-        record.turn_id, record.stage2_attempt_id or record.stage1_attempt_id, reason
-    )
+        return True
+    confirmed = True
+    try:
+        _agentic_forensic_journal().fail(
+            record.turn_id, record.stage2_attempt_id or record.stage1_attempt_id, reason
+        )
+    except (sqlite3.OperationalError, OSError):
+        # The in-process answer was already frozen. A second storage fault
+        # must not suppress it or make generic request cleanup attempt
+        # retrospective inference again. Do not claim the journal was updated.
+        confirmed = False
+        LOG.warning("Agentic durable memory failure disposition unavailable")
+    if record.status != "complete":
+        record.status = "memory_failed"
+        record.failure = reason if confirmed else "durable_failure_disposition_unavailable"
+    return confirmed
 
 
 def _agentic_forensic_close_request() -> None:
