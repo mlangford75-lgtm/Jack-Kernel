@@ -495,12 +495,32 @@ export default async function (pi) {
   // This is a cooperating-agent safeguard, not an OS sandbox or a claim
   // that arbitrary user commands or malicious extensions are contained.
   if (MANAGED_LOCAL) {
+    // Pi chains input transforms and stops on "handled". The cooperating
+    // control bridge must leave its exact wire marker intact until this
+    // guard has decided, regardless of extension hook order.
+    const unsubscribeGuard = pi.events?.on?.("jack:managed-input-guard-query", request => {
+      request?.claim?.();
+    });
+    pi.on("session_shutdown", () => {
+      if (typeof unsubscribeGuard === "function") unsubscribeGuard();
+    });
     pi.on("input", async (event, ctx) => {
+      let allowed = false;
       if (String(ctx?.model?.provider || "") === PROVIDER_NAME) {
         await syncProvider();
-        if (activeRuntimeBinding && managedProviderReady) return { action: "continue" };
+        allowed = Boolean(activeRuntimeBinding && managedProviderReady);
       }
       const message = "Managed Jack connection unavailable or a different provider is selected. Reconnect or select Jack before submitting a prompt.";
+      let bridgeResult;
+      if (event?.source === "extension") {
+        // Local synchronous host-to-host notification, not a model message.
+        // The bridge alone matches and consumes its privately owned dispatch.
+        pi.events?.emit?.("jack:managed-input-decision", {
+          event, ctx, allowed, reason: allowed ? undefined : message,
+          respond(result) { bridgeResult = result; },
+        });
+      }
+      if (allowed) return bridgeResult ?? { action: "continue" };
       if (ctx?.hasUI) ctx.ui.notify(message, "warning");
       else console.error("[jack-kernel] " + message);
       return { action: "handled" };

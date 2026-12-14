@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -555,10 +556,18 @@ fs.writeFileSync(path.join(runtimeRegistry, "runtime-agentic-01.json"), JSON.str
 }));
 healthRuntimeId = "runtime-agentic-01";
 const managedHandlers = new Map();
+const managedBus = new EventEmitter();
 const managedTools = new Map();
 let selectedTools = ["read", "bash"];
 const metadataName = "mcp__jack_inspector__file_metadata";
 const managedPi = {
+  events: {
+    on(name, fn) {
+      managedBus.on(name, fn);
+      return () => managedBus.off(name, fn);
+    },
+    emit(name, payload) { managedBus.emit(name, payload); },
+  },
   getActiveTools: () => [...selectedTools],
   getAllTools: () => [...["read", "ls", "find", "grep", "bash"].map(name => ({
     name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
@@ -591,6 +600,89 @@ managedMetadata = false;
 for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
 assert(!selectedTools.includes(metadataName));
 await assert.rejects(() => definition.execute("stale", {path: "clock.html"}, undefined, undefined, managedCtx));
+// Integrate the actual two Jack extensions and exercise Pi's documented
+// transform chaining/handled short-circuit in both input hook orders.
+const bridgeModule = path.join(tempHome, "pi-control-bridge.mjs");
+fs.copyFileSync(path.join(root, "Pi", "pi-control-bridge.ts"), bridgeModule);
+const bridgeRegistry = path.join(tempHome, "managed-bridge-registry");
+process.env.JACK_PI_CONTROL_PORT = "0";
+process.env.JACK_PI_CONTROL_TOKEN = "managed-settlement-test";
+process.env.JACK_PI_CONTROL_REGISTRY_DIR = bridgeRegistry;
+const sent = [];
+managedPi.registerCommand = () => {};
+managedPi.sendUserMessage = content => sent.push(content);
+const { default: installBridge } = await import(pathToFileURL(bridgeModule).href);
+await installBridge(managedPi);
+async function emitManaged(name, event, ctx = managedCtx) {
+  for (const fn of managedHandlers.get(name) || []) await fn(event, ctx);
+}
+async function inputManaged(event, ctx, reversed) {
+  let current = event;
+  let transformed;
+  const hooks = [...managedHandlers.get("input")];
+  if (reversed) hooks.reverse();
+  for (const fn of hooks) {
+    const result = await fn(current, ctx);
+    if (result?.action === "handled") return result;
+    if (result?.action === "transform") {
+      transformed = result;
+      current = {...current, text: result.text};
+    }
+  }
+  return transformed ?? {action: "continue"};
+}
+const idleCtx = {...managedCtx, isIdle: () => true};
+await emitManaged("session_start", {}, idleCtx);
+const manifestFile = fs.readdirSync(bridgeRegistry).find(name => name.endsWith(".json"));
+const manifest = JSON.parse(fs.readFileSync(path.join(bridgeRegistry, manifestFile), "utf8"));
+const bridgeRoot = "http://127.0.0.1:" + manifest.actual_port;
+const bridgeHeaders = {Authorization: "Bearer managed-settlement-test", "Content-Type": "application/json"};
+async function submit(prompt) {
+  const reply = await fetch(bridgeRoot + "/v1/tasks", {
+    method: "POST", headers: bridgeHeaders, body: JSON.stringify({prompt})
+  });
+  assert.equal(reply.status, 202);
+  return reply.json();
+}
+async function bridgeStatus() {
+  return (await fetch(bridgeRoot + "/v1/status", {headers: bridgeHeaders})).json();
+}
+try {
+  for (const reversed of [false, true]) {
+    const task = await submit("reject managed dispatch");
+    const wire = sent.at(-1);
+    const wrong = {...idleCtx, model: {provider: "other"}};
+    // A different input is not the bridge's dispatch.
+    assert.equal((await inputManaged({source: "interactive", text: "reject managed dispatch"}, wrong, reversed)).action, "handled");
+    assert.equal((await bridgeStatus()).status, "queued");
+    assert.equal((await inputManaged({source: "extension", text: wire}, wrong, reversed)).action, "handled");
+    const rejected = await bridgeStatus();
+    assert.equal(rejected.id, task.id);
+    assert.equal(rejected.status, "failed");
+    assert.equal(rejected.runOpen, false);
+    assert.equal(rejected.runEpoch, null);
+    assert.ok(rejected.runId && rejected.settledAt);
+    assert.match(rejected.error, /Managed Jack connection unavailable/);
+
+    const next = await submit("continue independent work");
+    const accepted = await inputManaged({source: "extension", text: sent.at(-1)}, idleCtx, reversed);
+    assert.deepEqual(accepted, {action: "transform", text: "continue independent work"});
+    await emitManaged("before_agent_start", {prompt: accepted.text}, managedCtx);
+    await emitManaged("agent_start", {}, managedCtx);
+    await emitManaged("message_end", {message: {role: "assistant", content: "done", stopReason: "stop"}}, managedCtx);
+    await emitManaged("agent_end", {}, managedCtx);
+    await emitManaged("agent_settled", {}, idleCtx);
+    const completed = await bridgeStatus();
+    assert.equal(completed.id, next.id);
+    assert.equal(completed.status, "completed");
+    assert.ok(completed.settledAt);
+  }
+} finally {
+  await emitManaged("session_shutdown", {}, idleCtx);
+  delete process.env.JACK_PI_CONTROL_PORT;
+  delete process.env.JACK_PI_CONTROL_TOKEN;
+  delete process.env.JACK_PI_CONTROL_REGISTRY_DIR;
+}
 delete process.env.JACK_PI_MANAGED_LOCAL;
 delete process.env.JACK_PI_EXPECTED_LANE_ID;
 delete process.env.JACK_PI_JACK_TOKEN;
