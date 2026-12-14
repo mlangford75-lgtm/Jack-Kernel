@@ -173,6 +173,56 @@ def test_agentic_stage1_retry_changes_attempt_not_turn(monkeypatch, tmp_path):
     assert statuses.count("stage1_active") == 2
     assert "stage1_failed" in statuses
 
+    async def durable_retry():
+        from cryptography.fernet import Fernet
+
+        backend = FakeBackend([repeated_reasoning(), "useful reasoning"])
+        kernel = k.JackQwenKernel(backend, k.CFG)
+        monkeypatch.setattr(k, "KERNEL", kernel)
+        path = tmp_path / "loop-owner.sqlite3"
+        key = Fernet.generate_key().decode("ascii")
+        scope = b"loop-owner"
+        kernel._pending_authority._durable = k.DurablePendingStore(
+            path, key, scope, lambda _: True)
+        history = [{"role": "user", "content": "Inspect the clock source."}]
+        turn = k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "durable-loop-owner", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={}, tools=None, tool_choice="auto",
+            data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}]})
+        state = kernel._pending_tool_resumes[call["id"]]
+        original_attempt = state.durable_owner_attempt
+        assert original_attempt
+        messages = [
+            {"role": "user", "content": "Inspect the clock source."},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": call["id"], "content": "verified clock source"},
+        ]
+        stream = kernel.stream({"messages": messages, "stream": True})
+        try:
+            while True:
+                chunk = await asyncio.wait_for(anext(stream), timeout=3)
+                if b"END STAGE 1" in chunk:
+                    break
+        finally:
+            await stream.aclose()
+        assert backend.calls == 2
+        assert state.durable_owner_attempt != original_attempt
+        assert state.frozen_stage1_answer == "completed"
+        row = k._agentic_forensic_journal().get(turn)
+        assert row["stage1_attempt"] == state.durable_owner_attempt
+        receiver = k.JackQwenKernel(backend, k.CFG)
+        receiver._pending_authority._durable = k.DurablePendingStore(
+            path, key, scope, lambda _: True)
+        material = receiver._pending_authority._durable.load([call["id"]])
+        assert material["durable_owner_attempt"] == row["stage1_attempt"]
+        assert material["frozen_stage1_answer"] == "completed"
+        assert material["results"][0]["content"] == "verified clock source"
+
+    asyncio.run(durable_retry())
 
 
 def test_visible_output_loop_does_not_concatenate_retried_answers(monkeypatch, tmp_path):
