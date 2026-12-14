@@ -4487,13 +4487,13 @@ def _inspector_stalled_inspection_history(history, message, span):
 def _coder_planner_failed_inspection_key(
     history: List[Dict[str, Any]], candidate_calls: Any
 ) -> Optional[str]:
-    """Identify the latest matching, failed inspection, not any historical failure.
+    """Recognize a repeated stable failure, not a single unsuccessful read.
 
-    An exact action signature, not model text or tool-call ID, establishes
-    identity. Only failures returned by a tool in this authenticated Planner
-    turn count. No other tool, Coder stage, successful inspection, or new
-    argument set is restricted. Recognize both full tool exchanges and compact
-    host receipts so pruning cannot reset the failure boundary.
+    Only consecutive, positively paired singleton inspections with the same
+    represented call and returned failure bytes justify this narrow recovery
+    intervention. A different observation, changed failure, ambiguous batch,
+    or legacy receipt without ordering evidence leaves ordinary read-only
+    admission and the shared bounded recovery contract intact.
     """
     if not isinstance(candidate_calls, list) or len(candidate_calls) != 1:
         return None
@@ -4504,57 +4504,65 @@ def _coder_planner_failed_inspection_key(
     target = active_response_target(history)
     if target is None:
         return None
-    pending: Dict[str, Tuple[str, str, bool]] = {}
-    latest_failure = None
 
-    def failure_key(call_id: Any) -> str:
-        # Call identity binds the recovery allowance to one observed failure,
-        # rather than exhausting every later, unrelated read in the stage.
-        # Compacted receipts retain the same call ID and action signature.
-        return _sha256_text(json.dumps([signature, call_id], ensure_ascii=True))
+    pending_id = None
+    prior = None
+    repeated_key = None
+
+    def observe(call_id, action, failed, result_hash):
+        nonlocal prior, repeated_key
+        if (action != signature or not failed or not isinstance(call_id, str)
+                or not call_id or not isinstance(result_hash, str) or not result_hash):
+            prior = repeated_key = None
+            return
+        if prior is not None and prior[0] != call_id and prior[1] == result_hash:
+            repeated_key = _sha256_text(json.dumps([signature, call_id], ensure_ascii=True))
+        else:
+            repeated_key = None
+        prior = (call_id, result_hash)
+
     for item in history[int(target["history_index"]) + 1:]:
         if not isinstance(item, dict):
             continue
         if item.get("_jack_stage_key") not in {None, "coder_planner"}:
             continue
         if item.get("_jack_tool_evidence_receipt"):
-            previous = item.get("_jack_tool_action_signature")
-            if previous is None or tuple(previous) != signature:
+            if pending_id is not None or item.get("_jack_tool_singleton_exchange") is not True:
+                pending_id = prior = repeated_key = None
                 continue
-            if (item.get("_jack_tool_outcome") == TOOL_FAILED
-                    or item.get("_jack_tool_status") == "FAILED"):
-                latest_failure = failure_key(item.get("_jack_tool_call_id"))
-            else:
-                latest_failure = None
+            previous = item.get("_jack_tool_action_signature")
+            observe(item.get("_jack_tool_call_id"),
+                    tuple(previous) if isinstance(previous, (list, tuple)) else None,
+                    _host_reported_tool_status(item) == TOOL_FAILED,
+                    item.get("_jack_tool_result_sha256"))
             continue
         if not item.get("_jack_internal_tool_exchange"):
             continue
         if item.get("role") == "assistant":
-            for call in item.get("tool_calls") or []:
-                if not isinstance(call, dict):
-                    continue
-                call_id = call.get("id")
-                previous = _agentic_tool_action_signature(call)
-                if isinstance(call_id, str) and previous is not None:
-                    pending[call_id] = previous
+            calls = item.get("tool_calls")
+            if (pending_id is not None or not isinstance(calls, list) or len(calls) != 1
+                    or not isinstance(calls[0], dict)
+                    or _agentic_tool_action_signature(calls[0]) != signature):
+                pending_id = prior = repeated_key = None
+                continue
+            pending_id = calls[0].get("id")
+            if not isinstance(pending_id, str) or not pending_id:
+                pending_id = prior = repeated_key = None
         elif item.get("role") == "tool":
-            previous = pending.pop(item.get("tool_call_id"), None)
-            if previous != signature:
+            if pending_id is None or item.get("tool_call_id") != pending_id:
+                pending_id = prior = repeated_key = None
                 continue
             outcome = item.get("_jack_tool_outcome") or reported_tool_outcome(item)
-            # Pi sometimes returns bare ENOENT text without structured
-            # status. Treat only an unambiguous read error as a failed read,
-            # never an arbitrary tool output containing the word ENOENT.
-            content = _content_to_text(item.get("content")).lstrip()
-            missing_read = signature[0] == "read" and content.startswith(
+            content = _content_to_text(item.get("content"))
+            missing_read = signature[0] == "read" and content.lstrip().startswith(
                 ("ENOENT:", "EISDIR:", "ENOTDIR:")
             )
-            if (outcome == TOOL_FAILED or item.get("_jack_internal_tool_failed")
-                    or missing_read):
-                latest_failure = failure_key(item.get("tool_call_id"))
-            else:
-                latest_failure = None
-    return latest_failure
+            observe(pending_id, signature,
+                    outcome == TOOL_FAILED or bool(item.get("_jack_internal_tool_failed"))
+                    or (outcome != TOOL_SUCCESS and missing_read),
+                    _sha256_text(content))
+            pending_id = None
+    return repeated_key if pending_id is None else None
 
 
 def _coder_planner_repeated_failed_inspection(
@@ -14545,7 +14553,7 @@ class JackQwenKernel:
                 LOG.warning("Planner repeated a failed inspection after guidance; handing task to Coder")
                 return _coder_planner_host_handoff_result(history, str(msg.get("content") or ""))
             history[:] = _tool_recovery_check(
-                history, msg, ["This exact read-only inspection already failed; no duplicate call was executed. "
+                history, msg, ["This exact read-only inspection repeatedly returned the same failure; no duplicate call was executed. "
                                "Use another authorized inspection with a different target or finish the plan from existing evidence."],
                 stage_key, secondary_system, usage)
             history[-1]["_jack_internal_failed_read_recovery"] = failed_inspection_key
@@ -15498,7 +15506,7 @@ class JackQwenKernel:
                 yield {"kind": "result", "data": fallback}
                 return
             history[:] = _tool_recovery_check(
-                history, message, ["This exact read-only inspection already failed; no duplicate call was executed. "
+                history, message, ["This exact read-only inspection repeatedly returned the same failure; no duplicate call was executed. "
                                    "Use another authorized inspection with a different target or finish the plan from existing evidence."],
                 stage_key, secondary_system, usage)
             history[-1]["_jack_internal_failed_read_recovery"] = failed_inspection_key
