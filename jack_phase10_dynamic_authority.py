@@ -348,12 +348,45 @@ class DurablePendingStore:
                 "frozen_stage1_answer", "frozen_stage1_history",
                 "frozen_stage1_usage")},
                 "terminal_answer": state.get("terminal_answer") if record["status"] == "retired_terminal" else None,
+                "incomplete_handoff": state.get("incomplete_handoff") if record["status"] == "retired_incomplete" else None,
                 "_evidence_disposition": (
                     "retired_successor_published" if record["status"] == "retired_successor"
                     else "retired_native_terminal" if record["status"] == "retired_terminal"
                     else "retired_incomplete_evidence" if record["status"] == "retired_incomplete"
                     else "retired_frozen_answer" if retired else "interrupted_owner_absent")}
 
+
+    def attach_incomplete_handoff(self, resume, stage1_attempt, wire, host_report):
+        """Attach screened H to an already retired owned evidence record.
+
+        No new locator, generation grant, or replacement of existing H.
+        """
+        if (type(wire) is not str or not wire.strip() or type(host_report) is not str
+                or not wire.startswith(host_report)):
+            raise DynamicAuthorityUnavailable("invalid incomplete handoff evidence")
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                return False
+            record = self._open(resume, row[0])
+            state = record["state"]
+            if (record["boot"] != self._boot or record["status"] != "retired_incomplete"
+                    or record["created"] < time.time() - 6 * 60 * 60
+                    or state is None or state["results"] is None
+                    or not stage1_attempt or state.get("durable_owner_attempt") != stage1_attempt):
+                return False
+            handoff = {"content": wire, "host_report_chars": len(host_report)}
+            prior = state.get("incomplete_handoff")
+            if prior is not None:
+                return prior == handoff
+            candidate = {**state, "incomplete_handoff": handoff}
+            if not self._permits(candidate):
+                return False
+            record["state"] = candidate
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+            return True
 
     def claim(self, resume, material, *, new_accept, transfer_from=None):
         state = json.loads(material.decode("utf-8", "surrogatepass"))

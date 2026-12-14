@@ -7513,7 +7513,8 @@ def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
     if not advisory:
         return advisory
     if AGENTIC_MODE and stage_key == "extended_reflection":
-        return advisory + " Preserve the memory-only contract; do not attempt tools or answer the task."
+        # The tools-off retrospective stage retains its own established contract.
+        return advisory
     if AGENTIC_CODER_MODE and stage_key == "coder_planner":
         return advisory + (
             " Architect: remain read-only. Record consequential findings and unresolved "
@@ -16672,6 +16673,11 @@ class JackQwenKernel:
                 result["terminal_finish_reason"] = terminal["finish_reason"]
                 result["recorded_terminal_usage"] = terminal["usage"]
                 result["client_delivery"] = "unknown"
+            handoff = material.get("incomplete_handoff")
+            if material["_evidence_disposition"] == "retired_incomplete_evidence" and handoff is not None:
+                result["incomplete_handoff"] = handoff["content"]
+                result["handoff_host_report_chars"] = handoff["host_report_chars"]
+                result["client_delivery"] = "unknown"
             if material["_evidence_disposition"] == "retired_successor_published":
                 result["successor_delivery"] = "unknown"
                 result["successor_execution"] = "unknown"
@@ -18487,10 +18493,28 @@ class JackQwenKernel:
             return
         if not _diagnostic_archive_allowed({"handoff": wire, "host_report": host_report}):
             return
+        # Publish eligible retained H before the journal fingerprint, using
+        # the already retired checkpoint and exact Stage-1 owner. A storage
+        # limitation must not erase a useful caller-visible handoff.
+        pending = _TOOL_RECOVERY_PENDING.get()
+        store = self._pending_authority._durable
+
+        def persist_handoff():
+            if (store is None or pending is None or pending.in_flight
+                    or _agentic_forensic_turn(pending.history) is not record
+                    or pending.durable_owner_attempt != record.stage1_attempt_id):
+                return
+            try:
+                store.attach_incomplete_handoff(
+                    pending.resume_id, record.stage1_attempt_id, wire, host_report)
+            except DynamicAuthorityUnavailable:
+                LOG.warning("Durable incomplete handoff retention unavailable")
+
         try:
             _agentic_forensic_journal().commit_incomplete_handoff(
                 record.turn_id, record.stage2_attempt_id or record.stage1_attempt_id,
                 record.user_request.sha256, wire, host_report,
+                before_publish=persist_handoff,
             )
         except (ForensicConflict, sqlite3.Error, OSError, UnicodeError):
             LOG.warning("Incomplete handoff authentication unavailable; preserving unverified output")

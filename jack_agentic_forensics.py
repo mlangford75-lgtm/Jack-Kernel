@@ -363,7 +363,8 @@ class AgenticForensicJournal:
             )
             self._event(db, turn_id, attempt, state)
 
-    def commit_incomplete_handoff(self, turn_id, attempt, request_hash, wire, host_report):
+    def commit_incomplete_handoff(self, turn_id, attempt, request_hash, wire, host_report,
+                                  *, before_publish=None):
         """Bind exact incomplete text to its failed owned attempt, not to success.
         The journal stores fingerprints, never raw handoff or tool contents.
         """
@@ -378,6 +379,8 @@ class AgenticForensicJournal:
                         and old["request_sha256"] == request_hash
                         and attempt == (old["stage2_attempt"] or old["stage1_attempt"]),
                         "incomplete handoff requires its failed owned attempt")
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='incomplete_handoff',wire_sha256=?,tool_sha256=?,"
                 "receipt_chars=?,answer_chars=?,updated=? WHERE turn_id=?",

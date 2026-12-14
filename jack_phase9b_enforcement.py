@@ -687,7 +687,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         if getattr(jk.KERNEL._pending_authority, "_durable", None) is not None:
             guard.register_holder(name="pending-durable-holder", owner=jk.KERNEL._pending_authority,
                                   attribute="_durable", scope="authority")
-            for method in ("publish", "load", "load_interrupted_evidence", "_exact_record",
+            for method in ("publish", "load", "load_interrupted_evidence", "attach_incomplete_handoff", "_exact_record",
                            "_interrupted_owner_absent", "_abrupt_conventional_retry",
                            "mark", "_seal", "_open", "_transaction", "_locator"):
                 guard.register(name="pending-durable-" + method, owner=dynamic.DurablePendingStore,
@@ -696,6 +696,8 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
                            attribute="_restore_durable_tool_resume", scope="model")
             guard.register(name="pending-durable-evidence", owner=jk.KERNEL,
                            attribute="_recover_interrupted_task_evidence", scope="model")
+            guard.register(name="pending-incomplete-handoff-publish", owner=jk.KERNEL,
+                           attribute="_publish_incomplete_handoff", scope="model")
             guard.register(name="pending-durable-corroboration", owner=jk.KERNEL,
                            attribute="_corroborate_durable_frontier", scope="model")
         for name, owner, attr in (
