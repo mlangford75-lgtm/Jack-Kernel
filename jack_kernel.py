@@ -6199,7 +6199,9 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
         if not call_id:
             continue
         meta = metadata.get(call_id, {})
-        tool_name = str(item.get("name") or meta.get("tool") or "UNKNOWN").strip() or "UNKNOWN"
+        # The caller's reported name is not the admitted callable identity.
+        # A compact receipt must not let a result rename a released operation.
+        tool_name = str(meta.get("tool") or item.get("name") or "UNKNOWN").strip() or "UNKNOWN"
         result_text = _content_to_text(item.get("content"))
         result_sha256 = _sha256_text(result_text)
         result_bytes = len(result_text.encode("utf-8"))
@@ -16763,10 +16765,6 @@ class JackQwenKernel:
 
         matched_messages = list(copy.deepcopy(state.accepted_tool_results))
         executor = state.accepted_executor_context
-        for item in matched_messages:
-            item["_jack_recovery_effect"] = _recovery_tool_effect(
-                admitted_calls.get(item["tool_call_id"]), historical=True,
-                executor_context=executor)
         if executor is not None and executor.cwd:
             for item in matched_messages:
                 item["_jack_executor_reported_cwd"] = executor.cwd
@@ -16796,7 +16794,22 @@ class JackQwenKernel:
             return copy.deepcopy(state.frozen_stage1_history)
         _tool_recovery_record_results(state, tool_messages, tracker=tracker)
         history = copy.deepcopy(state.history)
-        history.extend(tool_messages)
+        # Recovery classification belongs to the canonical working history, not
+        # the accepted result transport contract. Derive it from the sealed
+        # released calls and original accepted executor, never the caller's name
+        # or a replacement receiving model/executor.
+        admitted_calls = {
+            call.get("id"): call
+            for entry in state.history if isinstance(entry, dict)
+            for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
+            and call.get("id") in state.expected_tool_call_ids
+        }
+        history.extend({
+            **item,
+            "_jack_recovery_effect": _recovery_tool_effect(
+                admitted_calls.get(item.get("tool_call_id")), historical=True,
+                executor_context=state.accepted_executor_context),
+        } for item in tool_messages)
         if state.interrupted_inference:
             history.append({"role": "user",
                 "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"

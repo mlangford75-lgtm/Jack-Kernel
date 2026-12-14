@@ -147,6 +147,18 @@ def test_recovery_duplicate_mutation_guard_is_surgical(monkeypatch, tmp_path):
     differently_cased = _call("mcp__external__Operation", {"value": "x"}, "case")
     assert not k._recovery_repeats_completed_mutation(
         history, [differently_cased], stage_key="extended_initial")
+    # Compact evidence must preserve the exact admitted callable even when
+    # the returned result supplies a different (case-sensitive) tool name.
+    receipts = k._tool_evidence_receipts_from_group([
+        history[1], history[2],
+        {**history[3], "name": "mcp__external__Operation"},
+    ])
+    compact = [history[0], *receipts, history[-1]]
+    assert receipts[-1]["_jack_tool_name"] == "mcp__external__operation"
+    assert k._recovery_repeats_completed_mutation(
+        compact, [repeat_opaque], stage_key="extended_initial")
+    assert not k._recovery_repeats_completed_mutation(
+        compact, [differently_cased], stage_key="extended_initial")
     # A request's executor shell dialect is not a custom tool contract.
     context_token = k._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(SimpleNamespace(command_dialect="bash"))
     try:

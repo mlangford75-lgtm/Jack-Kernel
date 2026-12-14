@@ -794,6 +794,12 @@ def test_omni_checkpoint_accepts_evidence_across_receivers_without_replay_or_bud
         assert state.generation_budget is ledger
         assert state.usage == {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
         assert matched == list(evidence)
+        working = kernel._pending_tool_resume_history(resumed, matched)
+        observed = next(item for item in working
+                        if item.get("tool_call_id") == call["id"])
+        assert observed["_jack_recovery_effect"] == "READ"
+        assert matched == list(evidence)
+        assert state.accepted_tool_results == evidence
         await kernel._retire_pending_tool_resume(state)
         await backend.close()
     asyncio.run(run())
