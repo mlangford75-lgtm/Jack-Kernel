@@ -216,7 +216,7 @@ class DurablePendingStore:
         record = json.loads(self._cipher.decrypt(sealed))
         if (record["scope"] != self._scope or record["resume"] != resume
                 or record["status"] not in {"awaiting", "accepted", "claimed", "frozen",
-                                            "retired", "retired_evidence", "interrupted"}):
+                                            "retired", "retired_evidence", "retired_successor", "interrupted"}):
             raise ValueError("durable owner or state mismatch")
         _ids(tuple(record["expected"]))
         _ids(tuple(record["withheld"]))
@@ -224,7 +224,7 @@ class DurablePendingStore:
             raise ValueError("durable call overlap")
         return record
 
-    def publish(self, material, *, predecessor=None):
+    def publish(self, material, *, predecessor=None, predecessor_target_index=None):
         state = json.loads(material.decode("utf-8", "surrogatepass"))
         if not self._permits(state):
             return False
@@ -263,10 +263,25 @@ class DurablePendingStore:
                            [(self._locator(call), record["resume"])
                             for call in record["expected"] + record["withheld"]])
             if prior_record is not None:
-                # The successor and retirement share one SQLite commit. A
-                # process loss cannot leave two executable frontiers.
+                # The successor and execution retirement share one SQLite
+                # commit. The prior locator may still recover its accepted
+                # batch if the caller never received the successor proposal.
+                # Do not retain a second full transcript or expose the new
+                # executable call through an evidence-only endpoint.
+                prior_state = prior_record["state"]
                 prior_record["status"] = "retired"
                 prior_record["state"] = None
+                if (type(predecessor_target_index) is int
+                        and 0 <= predecessor_target_index < len(prior_state["history"])):
+                    target = prior_state["history"][predecessor_target_index]
+                    if isinstance(target, dict) and target.get("role") == "user":
+                        evidence = {field: prior_state[field] for field in (
+                            "calls", "results", "stage", "usage")}
+                        evidence.update(history=[target], frozen_stage1_answer=None,
+                                        frozen_stage1_history=None, frozen_stage1_usage=None)
+                        if self._permits(evidence):
+                            prior_record["status"] = "retired_successor"
+                            prior_record["state"] = evidence
                 db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                            (self._seal(prior_record), predecessor))
         return True
@@ -309,14 +324,15 @@ class DurablePendingStore:
 
         Never register, claim, settle, change boot ownership or reopen the
         generation ledger here. The ordinary load/claim fence is unchanged.
-        Only a complete exact frontier of a demonstrably absent owner can
-        retrieve a still-retained claimed record. Retired records are excluded.
+        A complete exact frontier can retrieve a still-retained record of a
+        demonstrably absent owner, or an explicitly evidence-only retirement.
+        The successor's delivery and execution status are not inferred.
         """
         with self._transaction() as db:
             record = self._exact_record(db, ids)
             if record is None:
                 return None
-            retired = record["status"] == "retired_evidence"
+            retired = record["status"] in {"retired_evidence", "retired_successor"}
             if not retired and not self._interrupted_owner_absent(record):
                 raise ValueError("interrupted evidence unavailable")
             state = record["state"]
@@ -329,8 +345,9 @@ class DurablePendingStore:
                 "history", "calls", "results", "stage", "usage",
                 "frozen_stage1_answer", "frozen_stage1_history",
                 "frozen_stage1_usage")},
-                "_evidence_disposition": ("retired_frozen_answer" if retired
-                                          else "interrupted_owner_absent")}
+                "_evidence_disposition": (
+                    "retired_successor_published" if record["status"] == "retired_successor"
+                    else "retired_frozen_answer" if retired else "interrupted_owner_absent")}
 
 
     def claim(self, resume, material, *, new_accept, transfer_from=None):
@@ -484,7 +501,7 @@ class DurablePendingStore:
             # Only an explicit answer-completion retirement may retain the
             # already sealed A1. Generic retirement (expiry, authority loss,
             # successor handoff) never grants a new retention entitlement.
-            if status == "retired" and record["status"] == "retired_evidence":
+            if status == "retired" and record["status"] in {"retired_evidence", "retired_successor"}:
                 return
             state = record["state"]
             if (status == "retired" and retain_frozen
@@ -543,7 +560,8 @@ class PendingAuthority:
         except Exception:
             raise DynamicAuthorityUnavailable("pending authority unavailable") from None
 
-    def register(self, state, *, durable=False, restored=False, predecessor=None):
+    def register(self, state, *, durable=False, restored=False, predecessor=None,
+                 predecessor_target_index=None):
         self._verify_index()
         expected, withheld = _ids(state.expected_tool_call_ids), _ids(state.withheld_tool_call_ids)
         if id(state) in self._entries or any(e.resume_id == state.resume_id or
@@ -563,7 +581,9 @@ class PendingAuthority:
                         raise DynamicAuthorityUnavailable("durable predecessor not accepted")
                     predecessor_id = prior.resume_id
                 durable = self._durable.publish(
-                    _material(state, self._context_type), predecessor=predecessor_id)
+                    _material(state, self._context_type), predecessor=predecessor_id,
+                    predecessor_target_index=(predecessor_target_index
+                                              if predecessor_id is not None else None))
         entry = _Entry(state, state.resume_id, expected, withheld,
                        state.created_at, state.in_flight, digest, durable=durable)
         self._replace_index({**self._entries, id(state): entry})

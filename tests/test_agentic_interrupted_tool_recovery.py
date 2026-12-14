@@ -1167,6 +1167,18 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
             assert material["history"][-2]["content"] == "exact returned source"
             assert material["calls"][successor_call["id"]] == successor_call
             await fourth._retire_pending_tool_resume(fourth_state)
+            # Recover by the last frontier the caller actually received, not
+            # the successor whose delivery is ambiguous. No executable call
+            # or full prior reasoning transcript is projected.
+            retained = await fifth._recover_interrupted_task_evidence(messages[:-1])
+            assert retained["disposition"] == "retired_successor_published"
+            assert retained["generation_authority"] is False
+            assert retained["successor_delivery"] == retained["successor_execution"] == "unknown"
+            assert retained["evidence_scope"] == "accepted_predecessor_batch"
+            assert retained["evidence"] == recovered_work["evidence"]
+            assert successor_call["id"] not in json.dumps(retained)
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fifth._consume_pending_tool_resume(messages)
         # A conventional attempt is interrupted after dispatch. A different
         # boot ID alone is insufficient to recover a claimed frontier.
         next_messages = [*messages, {"role": "assistant", "content": "",

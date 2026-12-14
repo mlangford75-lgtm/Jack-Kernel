@@ -16336,9 +16336,12 @@ class JackQwenKernel:
             predecessor = (request_owner.get("state") if request_owner is not None
                            and request_owner["kernel"] is self
                            and request_owner["task"] is asyncio.current_task() else None)
+            predecessor = predecessor if isinstance(predecessor, PendingToolResume) else None
+            prior_target = active_response_target(predecessor.history) if predecessor is not None else None
             self._pending_authority.register(
-                state, durable=durable,
-                predecessor=predecessor if isinstance(predecessor, PendingToolResume) else None)
+                state, durable=durable, predecessor=predecessor,
+                predecessor_target_index=(int(prior_target["history_index"])
+                                          if prior_target is not None else None))
             for call_id in call_ids:
                 self._pending_tool_resumes[call_id] = state
         LOG.info(
@@ -16553,6 +16556,10 @@ class JackQwenKernel:
             if frozen is not None:
                 result["frozen_answer"] = frozen
                 result["recorded_frozen_usage"] = material["frozen_stage1_usage"]
+            if material["_evidence_disposition"] == "retired_successor_published":
+                result["successor_delivery"] = "unknown"
+                result["successor_execution"] = "unknown"
+                result["evidence_scope"] = "accepted_predecessor_batch"
             return result
 
     def _restore_durable_tool_resume(self, messages, ids):
