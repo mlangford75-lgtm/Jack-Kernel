@@ -1067,7 +1067,47 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
             await replacement._retire_pending_tool_resume(state)
             # Stale cleanup cannot erase the current boot's record.
             third._pending_authority.start_inference(resumed)
+            # Simulate a settled, independently metered attempt. The next
+            # boot must retain these exact counters and nominal limits.
+            meter = resumed.generation_budget
+            meter.stage_key = "extended_initial"
+            meter.thinking = True
+            meter.context = 100
+            meter.model = "qualified-model"
+            meter.reasoning_limit = 99
+            meter.output_limit = 110
+            meter.logical_limit = 200
+            meter._policy_resolved = True
+            meter._extended_controls_prepared = True
+            meter._identity = k.QualificationIdentity(
+                "endpoint", "transport", "build", "runtime", "qualified-model",
+                "template", "configuration", 100)
+            meter.accounting.begin()
+            meter.accounting.reconcile({"completion_tokens": 7,
+                "completion_tokens_details": {"reasoning_tokens": 3}})
+        k._AGENTIC_TURN_LIFECYCLES.clear()
+        fourth_state, fourth_evidence = await fourth._consume_pending_tool_resume(messages)
+        assert fourth_evidence == matched
+        restored_meter = fourth_state.generation_budget
+        assert restored_meter.accounting.completion == 7
+        assert restored_meter.accounting.reasoning == 3
+        assert restored_meter.remaining_reasoning() == 96
+        assert restored_meter.remaining_output() == 106
+        assert restored_meter._controls is None
+        assert restored_meter.requires_preserved_controls()
+        with pytest.raises(k.DynamicAuthorityUnavailable):
+            third._pending_authority.start_inference(resumed)
+        fourth._pending_authority.start_inference(fourth_state)
+        # A subsequent unreported attempt cannot reopen restart authority.
+        restored_meter.accounting.begin()
+        await fourth._rearm_pending_tool_resume(fourth_state)
+        fifth = k.JackQwenKernel(kernel.backend, k.CFG)
+        fifth._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        k._AGENTIC_TURN_LIFECYCLES.clear()
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await fifth._consume_pending_tool_resume(messages)
         await third._retire_pending_tool_resume(resumed)
+        await fourth._retire_pending_tool_resume(fourth_state)
         await kernel.backend.close()
 
     asyncio.run(run())

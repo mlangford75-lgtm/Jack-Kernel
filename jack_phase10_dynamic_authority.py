@@ -114,6 +114,7 @@ def _material(state, context_type):
         "durable_owner_attempt": getattr(state, "durable_owner_attempt", None),
         "restored_after_restart": getattr(state, "restored_after_restart", False),
         "durable_restore_boot": getattr(state, "durable_restore_boot", None),
+        "durable_retry_accounting": getattr(state, "durable_retry_accounting", None),
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
         "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
@@ -129,8 +130,9 @@ class DurablePendingStore:
 
     The operator supplies a private, explicitly restricted directory and a
     distinct Fernet key. SQLite commits a record and all its call locators
-    together. Accepted evidence can move to a new boot only before the
-    irreversible inference-start fence. Claimed records never renew allowance.
+    together. Accepted evidence can move to a new boot before dispatch or
+    after an explicitly settled, transferable ledger is durably rearmed.
+    An active or uncertain claimed record never renews allowance.
     The host must protect storage against external rollback.
     """
     def __init__(self, path, key, scope, permits):
@@ -270,7 +272,8 @@ class DurablePendingStore:
                   or record["state"] is None
                   or any(record["state"].get(field) != state.get(field) for field in (
                       "results", "context", "frozen_stage1_history",
-                      "frozen_stage1_answer", "frozen_stage1_usage"))):
+                      "frozen_stage1_answer", "frozen_stage1_usage",
+                      "durable_retry_accounting"))):
                 raise ValueError("durable acceptance not recoverable")
             if record["status"] != "frozen":
                 record["status"] = "accepted"
@@ -278,6 +281,38 @@ class DurablePendingStore:
             record["state"] = state if self._permits(state) else None
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
+
+    def rearm_settled(self, resume, material):
+        """Reopen transfer only after the current request has settled.
+
+        The kernel supplies a detached accounting snapshot, not a live budget
+        object. Neither a stale boot nor an uncertain claimed record can
+        reopen its own execution authority through this transition.
+        """
+        state = json.loads(material.decode("utf-8", "surrogatepass"))
+        if (state["in_flight"] or state["results"] is None
+                or state["frozen_stage1_history"] is not None
+                or state.get("durable_retry_accounting") is None):
+            raise DynamicAuthorityUnavailable("invalid durable retry settlement")
+        if not self._permits(state):
+            return False
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if (record["boot"] != self._boot
+                    or record["status"] not in {"accepted", "claimed"}
+                    or record["state"] is None
+                    or any(record["state"].get(field) != state.get(field)
+                           for field in ("results", "context", "history", "stage"))):
+                raise ValueError("durable retry ownership changed")
+            record["status"] = "accepted"
+            record["state"] = state
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+        return True
 
     def start_inference(self, resume):
         """Fence dispatch before any receiving stage changes lifecycle or runs."""
@@ -468,7 +503,8 @@ class PendingAuthority:
             state.deferred_tool_retry_payload = None
         self._replace_index({**self._entries, id(state): successor})
 
-    def transition(self, state, *, in_flight, accept=None, context=None, recovery=None):
+    def transition(self, state, *, in_flight, accept=None, context=None, recovery=None,
+                   durable_retry_accounting=None):
         self.verify(state)
         entry = self._entries[id(state)]
         candidate = copy.copy(state)
@@ -482,6 +518,24 @@ class PendingAuthority:
                 raise DynamicAuthorityUnavailable("pending recovery settlement unavailable")
             candidate.tool_recovery = copy.deepcopy(recovery)
         candidate.in_flight = in_flight
+        if durable_retry_accounting is not None:
+            if (in_flight or not state.in_flight or state.accepted_tool_results is None
+                    or state.frozen_stage1_history is not None):
+                raise DynamicAuthorityUnavailable("pending retry settlement unavailable")
+            if entry.durable:
+                candidate.durable_retry_accounting = copy.deepcopy(durable_retry_accounting)
+                # Validate the new seal before writing the durable record.
+                self._digest(candidate)
+                try:
+                    written = self._durable.rearm_settled(
+                        entry.resume_id, _material(candidate, self._context_type))
+                except DynamicAuthorityUnavailable:
+                    # The old record remains fenced. A storage problem must
+                    # not discard the live process's eligible retry evidence.
+                    written = False
+                    _LOG.warning("Durable retry settlement unavailable; retaining live checkpoint")
+                if not written:
+                    candidate.durable_retry_accounting = state.durable_retry_accounting
         digest = self._digest(candidate)
         if entry.durable and in_flight:
             self._durable.claim(entry.resume_id, _material(candidate, self._context_type),
@@ -492,6 +546,8 @@ class PendingAuthority:
         state.in_flight = candidate.in_flight
         if recovery is not None:
             state.tool_recovery = candidate.tool_recovery
+        if hasattr(state, "durable_retry_accounting"):
+            state.durable_retry_accounting = candidate.durable_retry_accounting
         successor = _Entry(state, entry.resume_id, entry.expected,
             entry.withheld, entry.created_at, in_flight, digest, durable=entry.durable)
         self._replace_index({**self._entries, id(state): successor})

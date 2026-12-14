@@ -93,7 +93,7 @@ from jack_cache_orchestrator import CacheDecision, CacheOrchestrator
 from jack_cache_prefix_diagnostics import CacheBytePrefixProbe
 from jack_stage1_cache_stability import Stage1CacheStabilizer
 from jack_dynamic_reasoning import (
-    AttemptAccounting, IndependentBudget, MAX_OUTPUT, MAX_CONTEXT, COMPACTION_REQUIRED,
+    AttemptAccounting, IndependentBudget, QualificationIdentity, MAX_OUTPUT, MAX_CONTEXT, COMPACTION_REQUIRED,
     TASK_COMPLETE, independent_stage_budget, independent_remaining, independent_request_budget,
     admission_message, QualifiedBudgetControls, RequestMeasurement,
     qualification_fingerprint, discover_qualified_budget_controls, startup_dynamic_reasoning_choice,
@@ -13334,6 +13334,51 @@ class GenerationBudgetMonitor:
         self.adaptive = status["adaptive"]
         self.logical_limit = status["logical_sequence_limit"] or 0
 
+    def durable_retry_snapshot(self) -> Optional[Dict[str, Any]]:
+        """Serialize a settled, transferable logical inference allowance.
+
+        An unreported attempt, or a consumed conventional operation without
+        independently enforceable remaining limits, is not restart permission.
+        Runtime control objects are deliberately never serialized.
+        """
+        ledger = self.accounting
+        if (not ledger.total_known or not ledger.reasoning_known
+                or (ledger.started and not ledger.reconciled)):
+            return None
+        if ledger.completion or ledger.reasoning:
+            if (not self._extended_controls_prepared or self.context is None
+                    or self._identity is None or self.reasoning_limit is None
+                    or self.output_limit is None):
+                return None
+        return {
+            "stage_key": self.stage_key, "thinking": self.thinking,
+            "context": self.context, "model": self.model,
+            "reasoning_limit": self.reasoning_limit, "output_limit": self.output_limit,
+            "logical_limit": self.logical_limit, "adaptive": self.adaptive,
+            "policy_resolved": self._policy_resolved,
+            "extended_controls_prepared": self._extended_controls_prepared,
+            "identity": dict(vars(self._identity)) if self._identity is not None else None,
+            "accounting": dict(vars(ledger)),
+        }
+
+    @classmethod
+    def restore_durable_retry(cls, snapshot: Optional[Dict[str, Any]]) -> "GenerationBudgetMonitor":
+        meter = cls()
+        if snapshot is None:
+            return meter  # Original pre-dispatch checkpoint: no inference consumed.
+        for name in ("stage_key", "thinking", "context", "model", "reasoning_limit",
+                     "output_limit", "logical_limit", "adaptive"):
+            setattr(meter, name, snapshot[name])
+        meter._policy_resolved = snapshot["policy_resolved"]
+        meter._extended_controls_prepared = snapshot["extended_controls_prepared"]
+        identity = snapshot["identity"]
+        meter._identity = QualificationIdentity(**identity) if identity is not None else None
+        meter.accounting = AttemptAccounting(**snapshot["accounting"])
+        # The receiver must requalify controls; no runtime object is restored.
+        if meter.durable_retry_snapshot() != snapshot:
+            raise ValueError("invalid durable inference accounting")
+        return meter
+
     def requires_primary_route(self) -> bool:
         """Cache preference cannot override qualified inference accounting.
 
@@ -13583,6 +13628,7 @@ class PendingToolResume:
     durable_owner_attempt: Optional[str] = None
     restored_after_restart: bool = False
     durable_restore_boot: Optional[str] = field(default=None, repr=False)
+    durable_retry_accounting: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
 
 class RuntimeActivityTracker:
@@ -16337,7 +16383,10 @@ class JackQwenKernel:
             deferred_tool_rejection_errors=tuple(material["deferred_rejections"]),
             deferred_tool_policy_keys=tuple(material["deferred_policy_keys"]),
             deferred_tool_retry_payload=material["deferred_retry_payload"],
-            tool_recovery=recovery, generation_budget=GenerationBudgetMonitor(),
+            tool_recovery=recovery,
+            generation_budget=GenerationBudgetMonitor.restore_durable_retry(
+                material.get("durable_retry_accounting")),
+            durable_retry_accounting=material.get("durable_retry_accounting"),
             sequential_tools=material["sequential_tools"],
             json_object_output=material["json_object_output"],
             backend_binding=tuple(material["backend_binding"]) if material["backend_binding"] else None,
@@ -16680,8 +16729,19 @@ class JackQwenKernel:
                 try:
                     recovery = (_TOOL_RECOVERY_STATE.get()
                                 if _TOOL_RECOVERY_PENDING.get() is state else None)
+                    # Only a settled same-stage ledger may reopen the durable
+                    # pre-dispatch transfer boundary. Frozen A1 owns its distinct
+                    # retrospective operation; leave that contract unchanged.
+                    snapshot = None
+                    if (state.accepted_tool_results is not None
+                            and state.frozen_stage1_history is None
+                            and state.generation_budget is not None):
+                        meter = state.generation_budget
+                        if meter.stage_key in (None, state.stage_key):
+                            snapshot = meter.durable_retry_snapshot()
                     self._pending_authority.transition(
                         state, in_flight=False, recovery=recovery,
+                        durable_retry_accounting=snapshot,
                     )
                 except DynamicAuthorityUnavailable:
                     LOG.warning("Pending authority rearm withheld")
