@@ -849,9 +849,9 @@ def test_omni_request_restrictions_across_chat_and_responses(monkeypatch, tmp_pa
         k.sanitize_agent_request({**body, "parallel_tool_calls": "false"})
     json_object = {"type": "json_object"}
     assert k.sanitize_agent_request({**body, "response_format": json_object})["response_format"] == json_object
-    with pytest.raises(k.HTTPException, match="Invalid json_object response_format"):
+    with pytest.raises(k.HTTPException, match="Unsupported or invalid native structured-output schema"):
         k.sanitize_agent_request({**body, "response_format": {**json_object, "extra": True}})
-    with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
+    with pytest.raises(k.HTTPException, match="Unsupported or invalid native structured-output schema"):
         k.sanitize_agent_request({**body, "response_format": {"type": "json_schema", "json_schema": {"name": "answer"}}})
     # Staged cognitive contracts still do not accept a strict format request.
     with monkeypatch.context() as staged:
@@ -867,5 +867,5 @@ def test_omni_request_restrictions_across_chat_and_responses(monkeypatch, tmp_pa
     chat, _ = compat._chat_body({"input": "Inspect", "text": {"format": {
         "type": "json_schema", "name": "answer", "schema": {"type": "object"}, "strict": True}}})
     assert chat["response_format"]["json_schema"]["strict"] is True
-    with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
-        k.sanitize_agent_request(chat)
+    assert k.sanitize_agent_request(chat)["response_format"] == chat["response_format"]
+    assert k.sanitize_agent_request({**body, "response_format": chat["response_format"]})["response_format"] == chat["response_format"]

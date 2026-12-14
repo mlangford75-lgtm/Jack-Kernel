@@ -6999,36 +6999,50 @@ def _native_json_object_compatible() -> bool:
 
 
 _SCHEMA_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
+_SCHEMA_COMPOSITIONS = ("anyOf", "oneOf", "allOf")
 _SCHEMA_FIELDS = frozenset({
     "type", "properties", "required", "additionalProperties", "items",
-    "enum", "const", "title", "description",
+    "enum", "const", "title", "description", "default", "$defs", "$ref",
+    *_SCHEMA_COMPOSITIONS,
 })
 
 
-def _validate_supported_output_schema(root: Any) -> None:
-    """Admit a bounded, local JSON Schema subset; never ignore a constraint.
+def _validate_supported_output_schema(root: Any) -> Dict[str, Any]:
+    """Compile a bounded local object schema without changing its wire contract.
 
-    No references, regex, combinatorial applicators, executable extensions,
-    or network resolution. Unsupported schemas are explicitly incompatible.
-    This is a presentation validator, not tool authority or model policy.
+    Expand only references to root $defs; reject cycles, remote resolution and
+    unsupported constraints. The expanded tree has a separate node/depth bound
+    so a small reference graph cannot cause unbounded validation work.
     """
+    from decimal import Decimal
+
     remaining = 512
 
     def scalar(value):
-        return value is None or type(value) in (str, int, float, bool)
+        return value is None or type(value) in (str, int, float, bool, Decimal)
 
-    def visit(node, depth):
+    if not isinstance(root, dict) or root.get("type") != "object":
+        raise ValueError("root must be an object")
+    defs = root.get("$defs", {})
+    if not isinstance(defs, dict) or any(not isinstance(key, str) for key in defs):
+        raise ValueError("invalid definitions")
+
+    def visit(node, depth, active=(), *, at_root=False):
         nonlocal remaining
         remaining -= 1
         if (remaining < 0 or depth > 24 or not isinstance(node, dict)
-                or not set(node).issubset(_SCHEMA_FIELDS)):
+                or not set(node).issubset(_SCHEMA_FIELDS)
+                or ("$defs" in node and not at_root)):
             raise ValueError("unsupported schema")
-        kinds = node.get("type")
-        kinds = [kinds] if isinstance(kinds, str) else kinds
-        if (not isinstance(kinds, list) or not kinds
-                or any(not isinstance(kind, str) or kind not in _SCHEMA_TYPES for kind in kinds)
-                or len(kinds) != len(set(kinds))):
-            raise ValueError("unsupported type")
+        result = {key: value for key, value in node.items()
+                  if key not in ("$defs", "$ref", "default", "title", "description")}
+        if "type" in node:
+            kinds = node["type"]
+            kinds = [kinds] if isinstance(kinds, str) else kinds
+            if (not isinstance(kinds, list) or not kinds
+                    or any(not isinstance(kind, str) or kind not in _SCHEMA_TYPES for kind in kinds)
+                    or len(kinds) != len(set(kinds))):
+                raise ValueError("unsupported type")
         if any(key in node and not isinstance(node[key], str) for key in ("title", "description")):
             raise ValueError("invalid annotation")
         if "enum" in node and (not isinstance(node["enum"], list)
@@ -7037,28 +7051,50 @@ def _validate_supported_output_schema(root: Any) -> None:
             raise ValueError("unsupported enum")
         if "const" in node and not scalar(node["const"]):
             raise ValueError("unsupported const")
-        if any(key in node for key in ("properties", "required", "additionalProperties")):
-            if "object" not in kinds:
-                raise ValueError("object constraint")
-            properties = node.get("properties", {})
-            required = node.get("required", [])
-            if (not isinstance(properties, dict)
-                    or any(not isinstance(key, str) for key in properties)
-                    or not isinstance(required, list)
-                    or any(not isinstance(key, str) or key not in properties for key in required)
-                    or len(set(required)) != len(required)
-                    or type(node.get("additionalProperties", True)) is not bool):
-                raise ValueError("unsupported object constraint")
-            for child in properties.values():
-                visit(child, depth + 1)
+        if "properties" in node:
+            properties = node["properties"]
+            if not isinstance(properties, dict) or any(not isinstance(key, str) for key in properties):
+                raise ValueError("invalid properties")
+            result["properties"] = {key: visit(child, depth + 1, active)
+                                    for key, child in properties.items()}
+        if "required" in node:
+            required = node["required"]
+            if (not isinstance(required, list)
+                    or any(not isinstance(key, str) for key in required)
+                    or len(set(required)) != len(required)):
+                raise ValueError("invalid required properties")
+        if "additionalProperties" in node:
+            extra = node["additionalProperties"]
+            if type(extra) is not bool:
+                result["additionalProperties"] = visit(extra, depth + 1, active)
         if "items" in node:
-            if "array" not in kinds:
-                raise ValueError("array constraint")
-            visit(node["items"], depth + 1)
+            result["items"] = visit(node["items"], depth + 1, active)
+        for operator in _SCHEMA_COMPOSITIONS:
+            if operator in node:
+                branches = node[operator]
+                if not isinstance(branches, list) or not branches:
+                    raise ValueError("invalid composition")
+                result[operator] = [visit(child, depth + 1, active) for child in branches]
+        if "$ref" in node:
+            ref = node["$ref"]
+            if not isinstance(ref, str) or not ref.startswith("#/$defs/"):
+                raise ValueError("unsupported reference")
+            token = ref[len("#/$defs/"):]
+            # Support exact local JSON Pointer tokens only; never dereference a URI.
+            if "/" in token or "%" in token or re.search(r"~(?![01])", token):
+                raise ValueError("unsupported reference pointer")
+            key = token.replace("~1", "/").replace("~0", "~")
+            if key not in defs or key in active:
+                raise ValueError("missing or recursive definition")
+            target = visit(defs[key], depth + 1, (*active, key))
+            # Sibling constraints remain binding (Draft 2020-12 semantics).
+            result.setdefault("allOf", []).append(target)
+        return result
 
-    if not isinstance(root, dict) or root.get("type") != "object":
-        raise ValueError("root must be an object")
-    visit(root, 0)
+    # Validate even unused definitions: never forward an unexamined schema.
+    for key, definition in defs.items():
+        visit(definition, 1, (key,))
+    return visit(root, 0, at_root=True)
 
 
 def _native_output_contract(value: Any) -> Dict[str, Any]:
@@ -7086,7 +7122,8 @@ def _native_output_contract(value: Any) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=(
             "Jack Kernel Message: Unsupported or invalid native structured-output schema. "
             "Use a bounded object schema with type, properties, required, boolean additionalProperties, "
-            "items, scalar enum/const and title/description; references and other keywords are not supported."
+            "items, scalar enum/const, local acyclic $defs/$ref and anyOf/oneOf/allOf; "
+            "remote references, recursive definitions and unsupported constraints are not supported."
         )) from None
 
 
@@ -7099,8 +7136,10 @@ def _active_output_contract() -> Optional[Dict[str, Any]]:
 
 
 def _output_schema_matches(schema: Dict[str, Any], value: Any) -> bool:
-    """Check only the fully admitted local subset, with JSON type semantics."""
+    """Independently check the compiled local schema with a bounded work budget."""
     from decimal import Decimal
+
+    remaining = 100000
 
     def numeric(item):
         return type(item) is int or isinstance(item, Decimal)
@@ -7110,31 +7149,54 @@ def _output_schema_matches(schema: Dict[str, Any], value: Any) -> bool:
             return left == right
         return type(left) is type(right) and left == right
 
-    kinds = schema["type"]
-    kinds = [kinds] if isinstance(kinds, str) else kinds
-    actual = ("null" if value is None else "boolean" if type(value) is bool
-              else "object" if isinstance(value, dict) else "array" if isinstance(value, list)
-              else "string" if isinstance(value, str) else "number" if numeric(value) else "")
-    if actual not in kinds:
-        if not (actual == "number" and "integer" in kinds
-                and (type(value) is int or value == value.to_integral_value())):
+    def match(node, item):
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            raise ValueError("schema evaluation limit")
+        kinds = node.get("type")
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        actual = ("null" if item is None else "boolean" if type(item) is bool
+                  else "object" if isinstance(item, dict) else "array" if isinstance(item, list)
+                  else "string" if isinstance(item, str) else "number" if numeric(item) else "")
+        if kinds is not None and actual not in kinds:
+            if not (actual == "number" and "integer" in kinds
+                    and (type(item) is int or item == item.to_integral_value())):
+                return False
+        if "enum" in node and not any(equal(item, candidate) for candidate in node["enum"]):
             return False
-    if "enum" in schema and not any(equal(value, item) for item in schema["enum"]):
-        return False
-    if "const" in schema and not equal(value, schema["const"]):
-        return False
-    if actual == "object":
-        properties = schema.get("properties", {})
-        if any(key not in value for key in schema.get("required", [])):
+        if "const" in node and not equal(item, node["const"]):
             return False
-        if schema.get("additionalProperties", True) is False and any(key not in properties for key in value):
+        if actual == "object":
+            properties = node.get("properties", {})
+            if any(key not in item for key in node.get("required", [])):
+                return False
+            extra = node.get("additionalProperties", True)
+            for key, child in item.items():
+                if key in properties:
+                    if not match(properties[key], child):
+                        return False
+                elif extra is False or (isinstance(extra, dict) and not match(extra, child)):
+                    return False
+        if actual == "array" and "items" in node:
+            if not all(match(node["items"], child) for child in item):
+                return False
+        if "allOf" in node and not all(match(child, item) for child in node["allOf"]):
             return False
-        if any(key in properties and not _output_schema_matches(properties[key], item)
-               for key, item in value.items()):
+        if "anyOf" in node and not any(match(child, item) for child in node["anyOf"]):
             return False
-    if actual == "array" and "items" in schema:
-        return all(_output_schema_matches(schema["items"], item) for item in value)
-    return True
+        if "oneOf" in node:
+            count = 0
+            for child in node["oneOf"]:
+                if match(child, item):
+                    count += 1
+                    if count > 1:
+                        return False
+            if count != 1:
+                return False
+        return True
+
+    return match(schema, value)
 
 
 def _require_json_object_output(content: Any) -> None:
@@ -7166,7 +7228,7 @@ def _require_json_object_output(content: Any) -> None:
         if valid and contract["type"] == "json_schema":
             schema = json.loads(json.dumps(contract["json_schema"]["schema"],
                                            allow_nan=False), parse_float=Decimal)
-            valid = _output_schema_matches(schema, value)
+            valid = _output_schema_matches(_validate_supported_output_schema(schema), value)
     except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
         valid = False
     if not valid:

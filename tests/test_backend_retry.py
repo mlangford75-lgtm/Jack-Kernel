@@ -609,7 +609,10 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
             "name": "verified_result", "strict": True, "schema": {
                 "type": "object", "properties": {
                     "value": {"type": "integer"},
-                    "tags": {"type": "array", "items": {"type": ["string", "null"]}}},
+                    "tags": {"type": "array", "items": {"anyOf": [
+                        {"$ref": "#/$defs/Tag"}, {"type": "null"}]}}},
+                "$defs": {"Tag": {"allOf": [{"type": "string"},
+                    {"oneOf": [{"const": "ok"}, {"const": "other"}]}]}},
                 "required": ["value", "tags"], "additionalProperties": False}}}
         structured = {**body, "response_format": schema}
         for streamed in (False, True):
@@ -620,7 +623,7 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
             else:
                 assert (await kernel.run(structured)).finish_reason == "stop"
             assert backend._client.requests[-1]["response_format"] == schema
-            for invalid in ('{"value":true,"tags":[]}', '{"value":42,"tags":[1]}',
+            for invalid in ('{"value":true,"tags":[]}', '{"value":42,"tags":[1]}', '{"value":42,"tags":["bad"]}',
                             '{"value":42}', '{"value":42,"tags":[],"extra":1}',
                             '{"value":42,"value":43,"tags":[]}'):
                 backend._client = JSONClient(invalid)
@@ -633,11 +636,15 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
                 assert not native._JSON_OBJECT_OUTPUT.get()
         for unsupported in ({"$ref": "https://example.invalid/schema"},
                             {"type": "string", "pattern": ".*"},
-                            {"type": "object", "additionalProperties": {"type": "string"}}):
+                            {"$ref": "#/$defs/Missing"}, {"type": "object", "patternProperties": {}}):
             invalid_schema = copy.deepcopy(schema)
             invalid_schema["json_schema"]["schema"]["properties"]["value"] = unsupported
             with pytest.raises(native.HTTPException):
                 native.sanitize_agent_request({**body, "response_format": invalid_schema})
+        recursive = copy.deepcopy(schema)
+        recursive["json_schema"]["schema"]["$defs"]["Tag"] = {"$ref": "#/$defs/Tag"}
+        with pytest.raises(native.HTTPException):
+            native.sanitize_agent_request({**body, "response_format": recursive})
         # Agentic retains its explicit incompatibility and cannot be
         # silently converted to a native JSON-only response.
         with pytest.raises(m.HTTPException):

@@ -718,3 +718,7 @@ Blob: `00dbae6596b48880da671c4dc2ab169d53995d7d`; 222 source lines.
 | `_resource_id_for_path` | — | 118 | — | — | — |
 | `install` | — | 161, 168, 174 | — | — | — |
 | `fact_for_canonical_target` | — | 211 | — | — | — |
+
+## Bounded native schema interoperability — candidate implementation
+
+R03/R13-14: admit common Draft 2020-12 local acyclic root $defs/$ref, anyOf/oneOf/allOf, default annotations and schema-valued additionalProperties; independently validate the complete answer against a bounded compiled schema, without rewriting the detached backend wire contract. Reject unresolved/remote/recursive references, unsupported keywords and evaluation-limit exhaustion explicitly. Existing native and cross-API regression cases strengthened, no additional test count. Staged wrapper incompatibility remains explicit pending transport qualification. No backend capability or live qualification claimed. R07 claimed-record recovery remains separately open.
