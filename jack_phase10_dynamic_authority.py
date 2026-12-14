@@ -349,12 +349,47 @@ class DurablePendingStore:
                 "frozen_stage1_usage")},
                 "terminal_answer": state.get("terminal_answer") if record["status"] == "retired_terminal" else None,
                 "incomplete_handoff": state.get("incomplete_handoff") if record["status"] == "retired_incomplete" else None,
+                "committed_wire": state.get("committed_wire"),
                 "_evidence_disposition": (
                     "retired_successor_published" if record["status"] == "retired_successor"
                     else "retired_native_terminal" if record["status"] == "retired_terminal"
                     else "retired_incomplete_evidence" if record["status"] == "retired_incomplete"
                     else "retired_frozen_answer" if retired else "interrupted_owner_absent")}
 
+
+    def seal_committed_wire(self, resume, stage1_attempt, turn_id, answer, wire, usage):
+        """Retain eligible exact public wire before its journal commit.
+        This field is evidence only; it cannot authorize any retry.
+        """
+        if (type(answer) is not str or not answer.strip() or type(wire) is not str
+                or not wire.strip() or type(usage) is not dict or not stage1_attempt
+                or type(turn_id) is not str or not turn_id.startswith("jack-turn-")):
+            raise DynamicAuthorityUnavailable("invalid completed wire evidence")
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                return False
+            record = self._open(resume, row[0])
+            state = record["state"]
+            if (record["boot"] != self._boot or record["status"] not in {"claimed", "frozen"}
+                    or record["created"] < time.time() - 6 * 60 * 60
+                    or state is None or state["results"] is None
+                    or state.get("durable_owner_attempt") != stage1_attempt
+                    or state.get("frozen_stage1_answer") != answer):
+                return False
+            artifact = {"turn_id": turn_id, "stage1_attempt": stage1_attempt,
+                        "content": wire, "usage": usage}
+            prior = state.get("committed_wire")
+            if prior is not None:
+                return prior == artifact
+            candidate = {**state, "committed_wire": artifact}
+            if not self._permits(candidate):
+                return False
+            record["state"] = candidate
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+            return True
 
     def attach_incomplete_handoff(self, resume, stage1_attempt, wire, host_report):
         """Attach screened H to an already retired owned evidence record.
@@ -554,7 +589,9 @@ class DurablePendingStore:
                         or set(terminal_answer) != {"content", "finish_reason", "usage"}
                         or type(terminal_answer["content"]) is not str
                         or not terminal_answer["content"].strip()
-                        or terminal_answer["finish_reason"] != "stop"
+                        or terminal_answer["finish_reason"] not in {
+                            "stop", "length", "max_tokens", "max_output_tokens",
+                            "content_filter", "operational_incomplete"}
                         or type(terminal_answer["usage"]) is not dict):
                     raise ValueError("invalid durable terminal evidence")
                 # Claim may have screened the accepted result out of durable
@@ -566,8 +603,16 @@ class DurablePendingStore:
                             or state["frozen_stage1_history"] is not None):
                         raise ValueError("invalid durable terminal owner")
                     candidate = {**state, "terminal_answer": terminal_answer}
-                    record["status"] = "retired_terminal" if self._permits(candidate) else "retired"
-                    record["state"] = candidate if record["status"] == "retired_terminal" else None
+                    if self._permits(candidate):
+                        record["status"] = "retired_terminal"
+                        record["state"] = candidate
+                    elif self._permits(state):
+                        # A private terminal answer does not erase separately
+                        # eligible accepted tool evidence.
+                        record["status"] = "retired_incomplete"
+                    else:
+                        record["status"] = "retired"
+                        record["state"] = None
             elif retain_incomplete:
                 # Preserve only existing accepted evidence, never execution.
                 if (status != "retired" or retain_frozen

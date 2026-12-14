@@ -13331,6 +13331,8 @@ class IncompleteStageOutput(RuntimeError):
                  finish_reason: Any, streamed: bool):
         super().__init__("Jack Kernel Message: Backend generation incomplete; completed tool effects are not replayed.")
         self.finish_reason = "content_filter" if finish_reason == "content_filter" else "operational_incomplete"
+        self.stage_key = stage_key
+        self.evidence_content = _unreleased_partial_answer(stage_key, content, streamed=False)
         self.usage = usage
         self.partial_content = _unreleased_partial_answer(stage_key, content, streamed=streamed)
         self.structured = _active_output_contract() is not None
@@ -13348,6 +13350,8 @@ class GenerationBudgetExceeded(RuntimeError):
     def __init__(self, kind: str, *, partial_content: str = "", usage: Any = None,
                  message: str = MAX_OUTPUT, stage_key: Optional[str] = None, streamed: bool = False):
         self.kind = kind
+        self.stage_key = stage_key
+        self.evidence_content = _unreleased_partial_answer(stage_key, partial_content, streamed=False)
         self.partial_content = _unreleased_partial_answer(stage_key, partial_content, streamed=streamed)
         self.structured = _active_output_contract() is not None
         self.usage = usage
@@ -16673,6 +16677,28 @@ class JackQwenKernel:
                 result["terminal_finish_reason"] = terminal["finish_reason"]
                 result["recorded_terminal_usage"] = terminal["usage"]
                 result["client_delivery"] = "unknown"
+            committed = material.get("committed_wire")
+            if isinstance(committed, dict):
+                # Never expose uncommitted retrospective content. Its
+                # owning journal must corroborate the exact public wire.
+                wire = committed["content"]
+                turn_id, unwrapped = _agentic_unwrap_flash_trailing_id(wire)
+                row = None
+                if turn_id == committed["turn_id"]:
+                    try:
+                        journal = _agentic_forensic_journal()
+                        row = journal.match_visible_turn(turn_id, target.sha256, _sha256_text(wire))
+                        if row is None:
+                            row = journal.match_visible_turn(turn_id, target.sha256, _sha256_text(unwrapped))
+                    except (sqlite3.Error, OSError, UnicodeError):
+                        row = None
+                if (row is not None and row["runtime_id"] == RUNTIME_ID and row["lane_id"] == LANE_ID
+                        and row["stage1_attempt"] == committed["stage1_attempt"]):
+                    result["committed_response"] = wire
+                    result["recorded_committed_usage"] = committed["usage"]
+                    result["client_delivery"] = "unknown"
+                else:
+                    result["committed_response_verification"] = "unavailable"
             handoff = material.get("incomplete_handoff")
             if material["_evidence_disposition"] == "retired_incomplete_evidence" and handoff is not None:
                 result["incomplete_handoff"] = handoff["content"]
@@ -17184,6 +17210,29 @@ class JackQwenKernel:
         """Freeze the exact completed stage answer bytes without a rewrite/cleanup pass."""
         return JackQwenKernel._required_completed_answer_from_stage(data, stage_name)
 
+    def _committed_wire_publisher(self, record, answer, wire, usage):
+        """Return a callback for an eligible owned frozen tool frontier."""
+        state = _TOOL_RECOVERY_PENDING.get()
+        store = self._pending_authority._durable
+        if (record is None or store is None or state is None or not state.in_flight
+                or _one_shot_max_enabled()
+                or state.durable_owner_attempt != record.stage1_attempt_id
+                or state.frozen_stage1_answer != answer
+                or _agentic_forensic_turn(state.history) is not record):
+            return None
+
+        def persist():
+            try:
+                store.seal_committed_wire(
+                    state.resume_id, record.stage1_attempt_id, record.turn_id,
+                    answer, wire, normalize_usage(dict(usage)))
+            except DynamicAuthorityUnavailable:
+                # Optional retention must not replace a legitimate answer
+                # with a storage error. The original frozen evidence remains.
+                LOG.warning("Eligible completed wire retention unavailable")
+
+        return persist
+
     async def _complete_commit(
         self,
         history: List[Dict[str, Any]],
@@ -17217,7 +17266,11 @@ class JackQwenKernel:
         unadorned_memory = _agentic_deduplicate_host_memory_suffix(
             memory, tool_receipt, visible_turn_id)
         memory = unadorned_memory + tool_receipt
-        _agentic_forensic_commit(history, frozen_stage1_answer, unadorned_memory, tool_receipt)
+        wire = _format_agentic_completed_response(memory, frozen_stage1_answer,
+                                                   turn_id=visible_turn_id)
+        publisher = self._committed_wire_publisher(turn_record, frozen_stage1_answer, wire, usage)
+        _agentic_forensic_commit(history, frozen_stage1_answer, unadorned_memory, tool_receipt,
+                                 before_publish=publisher)
         _coder_preserve_goal_artifact(history)
         # The journal is authoritative. Optional archival must never turn a
         # successful durable commit into a degraded result with contradictory state.
@@ -17296,9 +17349,13 @@ class JackQwenKernel:
         if record is None or not record.frozen_a1_sha256:
             raise ForensicConflict("Flash direct commit requires an authenticated frozen Stage 1")
         wire = _agentic_flash_completed_response(frozen_answer, record.turn_id)
-        _agentic_forensic_journal().commit_flash(
-            record.turn_id, record.stage1_attempt_id, frozen_answer, wire
-        )
+        publisher = self._committed_wire_publisher(record, frozen_answer, wire, usage)
+        journal = _agentic_forensic_journal()
+        if publisher is None:
+            journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire)
+        else:
+            journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire,
+                                 before_publish=publisher)
         record.status = "complete"
         # Optional forensic archiving is strictly post-commit and non-authoritative.
         try:
@@ -17809,14 +17866,17 @@ class JackQwenKernel:
         if _JSON_OBJECT_OUTPUT.get() and choice.get("finish_reason") not in {
                 "stop", "length", "max_tokens", "max_output_tokens", "content_filter"}:
             raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
-        if choice.get("finish_reason") == "stop" and _native_json_object_compatible():
-            _require_json_object_output(content)
+        finish = choice.get("finish_reason")
+        if _native_json_object_compatible() and finish in {
+                "stop", "length", "max_tokens", "max_output_tokens", "content_filter", "operational_incomplete"}:
+            if finish == "stop":
+                _require_json_object_output(content)
             if isinstance(content, str) and content.strip():
                 await self._retire_pending_tool_resume(state, terminal_answer={
-                    "content": content, "finish_reason": "stop", "usage": normalize_usage(dict(usage)),
+                    "content": content, "finish_reason": finish, "usage": normalize_usage(dict(usage)),
                 })
             else:
-                await self._retire_pending_tool_resume(state)
+                await self._retire_pending_tool_resume(state, retain_incomplete=True)
         else:
             await self._retire_pending_tool_resume(state)
         return KernelResult(
@@ -18300,7 +18360,7 @@ class JackQwenKernel:
                 )
                 terminal = (
                     isinstance(failure, ToolRecoveryExhausted)
-                    or (isinstance(failure, IncompleteStageOutput) and _one_shot_max_enabled())
+                    or isinstance(failure, IncompleteStageOutput)
                     or (isinstance(failure, GenerationBudgetExceeded)
                         and (not admission_blocked or _one_shot_max_enabled()))
                     or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
@@ -18340,7 +18400,18 @@ class JackQwenKernel:
                             and not (isinstance(failure, ToolRecoveryExhausted)
                                      and failure.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT)
                         )
-                        if retain_incomplete:
+                        if (retain_incomplete and state.stage_key == "thesis"
+                                and _native_json_object_compatible()
+                                and isinstance(failure, (IncompleteStageOutput, GenerationBudgetExceeded))
+                                and failure.stage_key == "thesis"
+                                and failure.evidence_content.strip()):
+                            await self._retire_pending_tool_resume(state, terminal_answer={
+                                "content": failure.evidence_content,
+                                "finish_reason": (failure.finish_reason if isinstance(failure, IncompleteStageOutput)
+                                                  else "length"),
+                                "usage": normalize_usage(dict(failure.usage or {})),
+                            })
+                        elif retain_incomplete:
                             await self._retire_pending_tool_resume(state, retain_incomplete=True)
                         else:
                             await self._retire_pending_tool_resume(state)
@@ -19506,7 +19577,10 @@ class JackQwenKernel:
                         distilled_memory, agentic_frozen_stage1_answer,
                         turn_id=visible_turn_id,
                     )
-                    _agentic_forensic_commit(history, agentic_frozen_stage1_answer, unadorned_memory, tool_receipt)
+                    publisher = self._committed_wire_publisher(
+                        turn_record, agentic_frozen_stage1_answer, committed_output, usage)
+                    _agentic_forensic_commit(history, agentic_frozen_stage1_answer, unadorned_memory, tool_receipt,
+                                             before_publish=publisher)
                     _coder_preserve_goal_artifact(history)
                     # A committed forensic transaction cannot be downgraded by
                     # non-authoritative archival/shadow telemetry failures.
@@ -19988,11 +20062,15 @@ class JackQwenKernel:
                     if pending_state is not None and resume_stage_key == "thesis":
                         content = ("".join(structured_parts) if structured_parts is not None
                                    else (choice.get("message") or {}).get("content"))
-                        if (choice.get("finish_reason") == "stop" and _native_json_object_compatible()
-                                and isinstance(content, str) and content.strip()):
-                            await self._retire_pending_tool_resume(pending_state, terminal_answer={
-                                "content": content, "finish_reason": "stop", "usage": normalize_usage(dict(usage)),
-                            })
+                        finish = choice.get("finish_reason")
+                        if _native_json_object_compatible() and finish in {
+                                "stop", "length", "max_tokens", "max_output_tokens", "content_filter", "operational_incomplete"}:
+                            if isinstance(content, str) and content.strip():
+                                await self._retire_pending_tool_resume(pending_state, terminal_answer={
+                                    "content": content, "finish_reason": finish, "usage": normalize_usage(dict(usage)),
+                                })
+                            else:
+                                await self._retire_pending_tool_resume(pending_state, retain_incomplete=True)
                         else:
                             await self._retire_pending_tool_resume(pending_state)
                     yield event({}, str(choice.get("finish_reason") or "stop"))
@@ -20911,16 +20989,20 @@ def _agentic_current_forensic_binding(history: List[Dict[str, Any]]) -> Optional
 
 
 def _agentic_forensic_commit(
-    history: List[Dict[str, Any]], answer: str, memory: str, receipt: str
+    history: List[Dict[str, Any]], answer: str, memory: str, receipt: str, *,
+    before_publish: Optional[Callable[[], None]] = None,
 ) -> None:
     record = _agentic_forensic_turn(history)
     if record is None or not record.frozen_a1_sha256:
         return  # Backward-compatible private direct-commit test path.
     if not record.stage2_attempt_id:
         raise ForensicConflict("Stage 2 was never started for frozen Stage 1")
-    _agentic_forensic_journal().commit(
-        record.turn_id, record.stage2_attempt_id, answer, memory, receipt
-    )
+    journal = _agentic_forensic_journal()
+    if before_publish is None:
+        journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt)
+    else:
+        journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
+                       before_publish=before_publish)
 
 
 def _agentic_forensic_fail_memory(history: List[Dict[str, Any]], reason: str) -> None:

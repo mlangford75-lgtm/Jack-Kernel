@@ -288,7 +288,7 @@ class AgenticForensicJournal:
             )
             self._event(db, turn_id, a2_attempt, "stage2_active", answer_hash)
 
-    def commit(self, turn_id, a2_attempt, answer, memory, receipt):
+    def commit(self, turn_id, a2_attempt, answer, memory, receipt, *, before_publish=None):
         self._check(isinstance(memory, str) and bool(memory.strip()),
                     "cannot commit an empty Agentic Memory")
         a1_hash = sha256(answer)
@@ -301,6 +301,8 @@ class AgenticForensicJournal:
                 and old["a1_sha256"] == a1_hash,
                 "memory does not belong to frozen Stage-1 attempt",
             )
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
                 "wire_sha256=?,memory_chars=?,receipt_chars=?,answer_chars=?,updated=? "
@@ -310,7 +312,7 @@ class AgenticForensicJournal:
             )
             self._event(db, turn_id, a2_attempt, "complete", sha256(memory))
 
-    def commit_flash(self, turn_id, stage1_attempt, answer, wire):
+    def commit_flash(self, turn_id, stage1_attempt, answer, wire, *, before_publish=None):
         """Commit Flash directly from a frozen Stage 1, without a Stage 2 attempt.
 
         The caller-visible wire includes a host-generated trailing Work ID; only
@@ -331,6 +333,8 @@ class AgenticForensicJournal:
                 and old["a1_sha256"] == a1_hash,
                 "Flash direct commit does not own the frozen Stage-1 answer",
             )
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
                 "wire_sha256=?,memory_chars=0,receipt_chars=0,answer_chars=?,updated=? "
