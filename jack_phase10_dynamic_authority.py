@@ -155,7 +155,7 @@ class DurablePendingStore:
         """A different boot identifier is not evidence of process death."""
         state = record.get("state")
         pid = record.get("pid")
-        return bool(record["status"] in {"claimed", "frozen"}
+        return bool(record["status"] in {"accepted", "claimed", "frozen"}
                     and record["boot"] != self._boot
                     and record.get("host") == self._host
                     and type(pid) is int and pid > 0 and pid != os.getpid()
@@ -228,7 +228,8 @@ class DurablePendingStore:
 
     def publish(self, material, *, predecessor=None, predecessor_target_index=None):
         state = json.loads(material.decode("utf-8", "surrogatepass"))
-        if not self._permits(state):
+        persist_successor = self._permits(state)
+        if not persist_successor and predecessor is None:
             return False
         if state["in_flight"] or state["results"] is not None or state["frozen_stage1_history"] is not None:
             raise DynamicAuthorityUnavailable("invalid durable suspension")
@@ -246,34 +247,36 @@ class DurablePendingStore:
                 prior_record = self._open(predecessor, row[0])
                 if (prior_record["boot"] != self._boot
                         or prior_record["status"] != "claimed"
-                        or prior_record["state"] is None
-                        or prior_record["state"]["results"] is None):
+                        or (prior_record["state"] is not None
+                            and prior_record["state"]["results"] is None)):
                     raise ValueError("durable predecessor ownership changed")
-            for call in record["expected"] + record["withheld"]:
-                locator = self._locator(call)
-                prior = db.execute(
-                    "SELECT r.resume,r.sealed FROM pending_calls c JOIN pending_records r "
-                    "ON c.resume=r.resume WHERE c.locator=?", (locator,)).fetchone()
-                if prior is not None:
-                    old = self._open(*prior)
-                    if old["created"] >= time.time() - 6 * 60 * 60:
-                        raise ValueError("durable call collision")
-                    db.execute("DELETE FROM pending_records WHERE resume=?", (prior[0],))
-            db.execute("INSERT INTO pending_records VALUES(?,?)",
-                       (record["resume"], self._seal(record)))
-            db.executemany("INSERT INTO pending_calls VALUES(?,?)",
-                           [(self._locator(call), record["resume"])
-                            for call in record["expected"] + record["withheld"]])
+            if persist_successor:
+                for call in record["expected"] + record["withheld"]:
+                    locator = self._locator(call)
+                    prior = db.execute(
+                        "SELECT r.resume,r.sealed FROM pending_calls c JOIN pending_records r "
+                        "ON c.resume=r.resume WHERE c.locator=?", (locator,)).fetchone()
+                    if prior is not None:
+                        old = self._open(*prior)
+                        if old["created"] >= time.time() - 6 * 60 * 60:
+                            raise ValueError("durable call collision")
+                        db.execute("DELETE FROM pending_records WHERE resume=?", (prior[0],))
+                db.execute("INSERT INTO pending_records VALUES(?,?)",
+                           (record["resume"], self._seal(record)))
+                db.executemany("INSERT INTO pending_calls VALUES(?,?)",
+                               [(self._locator(call), record["resume"])
+                                for call in record["expected"] + record["withheld"]])
             if prior_record is not None:
-                # The successor and execution retirement share one SQLite
-                # commit. The prior locator may still recover its accepted
-                # batch if the caller never received the successor proposal.
-                # Do not retain a second full transcript or expose the new
-                # executable call through an evidence-only endpoint.
+                # Retire the predecessor before releasing the successor.
+                # If the successor is privacy-ineligible, do not persist it;
+                # independently eligible predecessor evidence still survives.
+                # A durable successor and retirement share one SQLite commit.
+                # Never expose the new executable call through evidence recovery.
                 prior_state = prior_record["state"]
                 prior_record["status"] = "retired"
                 prior_record["state"] = None
-                if (type(predecessor_target_index) is int
+                if (prior_state is not None
+                        and type(predecessor_target_index) is int
                         and 0 <= predecessor_target_index < len(prior_state["history"])):
                     target = prior_state["history"][predecessor_target_index]
                     if isinstance(target, dict) and target.get("role") == "user":
@@ -282,11 +285,12 @@ class DurablePendingStore:
                         evidence.update(history=[target], frozen_stage1_answer=None,
                                         frozen_stage1_history=None, frozen_stage1_usage=None)
                         if self._permits(evidence):
-                            prior_record["status"] = "retired_successor"
+                            prior_record["status"] = ("retired_successor" if persist_successor
+                                                      else "retired_incomplete")
                             prior_record["state"] = evidence
                 db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                            (self._seal(prior_record), predecessor))
-        return True
+        return persist_successor
 
     def _exact_record(self, db, ids):
         rows = {}
