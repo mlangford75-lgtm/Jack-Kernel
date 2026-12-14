@@ -18787,16 +18787,25 @@ class JackQwenKernel:
             return
         record = _AGENTIC_TURN_LIFECYCLES.get(_AGENTIC_ACTIVE_TURN.get() or "")
         if (record is None or record.status not in {"stage1_failed", "memory_failed"}
-                or _agentic_shadow_capture_user_request(history) != record.user_request
                 or any(_agentic_forensic_turn(state.history) is record
                        for state in self._pending_tool_resumes.values())):
+            return
+        pending = _TOOL_RECOVERY_PENDING.get()
+        request = _agentic_shadow_capture_user_request(history)
+        if (request is None and pending is not None and not pending.in_flight
+                and pending.accepted_tool_results is not None
+                and _agentic_forensic_turn(pending.history) is record):
+            # Compact result-only continuations were admitted against the
+            # original host-owned task. Do not require redundant caller U,
+            # substitute a conflicting U, or restore executable authority.
+            request = _agentic_shadow_capture_user_request(pending.history)
+        if request != record.user_request:
             return
         if not _diagnostic_archive_allowed({"handoff": wire, "host_report": host_report}):
             return
         # Publish eligible retained H before the journal fingerprint, using
         # the already retired checkpoint and exact Stage-1 owner. A storage
         # limitation must not erase a useful caller-visible handoff.
-        pending = _TOOL_RECOVERY_PENDING.get()
         store = self._pending_authority._durable
 
         def persist_handoff():
@@ -19225,12 +19234,17 @@ class JackQwenKernel:
             LOG.warning("%s (stream)", exc)
             wire = exc.public_content()
             self._publish_incomplete_handoff(wire, history=sanitize_agent_request(request_body)["messages"])
+            pending = _TOOL_RECOVERY_PENDING.get()
             failure = {
                 "id": f"chatcmpl-jack-budget-{uuid.uuid4().hex}",
                 "object": "chat.completion.chunk",
                 "created": int(time.time()),
                 "model": self.cfg.virtual_model,
                 "choices": [{"index": 0, "delta": {"content": wire}, "finish_reason": "length"}],
+                "usage": usage_delta(
+                    normalize_usage(exc.usage or {}),
+                    normalize_usage(dict(pending.usage)) if pending is not None else {},
+                ),
             }
             yield ("data: " + json.dumps(failure) + "\n\n").encode("utf-8")
             yield b"data: [DONE]\n\n"

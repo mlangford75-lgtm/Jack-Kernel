@@ -727,6 +727,7 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
     attempts = []
     partial = "The source establishes an important invariant."
     proposal = call(1701, "read", {"path": "source.py"})
+    reported_usage = {"prompt_tokens": 17, "completion_tokens": 9, "total_tokens": 26}
 
     class Backend:
         with_proposal = False
@@ -736,7 +737,8 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
             message = {"role": "assistant", "content": partial}
             if self.with_proposal:
                 message["tool_calls"] = [proposal]
-            return {"choices": [{"message": message, "finish_reason": "length"}]}
+            return {"choices": [{"message": message, "finish_reason": "length"}],
+                    "usage": dict(reported_usage)}
 
         async def chat_stream(self, **kwargs):
             attempts.append(kwargs)
@@ -745,6 +747,7 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
                 yield {"choices": [{"delta": {"tool_calls": [dict(proposal, index=0)]},
                                     "finish_reason": None}]}
             yield {"choices": [{"delta": {}, "finish_reason": "length"}]}
+            yield {"choices": [], "usage": dict(reported_usage)}
 
     backend = Backend()
     k.KERNEL.backend = backend
@@ -815,6 +818,47 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         assert lifecycle.status == "stage1_failed"
         assert lifecycle.failure == "durable_failure_disposition_unavailable"
         assert journal.get(failed_turns[0])["status"] == "stage1_active"
+
+        # Resume a host-owned tool frontier using only its accepted result.
+        # The missing redundant user message must not prevent exact H
+        # authentication or cause prior usage to be charged twice.
+        original = [{"role": "user", "content": "Inspect the clock source."}]
+        turn = k._agentic_begin_turn(original, fresh=True)
+        frontier = call(1702, "read", {"path": "clock.py"})
+        prior_usage = {"prompt_tokens": 31, "completion_tokens": 4, "total_tokens": 35}
+        await k.KERNEL._register_stage_tool_resume(
+            stage_key="extended_initial", history=original, secondary_system="",
+            usage=prior_usage, tools=None, tool_choice="auto",
+            data={"choices": [{"finish_reason": "tool_calls", "message": {
+                "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
+        compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
+                                 "content": "Exact clock source."}]}
+        if streamed:
+            events = []
+            async for packet in k.KERNEL.stream(compact):
+                for line in packet.decode("utf-8").splitlines():
+                    if line.startswith("data: ") and line != "data: [DONE]":
+                        events.append(json.loads(line[6:]))
+            choices = [choice for event in events for choice in event.get("choices", [])]
+            output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+            assert [choice["finish_reason"] for choice in choices
+                    if choice.get("finish_reason")] == ["length"]
+            assert [event["usage"] for event in events if "usage" in event][-1] == reported_usage
+        else:
+            result = await k.KERNEL.run(compact)
+            output = result.content
+            assert result.finish_reason == "length"
+            assert result.usage == reported_usage
+            assert not result.tool_calls
+        assert output.count(partial) == 1
+        assert len(attempts) == 4
+        assert frontier["id"] not in k.KERNEL._pending_tool_resumes
+        row = journal.get(turn)
+        assert row["status"] == "incomplete_handoff"
+        assert row["wire_sha256"] == k._sha256_text(output)
+        assert row["request_sha256"] == k._agentic_shadow_capture_user_request(original).sha256
+        assert journal.match_incomplete_handoff(row["request_sha256"], row["wire_sha256"])["turn_id"] == turn
+        assert journal.match_incomplete_handoff(row["request_sha256"], k._sha256_text(output + " altered")) is None
 
     asyncio.run(run())
 
