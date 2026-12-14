@@ -15076,6 +15076,7 @@ class JackQwenKernel:
             # answers or masquerade as a clean successful completion.
             if content_parts and not AGENTIC_MODE and stage_key not in {"extended_initial", "extended_reflection"}:
                 interruption = PartialOutputLoopInterrupt()
+                interruption.structured = _active_output_contract() is not None
                 # Preserve the answer-authorized bytes for durable evidence,
                 # not a second emission or a successful completion.
                 interruption.stage_key = stage_key
@@ -15087,7 +15088,9 @@ class JackQwenKernel:
                 raise interruption from loop_error
             if loop_retry_depth:
                 LOG.warning("Jack repeated reasoning loop after one retry: %s", loop_error)
-                raise RepeatedLoopInterrupt() from loop_error
+                interruption = RepeatedLoopInterrupt()
+                interruption.structured = _active_output_contract() is not None
+                raise interruption from loop_error
             LOG.warning("Jack native reasoning loop detected; retrying one inference: %s", loop_error)
             if AGENTIC_MODE and stage_key == "extended_initial":
                 record = _agentic_forensic_turn(history)
@@ -16393,7 +16396,9 @@ class JackQwenKernel:
                         # recoverable transport disconnect and rearms old work.
                         if AGENTIC_MODE and stage_key == "extended_initial":
                             _agentic_mark_stage1_failure("RepeatedToolCycleInterrupt")
-                        raise RepeatedToolCycleInterrupt(length, count)
+                        interruption = RepeatedToolCycleInterrupt(length, count)
+                        interruption.structured = _active_output_contract() is not None
+                        raise interruption
 
         # Every tool-enabled stage is an uninterrupted cognitive stage. Preserve
         # the complete active transcript, including failed results and recovery
