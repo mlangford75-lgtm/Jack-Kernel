@@ -403,6 +403,33 @@ def test_omni_output_exhaustion_without_reported_usage_is_not_a_secondary_error(
     assert rendered["status"] == "incomplete"
     assert rendered["incomplete_details"] == {"reason": "max_output_tokens"}
     assert rendered["output_text"] == result.content
+    # Internal stage output is not an answer, while a genuine partial
+    # nonstream answer is retained. Streaming must not duplicate it.
+    for stage in ("coder_planner", "extended_reflection", "debug_pass_1"):
+        interrupted = k.GenerationBudgetExceeded(
+            "output", partial_content="Internal draft", stage_key=stage)
+        assert interrupted.public_content() == k.MAX_OUTPUT
+    partial = k.GenerationBudgetExceeded(
+        "output", partial_content="Safe partial work", stage_key="thesis")
+    assert partial.public_content() == "Safe partial work\n\n" + k.MAX_OUTPUT
+    streamed = k.GenerationBudgetExceeded(
+        "output", partial_content="Already sent", stage_key="thesis", streamed=True)
+    assert streamed.public_content() == k.MAX_OUTPUT
+    monkeypatch.setattr(k, "ULTRA_MODE", True)
+    synthesis = k.GenerationBudgetExceeded(
+        "output", partial_content="Already sent", stage_key="extended_synthesis", streamed=True)
+    assert synthesis.public_content() == k.MAX_OUTPUT
+    monkeypatch.setattr(k, "AGENTIC_MODE", True)
+    provisional = k.GenerationBudgetExceeded(
+        "output", partial_content="Uncommitted answer", stage_key="extended_initial", streamed=True)
+    assert provisional.public_content() == "Uncommitted answer\n\n" + k.MAX_OUTPUT
+    token = k._JSON_OBJECT_OUTPUT.set({"type": "json_object"})
+    try:
+        structured = k.GenerationBudgetExceeded(
+            "output", partial_content='{"partial":', stage_key="thesis")
+        assert structured.public_content() == '{"partial":'
+    finally:
+        k._JSON_OBJECT_OUTPUT.reset(token)
 
 def test_omni_receiving_model_qualification_does_not_renew_consumed_inference(k, monkeypatch):
     import asyncio

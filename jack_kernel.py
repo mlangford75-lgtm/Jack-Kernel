@@ -13197,6 +13197,22 @@ class DurableContinuationFenceUnavailable(TaskContinuationUnavailable):
         super().__init__("durable_state")
 
 
+def _unreleased_partial_answer(stage_key: Optional[str], content: str, *, streamed: bool) -> str:
+    """Only answer-authorized text may become an incomplete public answer.
+
+    Native/final report and Deep Research Synthesis content is already public
+    when streamed. Agentic Stage 1 content remains provisional reasoning until
+    commit; preserve that partial answer once if generation cannot complete.
+    Internal plans, memory and diagnostic passes have no answer authority.
+    """
+    if stage_key is None:  # Legacy callers already supplying public partial text.
+        return content
+    public_stream_stage = stage_key in {"thesis", "debug_summary"} or (
+        ULTRA_MODE and stage_key == "extended_synthesis")
+    public = public_stream_stage or (AGENTIC_MODE and stage_key == "extended_initial")
+    return content if public and not (streamed and public_stream_stage) else ""
+
+
 class IncompleteStageOutput(RuntimeError):
     """A backend terminal is not an admitted completion or tool boundary."""
 
@@ -13205,16 +13221,7 @@ class IncompleteStageOutput(RuntimeError):
         super().__init__("Jack Kernel Message: Backend generation incomplete; completed tool effects are not replayed.")
         self.finish_reason = "content_filter" if finish_reason == "content_filter" else "operational_incomplete"
         self.usage = usage
-        # Never surface incomplete memory, Architect plans, or internal
-        # diagnostic passes as the final answer. Streaming native/final report
-        # content was already emitted; provisional Agentic A1 may be preserved.
-        public = stage_key == "thesis" or stage_key == "debug_summary" or (
-            AGENTIC_MODE and stage_key == "extended_initial") or (
-            ULTRA_MODE and stage_key == "extended_synthesis")
-        already_public = streamed and (
-            stage_key in {"thesis", "debug_summary"} or
-            (ULTRA_MODE and stage_key == "extended_synthesis"))
-        self.partial_content = content if public and not already_public else ""
+        self.partial_content = _unreleased_partial_answer(stage_key, content, streamed=streamed)
         self.structured = _active_output_contract() is not None
 
     def public_content(self) -> str:
@@ -13227,9 +13234,11 @@ class IncompleteStageOutput(RuntimeError):
 class GenerationBudgetExceeded(RuntimeError):
     """Dynamic Reasoning exhaustion, not a security violation."""
 
-    def __init__(self, kind: str, *, partial_content: str = "", usage: Any = None, message: str = MAX_OUTPUT):
+    def __init__(self, kind: str, *, partial_content: str = "", usage: Any = None,
+                 message: str = MAX_OUTPUT, stage_key: Optional[str] = None, streamed: bool = False):
         self.kind = kind
-        self.partial_content = partial_content
+        self.partial_content = _unreleased_partial_answer(stage_key, partial_content, streamed=streamed)
+        self.structured = _active_output_contract() is not None
         self.usage = usage
         self.message = message if message in {MAX_OUTPUT, MAX_CONTEXT, COMPACTION_REQUIRED} else MAX_OUTPUT
         super().__init__(self.message)
@@ -13240,6 +13249,10 @@ class GenerationBudgetExceeded(RuntimeError):
         return self.kind == "admission" and self.message in {MAX_CONTEXT, COMPACTION_REQUIRED}
 
     def public_content(self) -> str:
+        if self.structured and not self.admission_blocked:
+            # Length is represented by the terminal protocol status, not
+            # prose appended to a partial structured document.
+            return self.partial_content
         return (self.partial_content + "\n\n" if self.partial_content else "") + self.message
 
 
@@ -14197,7 +14210,7 @@ class JackQwenKernel:
         nonstream_budget.reconcile(data.get("usage"))
         if nonstream_budget.exhausted(choice.get("finish_reason"), data.get("usage")):
             raise GenerationBudgetExceeded("output", partial_content=_content_to_text(msg.get("content")),
-                                           usage=dict(usage))
+                                           usage=dict(usage), stage_key=stage_key)
         if isinstance(msg.get("tool_calls"), list):
             msg["tool_calls"] = normalize_tool_calls_for_distribution(msg.get("tool_calls"))
         screened_proposal = _screen_private_tool_recovery(msg["tool_calls"]) if msg.get("tool_calls") else False
@@ -14215,14 +14228,15 @@ class JackQwenKernel:
                 and choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}):
             # Backend output exhaustion is incomplete, not a successful frozen A1.
             raise GenerationBudgetExceeded("output", partial_content=_content_to_text(msg.get("content")),
-                                           usage=dict(usage))
+                                           usage=dict(usage), stage_key=stage_key)
         if (CODE_DEBUGGING_MODE
                 and (stage_key == "debug_summary" or _debugging_pass_from_stage_key(stage_key) is not None)
                 and choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}):
             # A real backend generation ceiling is incomplete even when the
             # optional dynamic meter was inactive. Never renew the allowance.
             raise GenerationBudgetExceeded(
-                "output", partial_content=_content_to_text(msg.get("content")), usage=dict(usage))
+                "output", partial_content=_content_to_text(msg.get("content")), usage=dict(usage),
+                stage_key=stage_key)
         if not _content_to_text(msg.get("content")).strip() and not msg.get("tool_calls") and choice.get("finish_reason") == "stop":
             if not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery"):
                 history.append({"role": "user", "content": _EMPTY_STREAM_RECOVERY_NOTICE,
@@ -14930,8 +14944,8 @@ class JackQwenKernel:
 
         budget.reconcile(budget_usage)
         if not retry_loop and budget.exhausted(finish_reason, budget_usage):
-            partial = "" if stage_key in {"thesis", "debug_summary"} else "".join(content_parts)
-            raise GenerationBudgetExceeded("output", partial_content=partial, usage=dict(usage))
+            raise GenerationBudgetExceeded("output", partial_content="".join(content_parts),
+                                           usage=dict(usage), stage_key=stage_key, streamed=True)
         if retry_loop:
             # Diagnostic only; no assistant answer, tool or memory is committed.
             yield {"kind": "reasoning", "text": "\n[Failure - Loop Detected - Reasoning; retrying once]\n"}
@@ -14967,15 +14981,15 @@ class JackQwenKernel:
                 and not tool_state and finish_reason in {"length", "max_tokens", "max_output_tokens"}):
             # Stage-1 content has been streamed as provisional reasoning, not
             # authoritative output. Return it once with explicit incomplete status.
-            raise GenerationBudgetExceeded("output", partial_content=message["content"], usage=dict(usage))
+            raise GenerationBudgetExceeded("output", partial_content=message["content"],
+                                           usage=dict(usage), stage_key=stage_key, streamed=True)
         if (CODE_DEBUGGING_MODE
                 and (stage_key == "debug_summary" or _debugging_pass_from_stage_key(stage_key) is not None)):
             if finish_reason in {"length", "max_tokens", "max_output_tokens"}:
-                # Final-report content is already public; diagnostic passes
-                # streamed their content as provisional reasoning. Do not
-                # re-emit the final report or commit incomplete pass evidence.
-                partial = "" if stage_key == "debug_summary" else message["content"]
-                raise GenerationBudgetExceeded("output", partial_content=partial, usage=dict(usage))
+                # The shared answer projection preserves already public
+                # report text and keeps incomplete diagnostic passes advisory.
+                raise GenerationBudgetExceeded("output", partial_content=message["content"],
+                                               usage=dict(usage), stage_key=stage_key, streamed=True)
             if not tool_state and finish_reason != "stop":
                 # An unknown/missing/error terminal is not an empty clean
                 # generation and does not justify another inference.
@@ -16786,11 +16800,14 @@ class JackQwenKernel:
                 call, historical=True, executor_context=state.accepted_executor_context)
             function = call.get("function", {}) if isinstance(call, dict) else {}
             capability = _read_only_capability(function.get("name"), inspector=True)
-            # Exact native read contracts have no executor-dependent effect
-            # classification. Preserve their established evidence shape; all
-            # other classifications (including contextual reads) are retained.
+            # Exact native and operator-registered read contracts do not
+            # depend on the request shell dialect. Preserve their evidence
+            # shape. Retain contextual reads and all possible mutations;
+            # an unknown or mutating prior call must not be reclassified by
+            # a later receiver's contract.
             if effect == "READ" and capability in {
-                    "native_inspect", "native_research", "native_memory"}:
+                    "native_inspect", "native_research", "native_memory",
+                    "registered_inspect", "registered_research", "registered_mixed"}:
                 history.append(item)
             else:
                 history.append({**item, "_jack_recovery_effect": effect})
