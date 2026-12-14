@@ -1498,9 +1498,9 @@ def test_k8_committed_unique_result_uses_existing_encrypted_recovery(monkeypatch
     async def run():
         from cryptography.fernet import Fernet
         from jack_tool_history_retirement import uses_durable
+        monkeypatch.setenv("JACK_API_KEY", "test-k8-authenticated-caller")
         k = load(monkeypatch, tmp_path, profile=profile)
         kernel = k.KERNEL
-        monkeypatch.setattr(k.CFG, "api_key", "test-k8-authenticated-caller")
         monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
         key = Fernet.generate_key().decode("ascii")
         path = tmp_path / "k8-pending.sqlite3"
