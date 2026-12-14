@@ -18592,67 +18592,113 @@ class JackQwenKernel:
             return
         record.status = "incomplete_handoff"
 
+    @staticmethod
+    def _optional_recovery_summary_allowed(exc: ToolRecoveryExhausted) -> bool:
+        """Do not manufacture a new cognitive operation for terminal guidance."""
+        if exc.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT:
+            return False
+        if (_one_shot_max_enabled() or AGENTIC_FLASH_MODE
+                or exc.stage_key == "coder_planner"
+                or (AGENTIC_MODE and exc.stage_key == "extended_reflection")
+                or (CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(exc.stage_key) is not None)):
+            # These stages either own a different cognitive artifact or have
+            # an explicit no-extra-inference lifecycle. Host evidence remains.
+            return False
+        meter = _DYNAMIC_REASONING_TURN.get()
+        if meter is None:
+            return False
+        if meter.stage_key not in (None, exc.stage_key):
+            return False
+        if meter.context is not None and meter.accounting.started:
+            remaining = meter.remaining_output()
+            if not meter.accounting.reconciled or remaining is None or remaining <= 0:
+                return False
+        return True
+
+    @staticmethod
+    def _recovery_response_usage(exc: ToolRecoveryExhausted, usage: Dict[str, int]) -> Dict[str, int]:
+        baseline = exc.pending_state.usage if exc.pending_state is not None else None
+        return usage_delta(normalize_usage(dict(usage)), baseline)
+
     async def _tool_recovery_handoff_nonstream(self, exc: ToolRecoveryExhausted) -> KernelResult:
-        """One tools-off final generation; always return an honest host record."""
+        """Return an honest incomplete host handoff; summarize only if eligible."""
         _agentic_mark_stage1_failure("ToolRecoveryExhausted")
         if exc.pending_state is not None:
             await self._retire_pending_tool_resume(exc.pending_state)
         record = exc.state.host_report()
+        usage = normalize_usage(dict(exc.usage))
         if exc.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT:
             return KernelResult(
                 content=record + "The security-denied operation will not be retried. "
                         "Completed tool results remain in the existing evidence.\n"
                         "[END RECOVERY HANDOFF — TASK INCOMPLETE]",
-                tool_calls=None, finish_reason="stop",
-                usage=normalize_usage(dict(exc.usage)),
+                tool_calls=None, finish_reason="operational_incomplete",
+                usage=self._recovery_response_usage(exc, usage),
             )
         answer = ""
-        try:
-            profile = replace(STAGES[exc.stage_key], allow_tools=False)
-            meter = _dynamic_reasoning_meter(
-                self.cfg, self.backend, stage_key=exc.stage_key, thinking=profile.thinking,
-            )
-            response = await self.backend.chat(
-                messages=self._tool_recovery_handoff_history(exc),
-                secondary_system=exc.secondary_system,
-                profile=profile, tools=None, tool_choice="none",
-            )
-            choice = (response.get("choices") or [{}])[0] or {}
-            message = choice.get("message") or {}
-            meter.observe("reasoning", message.get("reasoning_content") or message.get("reasoning") or message.get("thinking") or "")
-            meter.observe("output", _content_to_text(message.get("content")))
-            for call in message.get("tool_calls") or []:
-                if isinstance(call, dict):
-                    function = call.get("function") or {}
-                    meter.observe("output", str(function.get("name") or ""))
-                    meter.observe("output", str(function.get("arguments") or ""))
-            meter.reconcile(response.get("usage"))
-            if not message.get("tool_calls"):
-                answer = _content_to_text(message.get("content")).strip()
-        except Exception as error:
-            LOG.warning("Tools-off recovery handoff generation unavailable: %s", type(error).__name__)
-        wire = (record + (answer if answer else "Unable to generate an additional summary. "
+        if self._optional_recovery_summary_allowed(exc):
+            meter = None
+            reported = None
+            try:
+                async with self._semaphore, self._activity_request_scope("nonstream"):
+                    profile = replace(STAGES[exc.stage_key], allow_tools=False)
+                    meter = _dynamic_reasoning_meter(
+                        self.cfg, self.backend, stage_key=exc.stage_key, thinking=profile.thinking,
+                    )
+                    response = await self.backend.chat(
+                        messages=self._tool_recovery_handoff_history(exc),
+                        secondary_system=exc.secondary_system,
+                        profile=profile, tools=None, tool_choice="none",
+                    )
+                    reported = response.get("usage")
+                    choice = (response.get("choices") or [{}])[0] or {}
+                    message = choice.get("message") or {}
+                    meter.observe("reasoning", message.get("reasoning_content") or message.get("reasoning") or message.get("thinking") or "")
+                    meter.observe("output", _content_to_text(message.get("content")))
+                    for call in message.get("tool_calls") or []:
+                        if isinstance(call, dict):
+                            function = call.get("function") or {}
+                            meter.observe("output", str(function.get("name") or ""))
+                            meter.observe("output", str(function.get("arguments") or ""))
+                    if not message.get("tool_calls"):
+                        answer = _content_to_text(message.get("content")).strip()
+            except Exception as error:
+                LOG.warning("Tools-off recovery handoff generation unavailable: %s", type(error).__name__)
+            finally:
+                if meter is not None and (reported is not None or not meter.accounting.reconciled):
+                    meter.reconcile(reported)
+                if isinstance(reported, dict):
+                    aggregate_usage(usage, normalize_usage(dict(reported)))
+        wire = (record + (answer if answer else "Additional model summary unavailable or not needed. "
                           "The host-reported failure record above remains available.\n")
                 + "\n[END RECOVERY HANDOFF — TASK INCOMPLETE]")
         self._publish_incomplete_handoff(wire, history=exc.history, host_report=record)
         return KernelResult(
-            content=wire, tool_calls=None, finish_reason="stop",
-            usage=normalize_usage(dict(exc.usage)),
+            content=wire, tool_calls=None, finish_reason="operational_incomplete",
+            usage=self._recovery_response_usage(exc, usage),
         )
 
     async def _tool_recovery_handoff_stream(self, exc: ToolRecoveryExhausted) -> AsyncIterator[bytes]:
-        """Stream a useful failure handoff; forbid further tool execution."""
+        """Stream a useful incomplete handoff with response-local usage."""
         _agentic_mark_stage1_failure("ToolRecoveryExhausted")
         if exc.pending_state is not None:
             await self._retire_pending_tool_resume(exc.pending_state)
         response_id = "chatcmpl-jack-recovery-" + uuid.uuid4().hex
         created = int(time.time())
-        def chunk(delta: Dict[str, Any], finish_reason: Optional[str] = None) -> bytes:
-            return ("data: " + json.dumps({
+        usage = normalize_usage(dict(exc.usage))
+
+        def chunk(delta: Dict[str, Any], finish_reason: Optional[str] = None,
+                  *, report_usage: bool = False) -> bytes:
+            payload = {
                 "id": response_id, "object": "chat.completion.chunk",
                 "created": created, "model": self.cfg.virtual_model,
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-            }, ensure_ascii=False) + "\n\n").encode("utf-8")
+                "choices": [] if report_usage else [
+                    {"index": 0, "delta": delta, "finish_reason": finish_reason}],
+            }
+            if report_usage:
+                payload["usage"] = self._recovery_response_usage(exc, usage)
+            return ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8")
+
         yield chunk({"role": "assistant"})
         host_report = exc.state.host_report()
         handoff_parts = [host_report]
@@ -18661,47 +18707,55 @@ class JackQwenKernel:
             yield chunk({"content": "The security-denied operation will not be retried. "
                          "Completed tool results remain in the existing evidence.\n"
                          "[END RECOVERY HANDOFF — TASK INCOMPLETE]"})
-            yield chunk({}, "stop")
+            yield chunk({}, "operational_incomplete")
+            yield chunk({}, report_usage=True)
             yield b"data: [DONE]\n\n"
             return
         emitted = False
-        try:
-            profile = replace(STAGES[exc.stage_key], allow_tools=False)
-            meter = _dynamic_reasoning_meter(
-                self.cfg, self.backend, stage_key=exc.stage_key, thinking=profile.thinking,
-            )
+        if self._optional_recovery_summary_allowed(exc):
+            meter = None
             final_usage = None
-            async with contextlib.aclosing(self.backend.chat_stream(
-                messages=self._tool_recovery_handoff_history(exc),
-                secondary_system=exc.secondary_system, profile=profile,
-                tools=None, tool_choice="none",
-            )) as recovery_stream:
-                async for event in recovery_stream:
-                    if event.get("usage"):
-                        final_usage = event["usage"]
-                    for choice in (event.get("choices") or []):
-                        delta = choice.get("delta") or {}
-                        _, reasoning = native_reasoning_delta(delta)
-                        if isinstance(reasoning, str) and reasoning:
-                            meter.observe("reasoning", reasoning)
-                            yield chunk({"reasoning_content": reasoning})
-                        content = delta.get("content")
-                        if isinstance(content, str) and content:
-                            meter.observe("output", content)
-                            emitted = True
-                            handoff_parts.append(content)
-                            yield chunk({"content": content})
-                        for call in delta.get("tool_calls") or []:
-                            if isinstance(call, dict):
-                                function = call.get("function") or {}
-                                meter.observe("output", str(function.get("name") or ""))
-                                meter.observe("output", str(function.get("arguments") or ""))
-                        # Tool-shaped deltas are discarded, never passed to Pi.
-            meter.reconcile(final_usage)
-        except Exception as error:
-            LOG.warning("Tools-off streamed recovery handoff unavailable: %s", type(error).__name__)
+            try:
+                async with self._semaphore, self._activity_request_scope("stream"):
+                    profile = replace(STAGES[exc.stage_key], allow_tools=False)
+                    meter = _dynamic_reasoning_meter(
+                        self.cfg, self.backend, stage_key=exc.stage_key, thinking=profile.thinking,
+                    )
+                    async with contextlib.aclosing(self.backend.chat_stream(
+                        messages=self._tool_recovery_handoff_history(exc),
+                        secondary_system=exc.secondary_system, profile=profile,
+                        tools=None, tool_choice="none",
+                    )) as recovery_stream:
+                        async for event in recovery_stream:
+                            if event.get("usage"):
+                                final_usage = event["usage"]
+                            for choice in (event.get("choices") or []):
+                                delta = choice.get("delta") or {}
+                                _, reasoning = native_reasoning_delta(delta)
+                                if isinstance(reasoning, str) and reasoning:
+                                    meter.observe("reasoning", reasoning)
+                                    yield chunk({"reasoning_content": reasoning})
+                                content = delta.get("content")
+                                if isinstance(content, str) and content:
+                                    meter.observe("output", content)
+                                    emitted = True
+                                    handoff_parts.append(content)
+                                    yield chunk({"content": content})
+                                for call in delta.get("tool_calls") or []:
+                                    if isinstance(call, dict):
+                                        function = call.get("function") or {}
+                                        meter.observe("output", str(function.get("name") or ""))
+                                        meter.observe("output", str(function.get("arguments") or ""))
+                                # Tool-shaped deltas never leave the kernel.
+            except Exception as error:
+                LOG.warning("Tools-off streamed recovery handoff unavailable: %s", type(error).__name__)
+            finally:
+                if meter is not None and (final_usage is not None or not meter.accounting.reconciled):
+                    meter.reconcile(final_usage)
+                if isinstance(final_usage, dict):
+                    aggregate_usage(usage, normalize_usage(dict(final_usage)))
         if not emitted:
-            fallback = ("Additional model summary unavailable; "
+            fallback = ("Additional model summary unavailable or not needed; "
                         "consult the host-reported failure record above.\n")
             handoff_parts.append(fallback)
             yield chunk({"content": fallback})
@@ -18710,7 +18764,8 @@ class JackQwenKernel:
         self._publish_incomplete_handoff(
             "".join(handoff_parts), history=exc.history, host_report=host_report)
         yield chunk({"content": trailer})
-        yield chunk({}, "stop")
+        yield chunk({}, "operational_incomplete")
+        yield chunk({}, report_usage=True)
         yield b"data: [DONE]\n\n"
 
     async def run(
