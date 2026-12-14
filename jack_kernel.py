@@ -18948,10 +18948,22 @@ class JackQwenKernel:
             return False
         if meter.stage_key not in (None, exc.stage_key):
             return False
-        if meter.context is not None and meter.accounting.started:
-            remaining = meter.remaining_output()
-            if not meter.accounting.reconciled or remaining is None or remaining <= 0:
+        ledger = meter.accounting
+        if ledger.started:
+            # A terminal summary is optional cognition, not a new allowance.
+            # Conventional consumption has no independently enforceable
+            # remaining budget. A nominal qualified context alone is not
+            # proof that controls were actually applied to the prior attempt.
+            if (meter.stage_key != exc.stage_key or not ledger.reconciled
+                    or not ledger.total_known or not ledger.reasoning_known):
                 return False
+            if ((ledger.completion or ledger.reasoning)
+                    and not meter.requires_preserved_controls()):
+                return False
+            if meter.context is not None:
+                remaining = meter.remaining_output()
+                if remaining is None or remaining <= 0:
+                    return False
         return True
 
     @staticmethod

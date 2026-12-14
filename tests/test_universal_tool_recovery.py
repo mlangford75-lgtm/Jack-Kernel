@@ -991,6 +991,30 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
                 assert not k.KERNEL._optional_recovery_summary_allowed(exc)
                 exc.stage_key = "extended_synthesis"
                 assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                # A fresh allowance is distinct from an already consumed or
+                # uncertain conventional attempt. Both handoff transports use
+                # this gate before starting optional inference.
+                meter = k._DYNAMIC_REASONING_TURN.get()
+                meter.begin(exc.stage_key, True)
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.reconcile({"completion_tokens": 0,
+                    "completion_tokens_details": {"reasoning_tokens": 0}})
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.begin(exc.stage_key, True)
+                meter.reconcile({"completion_tokens": 20,
+                    "completion_tokens_details": {"reasoning_tokens": 5}})
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.context = 100
+                meter.reasoning_limit = 90
+                meter.output_limit = 100
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter._extended_controls_prepared = True
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.output_limit = 15
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.output_limit = 100
+                meter.accounting.reasoning_known = False
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
                 exc.stage_key = "debug_intake"
                 assert not k.KERNEL._optional_recovery_summary_allowed(exc)
         finally:
