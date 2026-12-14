@@ -7493,7 +7493,17 @@ def _tool_recovery_check(
 
 def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
     """Add role guidance only to an existing, evidence-driven recovery notice."""
-    if not advisory or not AGENTIC_CODER_MODE or _one_shot_max_enabled():
+    if not advisory:
+        return advisory
+    if stage_key == "extended_reflection":
+        return advisory + " Preserve the memory-only contract; do not attempt tools or answer the task."
+    if _one_shot_max_enabled():
+        return advisory + " Report unresolved work honestly; do not assert successful completion."
+    if _inspector_enabled() and stage_key == "extended_initial":
+        return advisory + " Inspector: remain read-only and distinguish supported findings from unverified gaps."
+    if CODE_DEBUGGING_MODE:
+        return advisory + " Debugger: distinguish diagnostic-tool limitations from target-code defects and preserve pass findings."
+    if not AGENTIC_CODER_MODE:
         return advisory
     if stage_key == "coder_planner":
         return advisory + (
@@ -7671,24 +7681,53 @@ def _filesystem_recovery_advice(tracker: ToolRecoveryState, tools: Any,
 def _tool_recovery_record_results(
     state: "PendingToolResume", results: List[Dict[str, Any]],
     *, tracker: Optional[ToolRecoveryState] = None,
-) -> None:
+) -> str:
     """Track accepted tool returns separately from verified success evidence."""
     if tracker is None:
         tracker = state.tool_recovery
     if tracker is None:
-        return
+        return ""
     calls_by_id: Dict[str, Dict[str, Any]] = {}
     for entry in reversed(state.history):
         if isinstance(entry, dict) and isinstance(entry.get("tool_calls"), list):
             for call in entry["tool_calls"]:
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls_by_id.setdefault(call["id"], call)
+    observations: Dict[str, Dict[str, Any]] = {}
+    context = getattr(state, "accepted_executor_context", None)
     for item in results:
         if not isinstance(item, dict):
             continue
         call_id = str(item.get("tool_call_id") or "")
         status = item.get("_jack_tool_outcome") or TOOL_UNKNOWN
-        op = operation_key(calls_by_id.get(call_id, {}))
+        call = calls_by_id.get(call_id, {})
+        op = operation_key(call)
+        # The old abbreviated key remains appropriate for existing advice,
+        # not equivalence or authority. The additional advisory tracker
+        # keys the exact represented call and available executor context.
+        if (call_id and call_id not in tracker.seen_tool_ids
+                and call_id in state.expected_tool_call_ids and call
+                and status in (TOOL_FAILED, TOOL_SUCCESS)):
+            function = call.get("function")
+            if isinstance(function, dict) and isinstance(function.get("name"), str):
+                raw = function.get("arguments")
+                try:
+                    arguments = json.loads(raw) if isinstance(raw, str) else raw
+                    material = json.dumps(
+                        [state.stage_key, function["name"], arguments,
+                         getattr(context, "platform", None), getattr(context, "cwd", None),
+                         getattr(context, "adapter", None), getattr(context, "command_dialect", None)],
+                        sort_keys=True, ensure_ascii=True, allow_nan=False,
+                    )
+                except (ValueError, TypeError, RecursionError):
+                    material = None
+                if material is not None:
+                    key = _sha256_text(material)
+                    batch = observations.setdefault(key, {"success": False, "errors": []})
+                    if status == TOOL_SUCCESS:
+                        batch["success"] = True
+                    else:
+                        batch["errors"].append(_content_to_text(item.get("content")))
         if status == TOOL_FAILED:
             # Match only the exact represented target of an admitted single
             # native edit. Multi-tool result order cannot prove consecutiveness.
@@ -7714,6 +7753,7 @@ def _tool_recovery_record_results(
             tracker.progress(op, call_id=call_id)
         elif status == TOOL_UNKNOWN and call_id in state.expected_tool_call_ids and call_id in calls_by_id:
             tracker.observed_return(call_id=call_id)
+    return tracker.observe_operation_batch(observations)
 
 
 # Recovery is optional until the secured, policy-bound screen is installed.
@@ -16912,7 +16952,7 @@ class JackQwenKernel:
             # The frozen transcript already includes the accepted results and
             # the settled Stage-1 recovery decisions. Never charge them again.
             return copy.deepcopy(state.frozen_stage1_history)
-        _tool_recovery_record_results(state, tool_messages, tracker=tracker)
+        operation_advice = _tool_recovery_record_results(state, tool_messages, tracker=tracker)
         history = copy.deepcopy(state.history)
         # Recovery classification belongs to the canonical working history, not
         # the accepted result transport contract. Derive it from the sealed
@@ -16998,6 +17038,16 @@ class JackQwenKernel:
                     STAGES[state.stage_key].name,
                 )
             )
+        if operation_advice:
+            notice = {
+                "role": "user",
+                "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+                           + _stage_recovery_advice(operation_advice, state.stage_key),
+                "_jack_internal_tool_validation_rejection": True,
+            }
+            if AGENTIC_CODER_MODE and state.stage_key == "coder_planner":
+                notice["_jack_internal_coder_planner_advisory"] = True
+            history.append(notice)
         if tracker.consecutive_failures and not state.deferred_tool_rejection_errors:
             # Only a newly returned failure can trigger a new advisory. An
             # UNKNOWN return must not replay stale failure guidance.

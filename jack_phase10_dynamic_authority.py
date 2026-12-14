@@ -62,6 +62,8 @@ def _recovery_material(tracker):
         "native_edit_target": tracker.native_edit_target,
         "native_edit_streak": tracker.native_edit_streak,
         "native_edit_advisory_due": tracker.native_edit_advisory_due,
+        "operation_observations": tracker.operation_observations,
+        "operation_observation_clock": tracker.operation_observation_clock,
     }
 
 

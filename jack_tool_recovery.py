@@ -8,6 +8,7 @@ The same object is checkpointed across tool-result API requests.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -16,6 +17,7 @@ SOFT_ATTEMPTS = 5
 STRONG_ATTEMPTS = 15
 HARD_ATTEMPTS = 25
 POLICY_REPEAT_LIMIT = 3
+_OPERATION_OBSERVATION_LIMIT = 64
 
 
 def operation_key(call: Any) -> str:
@@ -61,6 +63,66 @@ class ToolRecoveryState:
     native_edit_target: str = ""
     native_edit_streak: int = 0
     native_edit_advisory_due: bool = False
+    # Advisory only. Each entry is scoped to one represented operation and
+    # records reported failures, not a finding of no substantive progress.
+    operation_observations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    operation_observation_clock: int = 0
+
+    def observe_operation_batch(self, observations: Dict[str, Dict[str, Any]]) -> str:
+        """Observe accepted outcomes without inferring parallel execution order.
+
+        Unrelated successes never erase an observation. A success for the
+        same represented operation clears it; a mixed success/failure for
+        that operation does not establish a chronological repeat streak.
+        This method cannot exhaust recovery or change policy authority.
+        """
+        level = 0
+        for key, batch in sorted(observations.items()):
+            if batch["success"]:
+                self.operation_observations.pop(key, None)
+                continue
+            errors = batch["errors"]
+            if not errors:
+                continue
+            self.operation_observation_clock += 1
+            prior = self.operation_observations.get(key, {})
+            failures = prior.get("failures", 0) + len(errors)
+            # Exact full reported error fingerprint, not the truncated
+            # diagnostic string or a lossy normalization. Count at most
+            # one repeat observation per batch, not per parallel result.
+            digests = {hashlib.sha256(str(error).encode("utf-8", "surrogatepass")).hexdigest()
+                       for error in errors}
+            digest = next(iter(digests)) if len(digests) == 1 else ""
+            repeats = (prior.get("repeats", 0) + 1
+                       if digest and digest == prior.get("error") else int(bool(digest)))
+            previous_level = prior.get("level", 0)
+            current_level = (2 if failures >= STRONG_ATTEMPTS or repeats >= 6 else
+                             1 if failures >= SOFT_ATTEMPTS or repeats >= 3 else 0)
+            self.operation_observations[key] = {
+                "failures": failures, "error": digest, "repeats": repeats,
+                "level": max(previous_level, current_level),
+                "last_seen": self.operation_observation_clock,
+            }
+            if current_level > previous_level:
+                level = max(level, current_level)
+            if len(self.operation_observations) > _OPERATION_OBSERVATION_LIMIT:
+                oldest = min(self.operation_observations, key=lambda item: (
+                    self.operation_observations[item]["last_seen"], item))
+                del self.operation_observations[oldest]
+        if not level:
+            return ""
+        notice = (
+            "Jack Kernel Message: Operational Recovery Guidance. A represented operation "
+            "has repeatedly reported failure despite other tool activity. Reassess the "
+            "underlying cause and relevant state before repeating an unsuccessful method. "
+            "Equal errors alone do not establish that your work has stalled. "
+            "Continue any viable authorized approach and preserve completed work."
+        )
+        if level == 2:
+            notice += (" If no viable authorized method remains, preserve completed work and "
+                       "record the unresolved blocker, supported progress and what is needed "
+                       "next. Do not fabricate completion or bypass security restrictions.")
+        return notice
 
     def fail(self, operation: str, error: str, *, call_id: str = "",
              policy_denial: bool = False, policy_key: str = "",
@@ -223,7 +285,9 @@ class ToolRecoveryState:
                 "Repeated recovery has not produced progress. Strongly reconsider "
                 "the method, inspect the last real tool errors, and try a different "
                 "authorized approach where appropriate. Preserve all successful "
-                "results. Never bypass a security denial."
+                "results. If no viable authorized method remains, record the unresolved "
+                "blocker, supported progress and what is needed next. Do not fabricate "
+                "completion. Never bypass a security denial."
             )
         return ""
 
