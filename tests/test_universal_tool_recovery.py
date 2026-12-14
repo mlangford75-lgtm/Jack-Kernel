@@ -82,6 +82,31 @@ def test_cycle_spans_compacted_and_native_tool_evidence(monkeypatch, tmp_path, m
     assert k._agentic_exact_tool_cycle(early, [proposed], repetitions=repetitions, stage_key=stage) is None
     changed = call(91, "bash", {"command": "python verify_model.py"})
     assert k._agentic_exact_tool_cycle(h, [changed], repetitions=repetitions, stage_key=stage) is None
+    # A different exact callable identity is not a repeated operation,
+    # even where capability classification is case-insensitive.
+    distinct = call(92, "BASH", {"command": "python resort_model.py"})
+    assert k._agentic_exact_tool_cycle(h, [distinct], repetitions=repetitions, stage_key=stage) is None
+
+    # The same apparent action/result sequence may have been released as
+    # parallel batches, not as a sequential write/run loop. Preserve batch
+    # provenance through compaction and do not invent execution order.
+    raw = history(k, stage, False, repetitions)
+    parallel = [raw[0]]
+    for index in range(1, len(raw) - 2, 4):
+        write, write_result, run, run_result = raw[index:index + 4]
+        parallel.extend([
+            {**write, "tool_calls": write["tool_calls"] + run["tool_calls"]},
+            write_result, run_result,
+        ])
+    parallel.extend(raw[-2:])
+    if compact:
+        parallel, _, _ = k.KERNEL._roll_tool_frontier(parallel)
+        assert any(item.get("_jack_tool_singleton_exchange") is False for item in parallel)
+        assert any(item.get("_jack_tool_singleton_exchange") is True for item in parallel)
+        legacy = [{key: value for key, value in item.items()
+                   if key != "_jack_tool_singleton_exchange"} for item in h]
+        assert k._agentic_exact_tool_cycle(legacy, [proposed], repetitions=repetitions, stage_key=stage) is None
+    assert k._agentic_exact_tool_cycle(parallel, [proposed], repetitions=repetitions, stage_key=stage) is None
 
 
 # Keep the actual checkpoint admission gate in every stage family.

@@ -5786,9 +5786,10 @@ def _agentic_tool_action_signature(call: Any) -> Optional[Tuple[str, str, bool]]
     if not isinstance(args, dict):
         return None
     canonical = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    normalized = name.strip().casefold()
+    # Capability classification may normalize names; callable identity
+    # must not. Distinct registered/MCP functions can differ only in case.
     effect, _ = _tool_call_artifact_effect(name, canonical)
-    return normalized, _sha256_text(canonical), effect == "MUTATION"
+    return name, _sha256_text(canonical), effect == "MUTATION"
 
 
 def _agentic_exact_tool_cycle(
@@ -5835,10 +5836,17 @@ def _agentic_exact_tool_cycle(
             if message.get("_jack_stage_key") not in {None, stage_key}:
                 break
         if message.get("_jack_tool_evidence_receipt"):
+            # Older receipts and parallel batches do not attest a singleton
+            # exchange. They retain their evidence but cannot establish the
+            # ordering required by this terminal sequential-cycle guard.
+            if message.get("_jack_tool_singleton_exchange") is not True or returned:
+                break
             signature = message.get("_jack_tool_action_signature")
             result_hash = message.get("_jack_tool_result_sha256")
-            outcome = message.get("_jack_tool_outcome") or TOOL_UNKNOWN
-            if not isinstance(signature, (tuple, list)) or len(signature) != 3 or not isinstance(result_hash, str):
+            outcome = _host_reported_tool_status(message)
+            if (not isinstance(signature, (tuple, list)) or len(signature) != 3
+                    or signature[0] != message.get("_jack_tool_name")
+                    or not isinstance(result_hash, str)):
                 return None
             # Repetition is evidence of a stable action/return pattern, not
             # evidence of successful execution. Preserve UNKNOWN as UNKNOWN.
@@ -5849,14 +5857,19 @@ def _agentic_exact_tool_cycle(
                 break
         elif message.get("_jack_internal_tool_exchange") and message.get("role") == "tool":
             call_id = message.get("tool_call_id")
-            if not isinstance(call_id, str) or not call_id:
+            if not isinstance(call_id, str) or not call_id or call_id in returned:
                 return None
             result = _content_to_text(message.get("content"))
-            outcome = message.get("_jack_tool_outcome") or reported_tool_outcome(message)
+            outcome = _host_reported_tool_status(message)
             returned[call_id] = (outcome, _sha256_text(result))
         elif message.get("_jack_internal_tool_exchange") and message.get("role") == "assistant":
             calls = message.get("tool_calls")
             if not isinstance(calls, list) or not calls:
+                return None
+            if len(calls) != 1:
+                # Proposal or return order is not execution chronology.
+                break
+            if len(returned) != 1:
                 return None
             for call in reversed(calls):
                 call_id = call.get("id") if isinstance(call, dict) else None
@@ -6181,7 +6194,17 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
     if not group:
         return []
     assistant = group[0] if isinstance(group[0], dict) else {}
-    metadata = _tool_call_metadata(assistant.get("tool_calls"))
+    calls = assistant.get("tool_calls")
+    metadata = _tool_call_metadata(calls)
+    # Retain positive evidence of a complete singleton exchange, not merely
+    # the number of compact receipts that happen to survive retirement.
+    singleton_exchange = bool(
+        isinstance(calls, list) and len(calls) == 1
+        and isinstance(calls[0], dict) and isinstance(calls[0].get("id"), str)
+        and len(group) == 2 and isinstance(group[1], dict)
+        and group[1].get("role") == "tool"
+        and group[1].get("tool_call_id") == calls[0]["id"]
+    )
     stage_key = str(assistant.get("_jack_stage_key") or "unknown").strip().lower() or "unknown"
     receipts: List[Dict[str, Any]] = []
     for item in group[1:]:
@@ -6234,6 +6257,7 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
             "_jack_tool_call_id": call_id,
             "_jack_tool_name": tool_name,
             "_jack_tool_result_sha256": result_sha256,
+            "_jack_tool_singleton_exchange": singleton_exchange,
             "_jack_tool_action_signature": (
                 _agentic_tool_action_signature(next((call for call in assistant.get("tool_calls", [])
                     if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None))
