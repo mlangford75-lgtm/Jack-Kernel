@@ -1490,3 +1490,78 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
         with pytest.raises(k.TaskContinuationUnavailable):
             await replacement._consume_pending_tool_resume(messages3)
     asyncio.run(run())
+
+
+
+@pytest.mark.parametrize("profile", ["balanced", "flash"])
+def test_k8_committed_unique_result_uses_existing_encrypted_recovery(monkeypatch, tmp_path, profile):
+    async def run():
+        from cryptography.fernet import Fernet
+        from jack_tool_history_retirement import uses_durable
+        k = load(monkeypatch, tmp_path, profile=profile)
+        kernel = k.KERNEL
+        monkeypatch.setattr(k.CFG, "api_key", "test-k8-authenticated-caller")
+        monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
+        key = Fernet.generate_key().decode("ascii")
+        path = tmp_path / "k8-pending.sqlite3"
+        kernel._pending_authority._durable = k.DurablePendingStore(
+            path, key, b"k8-owner", lambda _: True)
+        user = {"role": "user", "content": "Inspect the exact clock source."}
+        history = [dict(user)]
+        turn = k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "k8-unique-result", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        proposal = {"role": "assistant", "content": "", "tool_calls": [call]}
+        await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            tools=None, tool_choice="auto",
+            data={"choices": [{"finish_reason": "tool_calls", "message": proposal}]})
+        payload = "unique source detail 32984\n" * 500
+        messages = [user, proposal, {"role": "tool", "tool_call_id": call["id"],
+                                     "content": payload, "tool_outcome": "SUCCESS"}]
+
+        class Backend:
+            calls = 0
+            async def chat_stream(self, **kwargs):
+                self.calls += 1
+                content = ("The clock has been inspected." if self.calls == 1
+                           else "The clock source was inspected and its design was established.")
+                assert self.calls <= (1 if profile == "flash" else 2)
+                yield {"choices": [{"index": 0, "delta": {"content": content},
+                                    "finish_reason": "stop"}],
+                       "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
+
+        backend = Backend()
+        kernel.backend = backend
+        frames = [chunk async for chunk in kernel.stream({"messages": messages, "stream": True})]
+        import json
+        visible = "".join(
+            str(choice.get("delta", {}).get("content") or "")
+            for frame in frames for line in frame.decode("utf-8").splitlines()
+            if line.startswith("data: ") and line[6:] != "[DONE]"
+            for choice in json.loads(line[6:]).get("choices", []))
+        record = k._agentic_forensic_journal().get(turn)
+        assert record["status"] == "complete"
+        assert backend.calls == (1 if profile == "flash" else 2)
+        assert payload not in visible
+        assert uses_durable(record.get("retirement_manifest")) == (profile != "flash")
+        incoming = messages + [{"role": "assistant", "content": visible},
+                               {"role": "user", "content": "What did we find?"}]
+        compact = k.compact_incoming_history(incoming)
+        assert any(m.get("role") == "tool" and m.get("content") == payload
+                   for m in compact) == (profile == "flash")
+        evidence = await kernel._recover_interrupted_task_evidence(messages[:2])
+        assert evidence["generation_authority"] is False
+        assert evidence["evidence"][-1]["content"] == payload
+        assert payload.encode() not in path.read_bytes()
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await kernel._recover_interrupted_task_evidence(
+                [{**user, "content": "Different task"}, proposal])
+        # Missing recovery authority must fall back to the complete caller replay.
+        kernel._pending_authority._durable = None
+        fallback = k.compact_incoming_history(incoming)
+        assert any(m.get("role") == "tool" and m.get("content") == payload for m in fallback)
+        assert backend.calls == (1 if profile == "flash" else 2)
+
+    asyncio.run(run())

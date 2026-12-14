@@ -364,6 +364,27 @@ class DurablePendingStore:
                     else "retired_frozen_answer" if retired else "interrupted_owner_absent")}
 
 
+    def read_committing_evidence(self, ids, resume, stage1_attempt, answer):
+        """Read back the owned encrypted frozen frontier for K8 eligibility.
+
+        No admission, claim, accounting, state transition or retention renewal.
+        The ordinary evidence-only recovery path must still succeed after the
+        turn commits. An absent/expired or privacy-ineligible record is not proof.
+        """
+        with self._transaction() as db:
+            record = self._exact_record(db, ids)
+            if record is None:
+                return None
+            state = record["state"]
+            if (record["resume"] != resume or record["boot"] != self._boot
+                    or record["status"] != "frozen" or state is None
+                    or state.get("durable_owner_attempt") != stage1_attempt
+                    or state.get("frozen_stage1_answer") != answer
+                    or not state.get("frozen_stage1_history")
+                    or state.get("results") is None or not self._permits(state)):
+                return None
+            return {field: state[field] for field in ("history", "calls", "results")}
+
     def seal_committed_wire(self, resume, stage1_attempt, turn_id, answer, wire, usage):
         """Retain eligible exact public wire before its journal commit.
         This field is evidence only; it cannot authorize any retry.

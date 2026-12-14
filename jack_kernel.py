@@ -10612,8 +10612,71 @@ def _agentic_context_report_request(
         LOG.warning("Agentic context accounting telemetry failed open: %s", type(exc).__name__)
 
 
+def _k8_durable_source(user, current, *, turn=None, answer=None, record=None):
+    """Reuse exact encrypted frontier readback and the existing recovery API.
+
+    Commit-time readback cannot acquire execution authority. Replay requires
+    the exact original U, frontier, committed wire and current runtime/lane.
+    Absent storage, expiry, privacy refusal, corruption and incompatible
+    profiles leave the original model-facing raw history intact.
+    """
+    if AGENTIC_FLASH_MODE or not CFG.api_key:
+        return None
+    try:
+        store = KERNEL._pending_authority._durable
+        frontier = _k8_retirement.recovery_frontier(current)
+        if store is None or not frontier:
+            return None
+        ids = [call["id"] for call in frontier]
+        if turn is not None:
+            state = _TOOL_RECOVERY_PENDING.get()
+            if (state is None or not state.in_flight
+                    or state.durable_owner_attempt != turn.stage1_attempt_id
+                    or state.frozen_stage1_answer != answer
+                    or _agentic_forensic_turn(state.history) is not turn):
+                return None
+            material = store.read_committing_evidence(
+                ids, state.resume_id, turn.stage1_attempt_id, answer)
+            owner_id = turn.turn_id
+            request_hash = turn.user_request.sha256
+        else:
+            if (not record or record["status"] != "complete"
+                    or not record["stage2_attempt"]
+                    or record["runtime_id"] != RUNTIME_ID or record["lane_id"] != LANE_ID):
+                return None
+            material = store.load_interrupted_evidence(ids)
+            if not material or material["_evidence_disposition"] != "retired_frozen_answer":
+                return None
+            committed = material.get("committed_wire")
+            if not isinstance(committed, dict) or committed.get("turn_id") != record["turn_id"]:
+                return None
+            if committed.get("stage1_attempt") != record["stage1_attempt"]:
+                return None
+            wire_id, unwrapped = _agentic_unwrap_flash_trailing_id(committed.get("content"))
+            if wire_id != record["turn_id"] or _sha256_text(unwrapped) != record["wire_sha256"]:
+                return None
+            owner_id = record["turn_id"]
+            request_hash = record["request_sha256"]
+        if not material or not _diagnostic_archive_allowed(material):
+            return None
+        # Exactly the same task/frontier check as /jack/recovery/evidence.
+        proposal = {"role": "assistant", "tool_calls": frontier}
+        target = KERNEL._corroborate_durable_frontier([user, proposal], material)
+        original = active_response_target(material["history"])
+        if (target.sha256 != request_hash or original is None
+                or material["history"][int(original["history_index"])].get("_jack_agentic_turn_id") != owner_id):
+            return None
+        accepted = (material["history"][int(original["history_index"]) + 1:]
+                    + material["results"])
+        return _k8_retirement.verified_recovery(current, accepted, frontier,
+                                                  _host_reported_tool_status)
+    except Exception as exc:
+        LOG.warning("K8 durable readback unavailable; preserve raw evidence (%s)", type(exc).__name__)
+        return None
+
+
 def _k8_commit_manifest(history, answer, memory):
-    """Establish lossless eligibility inside the existing durable commit path."""
+    """Establish lossless or verified-recoverable eligibility at durable commit."""
     if not AGENTIC_MODE or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
         return None
     try:
@@ -10632,8 +10695,13 @@ def _k8_commit_manifest(history, answer, memory):
             return (result.get("_jack_internal_tool_exchange") is True
                     and (result.get("_jack_recovery_effect")
                          or _recovery_tool_effect(call, historical=True)) == "READ")
-        return _k8_retirement.establish(history[:start], history[start + 1:],
-                                        artifacts, eligible, _host_reported_tool_status)
+        current = history[start + 1:]
+        turn = _agentic_forensic_turn(history)
+        recovery = (_k8_durable_source(history[start], current, turn=turn, answer=answer)
+                    if memory and turn is not None and not AGENTIC_FLASH_MODE else None)
+        return _k8_retirement.establish(history[:start], current, artifacts,
+                                        eligible, _host_reported_tool_status,
+                                        recovery=recovery)
     except Exception as exc:
         LOG.warning("K8 eligibility unavailable; retain original history (%s)", type(exc).__name__)
         return None
@@ -10666,9 +10734,12 @@ def _k8_project_completed_turn(retained, projected, user_index):
                         and _agentic_historical_memory_for_stage1(memory) == memory):
                     artifacts["M"] = memory
         current = retained[user_index + 1:]
+        manifest = record["retirement_manifest"]
+        recovery = (_k8_durable_source(user, current, record=record)
+                    if _k8_retirement.uses_durable(manifest) else None)
         compact = _k8_retirement.project(retained[:user_index], current, artifacts,
-                                          record["retirement_manifest"],
-                                          _host_reported_tool_status)
+                                          manifest, _host_reported_tool_status,
+                                          recovery=recovery)
         if compact is not current:
             retained[user_index + 1:] = compact
             LOG.info("K8 authenticated historical tool retirement: %d to %d messages",

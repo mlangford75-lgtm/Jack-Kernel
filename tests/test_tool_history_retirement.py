@@ -115,3 +115,44 @@ def test_parallel_group_is_all_or_nothing():
     reduced = project([], incoming, {"A1": DATA + "unique"}, manifest, status)
     assert len(reduced) == 1
     assert reduced[0]["content"].index('"id":"b","reported_status"') < reduced[0]["content"].index('"id":"a","reported_status"')
+
+
+
+def test_memory_profiles_can_retire_unique_recoverable_result():
+    from jack_tool_history_retirement import verified_recovery, uses_durable
+    current = exchange("unique", DATA)
+    incoming = replay(current)
+    frontier = incoming[0]["tool_calls"]
+    recovery = verified_recovery(incoming, current, frontier, status)
+    artifacts = {"M": "The clock was inspected; its SVG structure is valid."}
+    manifest = establish([], current, artifacts, eligible, status, recovery=recovery)
+    assert uses_durable(manifest)
+    assert DATA not in manifest
+    assert "unique" not in manifest
+    reduced = project([], incoming, artifacts, manifest, status, recovery=recovery)
+    assert len(reduced) == 1 and DATA not in reduced[0]["content"]
+    assert "/jack/recovery/evidence" in reduced[0]["content"]
+    assert project([], incoming, artifacts, manifest, status) is incoming
+    altered = exchange("unique", DATA + "changed")
+    wrong = verified_recovery(incoming, altered, frontier, status)
+    assert project([], incoming, artifacts, manifest, status, recovery=wrong) is incoming
+    assert establish([], current, artifacts, eligible, status) is None
+
+
+def test_recoverable_parallel_group_requires_exact_readback_of_every_result():
+    from jack_tool_history_retirement import verified_recovery
+    one = exchange("first", DATA)
+    two = exchange("second", DATA + "other")
+    current = [{**one[0], "tool_calls": one[0]["tool_calls"] + two[0]["tool_calls"]},
+               two[1], one[1]]
+    incoming = replay(current)
+    frontier = incoming[0]["tool_calls"]
+    recovery = verified_recovery(incoming, current, frontier, status)
+    manifest = establish([], current, {"M": "distillation"}, eligible, status, recovery=recovery)
+    assert manifest
+    assert len(project([], incoming, {"M": "distillation"}, manifest, status, recovery=recovery)) == 1
+    assert verified_recovery(incoming, current[:-1], frontier, status) is None
+    failed = copy.deepcopy(current)
+    failed[-1]["_jack_tool_outcome"] = "FAILED"
+    bad = verified_recovery(incoming, failed, frontier, status)
+    assert project([], incoming, {"M": "distillation"}, manifest, status, recovery=bad) is incoming
