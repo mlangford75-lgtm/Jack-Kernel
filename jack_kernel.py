@@ -16460,18 +16460,9 @@ class JackQwenKernel:
                 return False
         return True
 
-    def _restore_durable_tool_resume(self, messages, ids):
-        """Recover a sealed prior-runtime suspension or pre-dispatch acceptance.
-
-        Caller replay corroborates identity but never supplies restored authority,
-        history, counters or stage instructions.
-        """
-        store = self._pending_authority._durable
-        if store is None:
-            return
-        material = store.load(ids)
-        if material is None:
-            return
+    @staticmethod
+    def _corroborate_durable_frontier(messages, material):
+        """Exact original user artifact and released calls, not caller authority."""
         history = material["history"]
         target = _agentic_shadow_capture_user_request(history)
         supplied = _agentic_shadow_capture_user_request(messages)
@@ -16493,6 +16484,90 @@ class JackQwenKernel:
                 for call in calls)
                 or len({call["id"] for call in calls}) != len(expected)):
             raise TaskContinuationUnavailable("unbound_tool")
+        return target
+
+    async def _recover_interrupted_task_evidence(self, messages):
+        """Recover only completed, host-retained evidence without cognition."""
+        # An explicit evidence-only request ends at the original released
+        # proposal. No caller-supplied result is accepted into durable state.
+        if (not isinstance(messages, list) or not messages
+                or not isinstance(messages[-1], dict)
+                or messages[-1].get("role") != "assistant"
+                or not isinstance(messages[-1].get("tool_calls"), list)):
+            raise TaskContinuationUnavailable("unbound_tool")
+        calls = messages[-1]["tool_calls"]
+        ids = [call.get("id") for call in calls if isinstance(call, dict)]
+        if (not ids or len(ids) != len(calls)
+                or any(not isinstance(ident, str) or not ident or ident != ident.strip()
+                       for ident in ids)
+                or len(ids) != len(set(ids))):
+            raise TaskContinuationUnavailable("unbound_tool")
+        store = self._pending_authority._durable
+        if store is None:
+            raise TaskContinuationUnavailable("durable_state")
+        async with self._pending_tool_resume_lock:
+            # Do not claim or register a state, refresh model discovery, or
+            # invoke a stage. The store serializes this observation with claims.
+            try:
+                material = store.load_interrupted_evidence(ids)
+            except DynamicAuthorityUnavailable:
+                raise TaskContinuationUnavailable("durable_state") from None
+            if material is None:
+                raise TaskContinuationUnavailable("durable_state")
+            target = self._corroborate_durable_frontier(messages, material)
+            history = material["history"]
+            boundary = int(active_response_target(history)["history_index"]) + 1
+            evidence = []
+            for item in history[boundary:] + material["results"]:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("_jack_tool_evidence_receipt") is True:
+                    evidence.append({
+                        "kind": "compact_receipt", "tool_call_id": item.get("_jack_tool_call_id"),
+                        "content": item.get("content"),
+                        "reported_outcome": _host_reported_tool_status(item),
+                    })
+                elif (item.get("role") == "tool"
+                        and item.get("_jack_internal_tool_exchange") is True):
+                    evidence.append({
+                        "kind": "accepted_result", "tool_call_id": item.get("tool_call_id"),
+                        "content": item.get("content"),
+                        "reported_outcome": _host_reported_tool_status(item),
+                    })
+            # Do not expose the canonical transcript, native reasoning,
+            # system/developer messages or hidden memory. A sealed frozen A1
+            # is completed answer material, not a successful task commit.
+            frozen = material["frozen_stage1_answer"]
+            frozen_history = material["frozen_stage1_history"]
+            if not (isinstance(frozen, str) and frozen and frozen_history
+                    and frozen_history[-1].get("content") == frozen):
+                frozen = None
+            result = {
+                "status": "evidence_only", "task_sha256": target.sha256,
+                "stage": material["stage"], "generation_authority": False,
+                "interrupted_consumption_known": False,
+                "recorded_usage_before_interruption": material["usage"],
+                "evidence": evidence,
+            }
+            if frozen is not None:
+                result["frozen_answer"] = frozen
+                result["recorded_frozen_usage"] = material["frozen_stage1_usage"]
+            return result
+
+    def _restore_durable_tool_resume(self, messages, ids):
+        """Recover a sealed prior-runtime suspension or pre-dispatch acceptance.
+
+        Caller replay corroborates identity but never supplies restored authority,
+        history, counters or stage instructions.
+        """
+        store = self._pending_authority._durable
+        if store is None:
+            return
+        material = store.load(ids)
+        if material is None:
+            return
+        target = self._corroborate_durable_frontier(messages, material)
+        history = material["history"]
         allowed = ({"extended_initial", "coder_planner"} if AGENTIC_CODER_MODE
                    else {"extended_initial"} if AGENTIC_MODE else {"thesis"})
         if (CODE_DEBUGGING_MODE or DEEP_REASONING_MODE or ULTRA_MODE
@@ -21363,6 +21438,31 @@ async def phase4_executor_path_admission(request: Request) -> Dict[str, Any]:
 def _project_tool_evidence_release(evidence: Dict[str, Any]) -> Dict[str, Any]:
     """Fail closed until the host-owned credential/Canary release gate is installed."""
     raise HTTPException(status_code=503, detail="Tool evidence release authority unavailable")
+
+
+@APP.post("/jack/recovery/evidence")
+async def jack_interrupted_task_evidence(request: Request) -> Dict[str, Any]:
+    """Authenticated, non-executing recovery of interrupted durable work."""
+    await enforce_kernel_auth(request)
+    if not CFG.api_key:
+        raise HTTPException(status_code=503, detail="Authenticated durable recovery unavailable")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid recovery request") from None
+    if not isinstance(body, dict) or set(body) != {"messages"}:
+        raise HTTPException(status_code=400, detail="Recovery requires the exact task and released tool proposal")
+    # Strip all caller-supplied host fields before task/frontier matching.
+    messages = sanitize_agent_request({"messages": body["messages"]})["messages"]
+    try:
+        evidence = await KERNEL._recover_interrupted_task_evidence(messages)
+        return _project_tool_evidence_release(evidence)
+    except Exception as exc:
+        failure = public_security_failure(exc)
+        if failure is None:
+            raise
+        status, code, message = failure
+        raise HTTPException(status_code=status, detail={"error": code, "message": message}) from None
 
 
 @APP.get("/jack/tool-evidence/{tool_call_id}")

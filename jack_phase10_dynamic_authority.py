@@ -149,20 +149,24 @@ class DurablePendingStore:
         self._owner_dead = owner_dead
         self._host = socket.gethostname()
 
-    def _abrupt_conventional_retry(self, record):
-        # The store is operator-provisioned private local storage. A boot
-        # identifier alone does not prove death. Legacy and bounded attempts
-        # and retrospective work cannot grant automatic restart inference.
+    def _interrupted_owner_absent(self, record):
+        """A different boot identifier is not evidence of process death."""
         state = record.get("state")
         pid = record.get("pid")
         return bool(record["status"] == "claimed"
-                    and record.get("dispatch_class") == "conventional_unmetered"
+                    and record["boot"] != self._boot
                     and record.get("host") == self._host
                     and type(pid) is int and pid > 0 and pid != os.getpid()
                     and self._owner_dead is not None
                     and self._owner_dead(pid) is True
-                    and state is not None and state["results"] is not None
-                    and state["frozen_stage1_history"] is None)
+                    and state is not None and state["results"] is not None)
+
+    def _abrupt_conventional_retry(self, record):
+        # Legacy/bounded attempts and retrospective work cannot grant
+        # automatic restart inference, even when evidence is recoverable.
+        return bool(self._interrupted_owner_absent(record)
+                    and record.get("dispatch_class") == "conventional_unmetered"
+                    and record["state"]["frozen_stage1_history"] is None)
 
     def _locator(self, call_id):
         return hmac.new(self._locator_key, call_id.encode("utf-8", "surrogatepass"),
@@ -265,31 +269,64 @@ class DurablePendingStore:
                            (self._seal(prior_record), predecessor))
         return True
 
+    def _exact_record(self, db, ids):
+        rows = {}
+        for call in ids:
+            row = db.execute(
+                "SELECT r.resume,r.sealed FROM pending_calls c JOIN pending_records r "
+                "ON c.resume=r.resume WHERE c.locator=?", (self._locator(call),)).fetchone()
+            if row is not None:
+                rows[row[0]] = self._open(*row)
+        if not rows:
+            return None
+        if len(rows) != 1:
+            raise ValueError("multiple durable suspensions")
+        record = next(iter(rows.values()))
+        if record["created"] < time.time() - 6 * 60 * 60:
+            return None
+        if (len(ids) != len(set(ids)) or set(ids) != set(record["expected"])):
+            raise ValueError("durable frontier mismatch")
+        return record
+
     def load(self, ids):
         with self._transaction() as db:
-            rows = {}
-            for call in ids:
-                row = db.execute(
-                    "SELECT r.resume,r.sealed FROM pending_calls c JOIN pending_records r "
-                    "ON c.resume=r.resume WHERE c.locator=?", (self._locator(call),)).fetchone()
-                if row is not None:
-                    rows[row[0]] = self._open(*row)
-            if not rows:
-                return None
-            if len(rows) != 1:
-                raise ValueError("multiple durable suspensions")
-            record = next(iter(rows.values()))
-            if record["created"] < time.time() - 6 * 60 * 60:
+            record = self._exact_record(db, ids)
+            if record is None:
                 return None
             abrupt = self._abrupt_conventional_retry(record)
             if ((record["status"] not in {"awaiting", "accepted", "frozen"} and not abrupt)
-                    or record["boot"] == self._boot or record["state"] is None
-                    or len(ids) != len(set(ids)) or set(ids) != set(record["expected"])):
+                    or record["boot"] == self._boot or record["state"] is None):
                 raise ValueError("durable suspension not recoverable")
             # A load is observational. Ownership changes only in the atomic
             # claim transaction after caller evidence has been corroborated.
             return {**record["state"], "_restore_boot": record["boot"],
                     "_abrupt_conventional": abrupt}
+
+    def load_interrupted_evidence(self, ids):
+        """Read authenticated work, not an executable suspension.
+
+        Never register, claim, settle, change boot ownership or reopen the
+        generation ledger here. The ordinary load/claim fence is unchanged.
+        Only a complete exact frontier of a demonstrably absent owner can
+        retrieve a still-retained claimed record. Retired records are excluded.
+        """
+        with self._transaction() as db:
+            record = self._exact_record(db, ids)
+            if record is None:
+                return None
+            if not self._interrupted_owner_absent(record):
+                raise ValueError("interrupted evidence unavailable")
+            state = record["state"]
+            if not self._permits(state):
+                raise ValueError("interrupted evidence unavailable")
+            # Return only the material needed for host corroboration and
+            # evidence projection. Deliberately omit all resume/accounting
+            # controls, system framing, tool catalog and ownership fields.
+            return {field: state[field] for field in (
+                "history", "calls", "results", "stage", "usage",
+                "frozen_stage1_answer", "frozen_stage1_history",
+                "frozen_stage1_usage")}
+
 
     def claim(self, resume, material, *, new_accept, transfer_from=None):
         state = json.loads(material.decode("utf-8", "surrogatepass"))

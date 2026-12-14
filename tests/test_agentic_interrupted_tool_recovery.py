@@ -1105,6 +1105,7 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         with pytest.raises(k.DynamicAuthorityUnavailable):
             third._pending_authority.start_inference(resumed)
         fourth._pending_authority.start_inference(fourth_state)
+        fourth._pending_authority.note_dispatch(fourth_state, conventional=False)
         # A subsequent unreported attempt cannot reopen restart authority.
         restored_meter.accounting.begin()
         await fourth._rearm_pending_tool_resume(fourth_state)
@@ -1120,6 +1121,32 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         finally:
             k._AGENTIC_TURN_LIFECYCLES.clear()
             k._AGENTIC_TURN_LIFECYCLES.update(fourth_lifecycles)
+        # A dead bounded owner cannot reopen generation, but its accepted
+        # work is recoverable independently, without changing the record.
+        from jack_phase10_dynamic_authority import os as store_os
+        owner_pid = store_os.getpid()
+        fifth._pending_authority._durable._owner_dead = lambda pid: pid == owner_pid
+        before = path.read_bytes()
+        with monkeypatch.context() as probe:
+            probe.setattr(store_os, "getpid", lambda: owner_pid + 1)
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fifth._consume_pending_tool_resume(messages)
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fifth._recover_interrupted_task_evidence(
+                    [{**messages[0], "content": "Different task"}, messages[1]])
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fifth._recover_interrupted_task_evidence(messages)
+            recovered_work = await fifth._recover_interrupted_task_evidence(messages[:-1])
+            assert recovered_work["generation_authority"] is False
+            assert recovered_work["interrupted_consumption_known"] is False
+            assert recovered_work["evidence"] == [{
+                "kind": "accepted_result", "tool_call_id": call["id"],
+                "content": "exact returned source", "reported_outcome": k.TOOL_UNKNOWN}]
+            assert "history" not in recovered_work and "secondary_system" not in recovered_work
+            assert not fifth._pending_tool_resumes
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fifth._consume_pending_tool_resume(messages)
+        assert path.read_bytes() == before
         # A live exact-result retry can publish a successor. Verify the
         # durable predecessor is retired before normal in-memory cleanup.
         async with fourth._request_resume_scope(messages) as admitted:
