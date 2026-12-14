@@ -590,11 +590,54 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
         result = await kernel.run({"messages": body["messages"]})
         assert result.content == "ordinary answer"
         assert "response_format" not in backend._client.requests[-1]
+        for reason in ("unknown", "content_filter"):
+            backend._client = JSONClient("useful partial output", reason)
+            incomplete = await kernel.run({"messages": body["messages"]})
+            assert incomplete.finish_reason in ("operational_incomplete", "content_filter")
+            assert incomplete.content.startswith("useful partial output")
+            backend._client = JSONClient("useful partial output", reason)
+            wire = b"".join([part async for part in kernel.stream(
+                {"messages": body["messages"], "stream": True})])
+            assert wire.count(b"useful partial output") == 1
+            assert b'"finish_reason": "stop"' not in wire
+            assert len(backend._client.requests) == 1
+        backend._client = JSONClient('{"value":', "content_filter")
+        incomplete = await kernel.run(body)
+        assert incomplete.finish_reason == "content_filter" and incomplete.content == '{"value":'
 
-        with pytest.raises(native.HTTPException):
-            native.sanitize_agent_request({**body, "response_format": {
-                "type": "json_schema", "json_schema": {"name": "unqualified",
-                    "schema": {"type": "object"}, "strict": True}}})
+        schema = {"type": "json_schema", "json_schema": {
+            "name": "verified_result", "strict": True, "schema": {
+                "type": "object", "properties": {
+                    "value": {"type": "integer"},
+                    "tags": {"type": "array", "items": {"type": ["string", "null"]}}},
+                "required": ["value", "tags"], "additionalProperties": False}}}
+        structured = {**body, "response_format": schema}
+        for streamed in (False, True):
+            backend._client = JSONClient('{"value":42,"tags":["ok",null]}')
+            if streamed:
+                wire = b"".join([part async for part in kernel.stream({**structured, "stream": True})])
+                assert b'"finish_reason": "stop"' in wire
+            else:
+                assert (await kernel.run(structured)).finish_reason == "stop"
+            assert backend._client.requests[-1]["response_format"] == schema
+            for invalid in ('{"value":true,"tags":[]}', '{"value":42,"tags":[1]}',
+                            '{"value":42}', '{"value":42,"tags":[],"extra":1}',
+                            '{"value":42,"value":43,"tags":[]}'):
+                backend._client = JSONClient(invalid)
+                with pytest.raises(native.HTTPException):
+                    if streamed:
+                        async for _ in kernel.stream({**structured, "stream": True}):
+                            pass
+                    else:
+                        await kernel.run(structured)
+                assert not native._JSON_OBJECT_OUTPUT.get()
+        for unsupported in ({"$ref": "https://example.invalid/schema"},
+                            {"type": "string", "pattern": ".*"},
+                            {"type": "object", "additionalProperties": {"type": "string"}}):
+            invalid_schema = copy.deepcopy(schema)
+            invalid_schema["json_schema"]["schema"]["properties"]["value"] = unsupported
+            with pytest.raises(native.HTTPException):
+                native.sanitize_agent_request({**body, "response_format": invalid_schema})
         # Agentic retains its explicit incompatibility and cannot be
         # silently converted to a native JSON-only response.
         with pytest.raises(m.HTTPException):

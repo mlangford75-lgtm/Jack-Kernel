@@ -6986,7 +6986,7 @@ def _tool_rejection_notice(
 _SEQUENTIAL_TOOL_CALLS: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "jack_sequential_tool_calls", default=False,
 )
-_JSON_OBJECT_OUTPUT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+_JSON_OBJECT_OUTPUT: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "jack_json_object_output", default=False,
 )
 
@@ -6998,21 +6998,180 @@ def _native_json_object_compatible() -> bool:
                 or CODE_DEBUGGING_MODE or TRANSLATOR_MODE)
 
 
+_SCHEMA_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
+_SCHEMA_FIELDS = frozenset({
+    "type", "properties", "required", "additionalProperties", "items",
+    "enum", "const", "title", "description",
+})
+
+
+def _validate_supported_output_schema(root: Any) -> None:
+    """Admit a bounded, local JSON Schema subset; never ignore a constraint.
+
+    No references, regex, combinatorial applicators, executable extensions,
+    or network resolution. Unsupported schemas are explicitly incompatible.
+    This is a presentation validator, not tool authority or model policy.
+    """
+    remaining = 512
+
+    def scalar(value):
+        return value is None or type(value) in (str, int, float, bool)
+
+    def visit(node, depth):
+        nonlocal remaining
+        remaining -= 1
+        if (remaining < 0 or depth > 24 or not isinstance(node, dict)
+                or not set(node).issubset(_SCHEMA_FIELDS)):
+            raise ValueError("unsupported schema")
+        kinds = node.get("type")
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        if (not isinstance(kinds, list) or not kinds
+                or any(not isinstance(kind, str) or kind not in _SCHEMA_TYPES for kind in kinds)
+                or len(kinds) != len(set(kinds))):
+            raise ValueError("unsupported type")
+        if any(key in node and not isinstance(node[key], str) for key in ("title", "description")):
+            raise ValueError("invalid annotation")
+        if "enum" in node and (not isinstance(node["enum"], list)
+                or not node["enum"] or len(node["enum"]) > 128
+                or not all(scalar(value) for value in node["enum"])):
+            raise ValueError("unsupported enum")
+        if "const" in node and not scalar(node["const"]):
+            raise ValueError("unsupported const")
+        if any(key in node for key in ("properties", "required", "additionalProperties")):
+            if "object" not in kinds:
+                raise ValueError("object constraint")
+            properties = node.get("properties", {})
+            required = node.get("required", [])
+            if (not isinstance(properties, dict)
+                    or any(not isinstance(key, str) for key in properties)
+                    or not isinstance(required, list)
+                    or any(not isinstance(key, str) or key not in properties for key in required)
+                    or len(set(required)) != len(required)
+                    or type(node.get("additionalProperties", True)) is not bool):
+                raise ValueError("unsupported object constraint")
+            for child in properties.values():
+                visit(child, depth + 1)
+        if "items" in node:
+            if "array" not in kinds:
+                raise ValueError("array constraint")
+            visit(node["items"], depth + 1)
+
+    if not isinstance(root, dict) or root.get("type") != "object":
+        raise ValueError("root must be an object")
+    visit(root, 0)
+
+
+def _native_output_contract(value: Any) -> Dict[str, Any]:
+    """Validate before backend dispatch and retain an exact detached contract."""
+    try:
+        if value == {"type": "json_object"}:
+            return {"type": "json_object"}
+        if (not isinstance(value, dict) or set(value) != {"type", "json_schema"}
+                or value.get("type") != "json_schema"):
+            raise ValueError("unsupported format")
+        spec = value["json_schema"]
+        if (not isinstance(spec, dict)
+                or not set(spec).issubset({"name", "description", "schema", "strict"})
+                or not isinstance(spec.get("name"), str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", spec["name"])
+                or ("description" in spec and not isinstance(spec["description"], str))
+                or spec.get("strict", True) is not True):
+            raise ValueError("unsupported schema contract")
+        encoded = json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+        if len(encoded) > 65536:
+            raise ValueError("schema too large")
+        _validate_supported_output_schema(spec.get("schema"))
+        return json.loads(encoded)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        raise HTTPException(status_code=400, detail=(
+            "Jack Kernel Message: Unsupported or invalid native structured-output schema. "
+            "Use a bounded object schema with type, properties, required, boolean additionalProperties, "
+            "items, scalar enum/const and title/description; references and other keywords are not supported."
+        )) from None
+
+
+def _active_output_contract() -> Optional[Dict[str, Any]]:
+    value = _JSON_OBJECT_OUTPUT.get()
+    # Legacy encrypted checkpoints recorded the original json_object boolean.
+    if value is True:
+        return {"type": "json_object"}
+    return value if isinstance(value, dict) else None
+
+
+def _output_schema_matches(schema: Dict[str, Any], value: Any) -> bool:
+    """Check only the fully admitted local subset, with JSON type semantics."""
+    from decimal import Decimal
+
+    def numeric(item):
+        return type(item) is int or isinstance(item, Decimal)
+
+    def equal(left, right):
+        if numeric(left) and numeric(right):
+            return left == right
+        return type(left) is type(right) and left == right
+
+    kinds = schema["type"]
+    kinds = [kinds] if isinstance(kinds, str) else kinds
+    actual = ("null" if value is None else "boolean" if type(value) is bool
+              else "object" if isinstance(value, dict) else "array" if isinstance(value, list)
+              else "string" if isinstance(value, str) else "number" if numeric(value) else "")
+    if actual not in kinds:
+        if not (actual == "number" and "integer" in kinds
+                and (type(value) is int or value == value.to_integral_value())):
+            return False
+    if "enum" in schema and not any(equal(value, item) for item in schema["enum"]):
+        return False
+    if "const" in schema and not equal(value, schema["const"]):
+        return False
+    if actual == "object":
+        properties = schema.get("properties", {})
+        if any(key not in value for key in schema.get("required", [])):
+            return False
+        if schema.get("additionalProperties", True) is False and any(key not in properties for key in value):
+            return False
+        if any(key in properties and not _output_schema_matches(properties[key], item)
+               for key, item in value.items()):
+            return False
+    if actual == "array" and "items" in schema:
+        return all(_output_schema_matches(schema["items"], item) for item in value)
+    return True
+
+
 def _require_json_object_output(content: Any) -> None:
     """Check exact answer bytes, without extracting, rewriting or logging them."""
-    if not _JSON_OBJECT_OUTPUT.get():
+    contract = _active_output_contract()
+    if contract is None:
         return
+
+    from decimal import Decimal, InvalidOperation
 
     def reject_constant(value):
         raise ValueError("non-JSON numeric constant")
 
+    def unique_object(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate JSON member")
+            out[key] = value
+        return out
+
+    valid = False
     try:
-        value = json.loads(content, parse_constant=reject_constant) if isinstance(content, str) else None
-    except (ValueError, TypeError, RecursionError):
-        value = None
-    if not isinstance(value, dict):
+        options = {"parse_constant": reject_constant, "parse_float": Decimal}
+        if contract["type"] == "json_schema":
+            options["object_pairs_hook"] = unique_object
+        value = json.loads(content, **options) if isinstance(content, str) else None
+        valid = isinstance(value, dict)
+        if valid and contract["type"] == "json_schema":
+            schema = json.loads(json.dumps(contract["json_schema"]["schema"],
+                                           allow_nan=False), parse_float=Decimal)
+            valid = _output_schema_matches(schema, value)
+    except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
+        valid = False
+    if not valid:
         raise HTTPException(status_code=502, detail=(
-            "Jack Kernel Message: Backend did not produce the requested JSON object. "
+            "Jack Kernel Message: Backend did not produce the requested JSON object or supported schema. "
             "The output is not certified as complete; completed tool effects are not replayed."))
 
 _SEQUENTIAL_WITHHELD_NOTICE = (
@@ -10572,10 +10731,8 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(output_format, dict) or output_format.get("type") not in (
                 "text", "json_object", "json_schema"):
             raise HTTPException(status_code=400, detail="Unsupported response_format contract")
-        if output_format["type"] == "json_object" and _native_json_object_compatible():
-            if set(output_format) != {"type"}:
-                raise HTTPException(status_code=400, detail="Invalid json_object response_format")
-            sanitized["response_format"] = {"type": "json_object"}
+        if output_format["type"] != "text" and _native_json_object_compatible():
+            sanitized["response_format"] = _native_output_contract(output_format)
         elif output_format["type"] != "text":
             raise HTTPException(status_code=400, detail=(
                 "Jack Kernel Message: Strict structured output is not qualified "
@@ -12408,9 +12565,10 @@ class OpenAICompatibleBackend:
             payload["seed"] = stage_seed
 
         payload.update(tool_surface)
-        if (_JSON_OBJECT_OUTPUT.get() and _native_json_object_compatible()
+        output_contract = _active_output_contract()
+        if (output_contract is not None and _native_json_object_compatible()
                 and profile.name == STAGES["thesis"].name):
-            payload["response_format"] = {"type": "json_object"}
+            payload["response_format"] = copy.deepcopy(output_contract)
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
         self._cache_router.apply_hint(payload, cache_decision)
@@ -12834,6 +12992,33 @@ class DurableContinuationFenceUnavailable(TaskContinuationUnavailable):
 
     def __init__(self):
         super().__init__("durable_state")
+
+
+class IncompleteStageOutput(RuntimeError):
+    """A backend terminal is not an admitted completion or tool boundary."""
+
+    def __init__(self, *, stage_key: str, content: str, usage: Any,
+                 finish_reason: Any, streamed: bool):
+        super().__init__("Jack Kernel Message: Backend generation incomplete; completed tool effects are not replayed.")
+        self.finish_reason = "content_filter" if finish_reason == "content_filter" else "operational_incomplete"
+        self.usage = usage
+        # Never surface incomplete memory, Architect plans, or internal
+        # diagnostic passes as the final answer. Streaming native/final report
+        # content was already emitted; provisional Agentic A1 may be preserved.
+        public = stage_key == "thesis" or stage_key == "debug_summary" or (
+            AGENTIC_MODE and stage_key == "extended_initial") or (
+            ULTRA_MODE and stage_key == "extended_synthesis")
+        already_public = streamed and (
+            stage_key in {"thesis", "debug_summary"} or
+            (ULTRA_MODE and stage_key == "extended_synthesis"))
+        self.partial_content = content if public and not already_public else ""
+        self.structured = _active_output_contract() is not None
+
+    def public_content(self) -> str:
+        # An interrupted structured document must not acquire a prose suffix.
+        if self.structured:
+            return self.partial_content
+        return (self.partial_content + "\n\n" if self.partial_content else "") + str(self)
 
 
 class GenerationBudgetExceeded(RuntimeError):
@@ -13329,7 +13514,7 @@ class PendingToolResume:
     deferred_tool_policy_keys: Tuple[str, ...] = ()
     generation_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
     sequential_tools: bool = False
-    json_object_output: bool = False
+    json_object_output: Any = False  # legacy bool or sealed native output contract
     # Sealed producer inference provenance, not continuation authority.
     # A different authorized receiver may continue the same task.
     backend_binding: Optional[Tuple[str, str, str, int, str]] = None
@@ -13766,6 +13951,15 @@ class JackQwenKernel:
         if isinstance(msg.get("tool_calls"), list):
             msg["tool_calls"] = normalize_tool_calls_for_distribution(msg.get("tool_calls"))
         screened_proposal = _screen_private_tool_recovery(msg["tool_calls"]) if msg.get("tool_calls") else False
+        reason = choice.get("finish_reason")
+        if (reason not in ("stop", "tool_calls", "length", "max_tokens", "max_output_tokens")
+                or (reason == "tool_calls" and not msg.get("tool_calls"))):
+            # Structured contracts keep their explicit failure semantics, but
+            # ordinary safe partial content remains available to the caller.
+            if _active_output_contract() is not None and reason != "content_filter":
+                raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+            raise IncompleteStageOutput(stage_key=stage_key, content=_content_to_text(msg.get("content")),
+                                        usage=dict(usage), finish_reason=reason, streamed=False)
         if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
                 and not msg.get("tool_calls")
                 and choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}):
@@ -14520,6 +14714,12 @@ class JackQwenKernel:
             "role": "assistant",
             "content": "".join(content_parts),
         }
+        if (finish_reason not in {"stop", "tool_calls", "length", "max_tokens", "max_output_tokens"}
+                or (finish_reason == "tool_calls" and not tool_state)):
+            if _active_output_contract() is not None and finish_reason != "content_filter":
+                raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+            raise IncompleteStageOutput(stage_key=stage_key, content=message["content"],
+                                        usage=dict(usage), finish_reason=finish_reason, streamed=True)
         if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
                 and not tool_state and finish_reason in {"length", "max_tokens", "max_output_tokens"}):
             # Stage-1 content has been streamed as provisional reasoning, not
@@ -14539,7 +14739,8 @@ class JackQwenKernel:
                 raise HTTPException(status_code=502, detail=(
                     f"{profile.name} did not complete successfully. "
                     "Previously committed diagnostic work is retained; incomplete output is not a completed report."))
-        if not message["content"] and not reasoning_content_parts and not reasoning_parts and not tool_state:
+        if (finish_reason == "stop" and not message["content"]
+                and not reasoning_content_parts and not reasoning_parts and not tool_state):
             if AGENTIC_MODE and stage_key in {"extended_initial", "extended_reflection"}:
                 # A wholly empty SSE completion has released no model content or
                 # executable tool action. Retry exactly once using streaming,
@@ -14595,7 +14796,7 @@ class JackQwenKernel:
         # Recover incomplete backend generations across all modes. Thinking
         # text without a final answer or structured call is NOT completed work.
         # Never interpret raw tool-shaped text as executor authority.
-        if not message["content"].strip() and not tool_state:
+        if finish_reason == "stop" and not message["content"].strip() and not tool_state:
             if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
                     and (_coder_planner_rejection_count(history) >= 2
                          or _coder_planner_repeated_inspection_pending(history))):
@@ -15869,7 +16070,7 @@ class JackQwenKernel:
             deferred_tool_retry_payload=retry_payload,
             deferred_tool_policy_keys=deferred_policy_keys,
             sequential_tools=_SEQUENTIAL_TOOL_CALLS.get(),
-            json_object_output=_JSON_OBJECT_OUTPUT.get(),
+            json_object_output=copy.deepcopy(_JSON_OBJECT_OUTPUT.get()),
             backend_binding=self._current_backend_binding(),
         )
         async with self._pending_tool_resume_lock:
@@ -17439,8 +17640,18 @@ class JackQwenKernel:
         owner["state"] = state
         if getattr(state, "sequential_tools", False):
             _SEQUENTIAL_TOOL_CALLS.set(True)
-        if getattr(state, "json_object_output", False):
-            _JSON_OBJECT_OUTPUT.set(True)
+        saved = getattr(state, "json_object_output", False)
+        if saved:
+            saved = {"type": "json_object"} if saved is True else saved
+            requested = _active_output_contract()
+            _JSON_OBJECT_OUTPUT.set(copy.deepcopy(saved))
+            # Evidence has already been authenticated; do not weaken or
+            # replace the admitted output constraint on a transport retry.
+            if requested is not None and requested != saved:
+                raise HTTPException(status_code=409, detail=(
+                    "Jack Kernel Message: The resumed task owns a different structured-output contract. "
+                    "Retry with the original contract or omit response_format; accepted tool results are retained."
+                ))
         scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
         if scope is not None and isinstance(state, PendingToolResume):
             scope["pending_state"] = state
@@ -17541,6 +17752,7 @@ class JackQwenKernel:
                 )
                 terminal = (
                     isinstance(failure, ToolRecoveryExhausted)
+                    or (isinstance(failure, IncompleteStageOutput) and _one_shot_max_enabled())
                     or (isinstance(failure, GenerationBudgetExceeded)
                         and (not admission_blocked or _one_shot_max_enabled()))
                     or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
@@ -17827,11 +18039,7 @@ class JackQwenKernel:
         sequential_token = _SEQUENTIAL_TOOL_CALLS.set(
             isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
         )
-        format_token = _JSON_OBJECT_OUTPUT.set(
-            isinstance(request_body, dict)
-            and request_body.get("response_format") == {"type": "json_object"}
-            and _native_json_object_compatible()
-        )
+        format_token = _JSON_OBJECT_OUTPUT.set(False)
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -17860,6 +18068,11 @@ class JackQwenKernel:
                 content=str(exc.detail), tool_calls=None, finish_reason="stop",
                 usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             )
+        except IncompleteStageOutput as exc:
+            _agentic_mark_stage1_failure(type(exc).__name__)
+            return KernelResult(content=exc.public_content(), tool_calls=None,
+                                finish_reason=exc.finish_reason,
+                                usage=normalize_usage(exc.usage or {}))
         except GenerationBudgetExceeded as exc:
             if exc.admission_blocked:
                 LOG.warning("%s (nonstream admission)", exc)
@@ -17884,6 +18097,7 @@ class JackQwenKernel:
 
     async def _run_impl(self, request_body: Dict[str, Any]) -> KernelResult:
         request_body = sanitize_agent_request(request_body)
+        _JSON_OBJECT_OUTPUT.set(request_body.get("response_format", False))
         messages = request_body.get("messages")
         async with self._semaphore, self._request_resume_scope(messages) as admitted:
             await self._activity_update(state="running")
@@ -17961,11 +18175,7 @@ class JackQwenKernel:
         sequential_token = _SEQUENTIAL_TOOL_CALLS.set(
             isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
         )
-        format_token = _JSON_OBJECT_OUTPUT.set(
-            isinstance(request_body, dict)
-            and request_body.get("response_format") == {"type": "json_object"}
-            and _native_json_object_compatible()
-        )
+        format_token = _JSON_OBJECT_OUTPUT.set(False)
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -17984,6 +18194,18 @@ class JackQwenKernel:
                 )) from None
             async for chunk in self._tool_recovery_handoff_stream(exc):
                 yield chunk
+        except IncompleteStageOutput as exc:
+            _agentic_mark_stage1_failure(type(exc).__name__)
+            failure = {
+                "id": f"chatcmpl-jack-incomplete-{uuid.uuid4().hex}",
+                "object": "chat.completion.chunk", "created": int(time.time()),
+                "model": self.cfg.virtual_model,
+                "choices": [{"index": 0, "delta": {"content": exc.public_content()},
+                             "finish_reason": exc.finish_reason}],
+                "usage": normalize_usage(exc.usage or {}),
+            }
+            yield ("data: " + json.dumps(failure) + "\n\n").encode("utf-8")
+            yield b"data: [DONE]\n\n"
         except GenerationBudgetExceeded as exc:
             if exc.admission_blocked:
                 LOG.warning("%s (stream admission)", exc)
@@ -18044,6 +18266,7 @@ class JackQwenKernel:
         report-only inspection passes with report-backed rehydration and exposes only the final report.
         """
         request_body = sanitize_agent_request(request_body)
+        _JSON_OBJECT_OUTPUT.set(request_body.get("response_format", False))
         response_id = f"chatcmpl-jack-{uuid.uuid4().hex}"
         created = int(time.time())
 
