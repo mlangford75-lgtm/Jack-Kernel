@@ -1103,9 +1103,16 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         await fourth._rearm_pending_tool_resume(fourth_state)
         fifth = k.JackQwenKernel(kernel.backend, k.CFG)
         fifth._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        # These simulated boots share one Python module. Keep the live fourth
+        # boot's process-local lifecycle separate from the fifth's restore probe.
+        fourth_lifecycles = dict(k._AGENTIC_TURN_LIFECYCLES)
         k._AGENTIC_TURN_LIFECYCLES.clear()
-        with pytest.raises(k.TaskContinuationUnavailable):
-            await fifth._consume_pending_tool_resume(messages)
+        try:
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await fifth._consume_pending_tool_resume(messages)
+        finally:
+            k._AGENTIC_TURN_LIFECYCLES.clear()
+            k._AGENTIC_TURN_LIFECYCLES.update(fourth_lifecycles)
         # A live exact-result retry can publish a successor. Verify the
         # durable predecessor is retired before normal in-memory cleanup.
         async with fourth._request_resume_scope(messages) as admitted:
