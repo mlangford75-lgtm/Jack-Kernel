@@ -17765,7 +17765,11 @@ class JackQwenKernel:
             # then captures its completed spec exactly once. Only now does
             # Coder gain the full authorized tool surface and answer authority.
             _coder_append_plan(history, stage)
-            await self._retire_pending_tool_resume(state)
+            # The task is still incomplete at the Architect handoff. Preserve
+            # eligible accepted inspection evidence without keeping Planner
+            # execution authority or promoting its specification to an answer.
+            await self._retire_pending_tool_resume(
+                state, retain_incomplete=not _one_shot_max_enabled())
             return await self._coder_finish_after_planner_nonstream(
                 history, state.secondary_system, usage,
                 state.tools, state.tool_choice,
@@ -19598,7 +19602,10 @@ class JackQwenKernel:
                     if stage_key == "coder_planner":
                         _coder_append_plan(history, stage_result)
                         if pending_state is not None and resume_stage_key == stage_key:
-                            await self._retire_pending_tool_resume(pending_state)
+                            # Match the nonstreaming handoff: the prior tool
+                            # frontier is evidence only, never Planner authority.
+                            await self._retire_pending_tool_resume(
+                                pending_state, retain_incomplete=not _one_shot_max_enabled())
                             pending_state = None
                         LOG.debug("Coder Planner specification captured and delivered to Coder")
                     if stage_key == "extended_initial":
