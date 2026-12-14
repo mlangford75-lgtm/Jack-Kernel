@@ -926,55 +926,65 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         # before any subsequent inference starts. Authenticate the host
         # handoff from the retired owner, not a newly minted active turn.
         from jack_tool_recovery import HARD_ATTEMPTS
-        original = [{"role": "user", "content": "Inspect the blocked clock source."}]
-        turn = k._agentic_begin_turn(original, fresh=True)
-        frontier = call(1704, "read", {"path": "clock.py"})
-        tracker = k.ToolRecoveryState()
-        for index in range(HARD_ATTEMPTS - 1):
-            tracker.fail("read:clock.py", "missing source", call_id="prior-" + str(index))
-        tracker_token = k._TOOL_RECOVERY_STATE.set(tracker)
-        try:
-            await k.KERNEL._register_stage_tool_resume(
-                stage_key="extended_initial", history=original, secondary_system="",
-                usage=dict(reported_usage), tools=None, tool_choice="auto",
-                data={"choices": [{"finish_reason": "tool_calls", "message": {
-                    "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
-        finally:
-            k._TOOL_RECOVERY_STATE.reset(tracker_token)
-        compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
-                                 "content": "missing source", "is_error": True}]}
-        # Isolate the deterministic host handoff; optional summary generation
-        # is not required to establish this ownership invariant.
-        with monkeypatch.context() as patch:
-            patch.setattr(k.KERNEL, "_optional_recovery_summary_allowed", lambda exc: False)
-            if streamed:
-                events = []
-                async for packet in k.KERNEL.stream(compact):
-                    for line in packet.decode("utf-8").splitlines():
-                        if line.startswith("data: ") and line != "data: [DONE]":
-                            events.append(json.loads(line[6:]))
-                choices = [choice for event in events for choice in event.get("choices", [])]
-                output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
-                assert [choice["finish_reason"] for choice in choices
-                        if choice.get("finish_reason")] == ["operational_incomplete"]
-                assert [event["usage"] for event in events if "usage" in event][-1] == dict.fromkeys(reported_usage, 0)
+        for disposition_outage in (False, True):
+            original = [{"role": "user", "content": "Inspect the blocked clock source."}]
+            turn = k._agentic_begin_turn(original, fresh=True)
+            frontier = call(1705 if disposition_outage else 1704, "read", {"path": "clock.py"})
+            tracker = k.ToolRecoveryState()
+            for index in range(HARD_ATTEMPTS - 1):
+                tracker.fail("read:clock.py", "missing source", call_id="prior-" + str(index))
+            tracker_token = k._TOOL_RECOVERY_STATE.set(tracker)
+            try:
+                await k.KERNEL._register_stage_tool_resume(
+                    stage_key="extended_initial", history=original, secondary_system="",
+                    usage=dict(reported_usage), tools=None, tool_choice="auto",
+                    data={"choices": [{"finish_reason": "tool_calls", "message": {
+                        "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
+            finally:
+                k._TOOL_RECOVERY_STATE.reset(tracker_token)
+            compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
+                                     "content": "missing source", "is_error": True}]}
+            # Isolate the deterministic host handoff; optional summary generation
+            # is not required to establish this ownership invariant.
+            with monkeypatch.context() as patch:
+                patch.setattr(k.KERNEL, "_optional_recovery_summary_allowed", lambda exc: False)
+                if disposition_outage:
+                    patch.setattr(journal, "fail", unavailable)
+                if streamed:
+                    events = []
+                    async for packet in k.KERNEL.stream(compact):
+                        for line in packet.decode("utf-8").splitlines():
+                            if line.startswith("data: ") and line != "data: [DONE]":
+                                events.append(json.loads(line[6:]))
+                    choices = [choice for event in events for choice in event.get("choices", [])]
+                    output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                    assert [choice["finish_reason"] for choice in choices
+                            if choice.get("finish_reason")] == ["operational_incomplete"]
+                    assert [event["usage"] for event in events if "usage" in event][-1] == dict.fromkeys(reported_usage, 0)
+                else:
+                    result = await k.KERNEL.run(compact)
+                    output = result.content
+                    assert result.finish_reason == "operational_incomplete"
+                    assert result.usage == dict.fromkeys(reported_usage, 0)
+                    assert not result.tool_calls
+            assert len(attempts) == 5
+            assert "TASK INCOMPLETE" in output
+            assert frontier["id"] not in k.KERNEL._pending_tool_resumes
+            row = journal.get(turn)
+            locator = [*original, {"role": "assistant", "content": "", "tool_calls": [frontier]}]
+            retained = await k.KERNEL._recover_interrupted_task_evidence(locator)
+            assert retained["generation_authority"] is False
+            assert retained["evidence"][-1]["reported_outcome"] == k.TOOL_FAILED
+            if disposition_outage:
+                assert row["status"] == "awaiting_tool"
+                assert "Durable failure disposition verification was unavailable" in output
+                assert retained["handoff_verification"] == "journal_unconfirmed"
+                assert retained["retained_incomplete_handoff"] == output
+                assert "incomplete_handoff" not in retained
             else:
-                result = await k.KERNEL.run(compact)
-                output = result.content
-                assert result.finish_reason == "operational_incomplete"
-                assert result.usage == dict.fromkeys(reported_usage, 0)
-                assert not result.tool_calls
-        assert len(attempts) == 5
-        assert "TASK INCOMPLETE" in output
-        assert frontier["id"] not in k.KERNEL._pending_tool_resumes
-        row = journal.get(turn)
-        assert row["status"] == "incomplete_handoff"
-        locator = [*original, {"role": "assistant", "content": "", "tool_calls": [frontier]}]
-        retained = await k.KERNEL._recover_interrupted_task_evidence(locator)
-        assert retained["generation_authority"] is False
-        assert retained["handoff_verification"] == "journal_verified"
-        assert retained["incomplete_handoff"] == output
-        assert retained["evidence"][-1]["reported_outcome"] == k.TOOL_FAILED
+                assert row["status"] == "incomplete_handoff"
+                assert retained["handoff_verification"] == "journal_verified"
+                assert retained["incomplete_handoff"] == output
 
         # The optional cognition boundary is independent of recovery counts.
         # Internal Deep Research and Debugger stages cannot publish summaries

@@ -18677,9 +18677,15 @@ class JackQwenKernel:
                                         not _one_shot_max_enabled()
                                         and record.status in {"stage1_active", "awaiting_tool"}
                                         and not record.frozen_a1_sha256
-                                        and isinstance(failure, (GenerationBudgetExceeded, IncompleteStageOutput))
-                                        and failure.stage_key == "extended_initial"
-                                        and failure.evidence_content.strip()
+                                        and (
+                                            (isinstance(failure, (GenerationBudgetExceeded, IncompleteStageOutput))
+                                             and failure.stage_key == "extended_initial"
+                                             and failure.evidence_content.strip())
+                                            or (isinstance(failure, ToolRecoveryExhausted)
+                                                and isinstance(state, PendingToolResume)
+                                                and retain_incomplete
+                                                and failure.stage_key == state.stage_key)
+                                        )
                                         and public_security_failure(failure) is None
                                     ):
                                         raise
@@ -18972,6 +18978,18 @@ class JackQwenKernel:
         return usage_delta(normalize_usage(dict(usage)), baseline)
 
     @staticmethod
+    def _recovery_handoff_host_report(exc: ToolRecoveryExhausted) -> str:
+        report = exc.state.host_report()
+        pending = exc.pending_state
+        if AGENTIC_MODE and pending is not None and not pending.in_flight:
+            owner = _agentic_forensic_turn(pending.history)
+            if (owner is not None and owner.status == "stage1_failed"
+                    and owner.failure == "durable_failure_disposition_unavailable"):
+                report += ("Durable failure disposition verification was unavailable; "
+                           "the handoff is incomplete and is not a verified commit.\n\n")
+        return report
+
+    @staticmethod
     def _recovery_summary_tail(*, has_text: bool, proposal_withheld: bool) -> str:
         """Use one incomplete-summary disposition across both transports."""
         tail = ""
@@ -18988,7 +19006,7 @@ class JackQwenKernel:
         _agentic_mark_stage1_failure("ToolRecoveryExhausted")
         if exc.pending_state is not None:
             await self._retire_pending_tool_resume(exc.pending_state)
-        record = exc.state.host_report()
+        record = self._recovery_handoff_host_report(exc)
         usage = normalize_usage(dict(exc.usage))
         if exc.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT:
             return KernelResult(
@@ -19067,7 +19085,7 @@ class JackQwenKernel:
             return ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8")
 
         yield chunk({"role": "assistant"})
-        host_report = exc.state.host_report()
+        host_report = self._recovery_handoff_host_report(exc)
         handoff_parts = [host_report]
         yield chunk({"content": host_report})
         if exc.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT:
