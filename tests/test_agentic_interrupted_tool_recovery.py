@@ -1392,4 +1392,44 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
                 [{**messages[0], "content": "Different task"}, messages[1]])
         assert backend.calls == 1
         assert "flash-frozen-retry" not in replacement._pending_tool_resumes
+
+        # Failure after the encrypted A1 write, but before the journal
+        # commits, is not a retryable unfinished Stage-1 inference.
+        history2 = [{"role": "user", "content": "Inspect another clock."}]
+        k._agentic_begin_turn(history2, fresh=True)
+        call2 = {**call, "id": "flash-journal-interruption"}
+        await replacement._register_stage_tool_resume(
+            stage_key="extended_initial", history=history2, secondary_system="",
+            usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            tools=None, tool_choice="auto", data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call2]}}]})
+        messages2 = [
+            {"role": "user", "content": "Inspect another clock."},
+            {"role": "assistant", "content": "", "tool_calls": [call2]},
+            {"role": "tool", "tool_call_id": call2["id"], "content": "second verified source"},
+        ]
+        import sqlite3
+        journal2 = k._agentic_forensic_journal()
+        original_event2 = journal2._event
+
+        def fail_frozen_publication(db, turn_id, attempt, status, fingerprint=None):
+            if status == "stage1_frozen":
+                raise sqlite3.OperationalError("simulated journal publication failure")
+            return original_event2(db, turn_id, attempt, status, fingerprint)
+
+        monkeypatch.setattr(journal2, "_event", fail_frozen_publication)
+        backend2 = Backend()
+        replacement.backend = backend2
+        with pytest.raises(sqlite3.OperationalError, match="simulated journal publication failure"):
+            async for _ in replacement.stream({"messages": messages2, "stream": True}):
+                pass
+        assert backend2.calls == 1
+        assert call2["id"] not in replacement._pending_tool_resumes
+        evidence2 = await replacement._recover_interrupted_task_evidence(messages2[:-1])
+        assert evidence2["generation_authority"] is False
+        assert evidence2["frozen_answer"] == "Exact Flash answer"
+        assert evidence2["evidence"][-1]["content"] == "second verified source"
+        assert "committed_response" not in evidence2
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await replacement._consume_pending_tool_resume(messages2)
     asyncio.run(run())
