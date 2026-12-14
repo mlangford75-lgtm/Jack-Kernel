@@ -234,7 +234,11 @@ class AgenticForensicJournal:
                 )
                 self._event(db, turn_id, a1_attempt, "awaiting_tool")
 
-    def freeze(self, turn_id, a1_attempt, answer):
+    def freeze(self, turn_id, a1_attempt, answer, *, before_publish=None):
+        """Validate the owned attempt, then persist eligible answer evidence
+        before committing the fingerprint. The other store is not an
+        execution grant: restart still requires this journal's frozen row.
+        """
         self._check(isinstance(answer, str) and bool(answer.strip()),
                     "Stage 1 has no completed answer")
         fingerprint = sha256(answer)
@@ -247,9 +251,13 @@ class AgenticForensicJournal:
             if old["status"] == "stage1_frozen":
                 self._check(old["a1_sha256"] == fingerprint,
                             "frozen Stage-1 answer cannot be replaced")
+                if before_publish is not None:
+                    before_publish()
                 return fingerprint
             self._check(old["status"] in ("stage1_active", "awaiting_tool"),
                         "Stage 1 cannot freeze in current state")
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='stage1_frozen',a1_sha256=?,updated=? "
                 "WHERE turn_id=?", (fingerprint, time.time(), turn_id),

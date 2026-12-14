@@ -1252,6 +1252,28 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
 
         backend = Backend()
         k.KERNEL.backend = backend
+        journal = k._agentic_forensic_journal()
+        original_event = journal._event
+        publication_checked = []
+
+        def check_publication(db, turn_id, attempt, status, fingerprint=None):
+            if status == "stage1_frozen":
+                # Inspect the real encrypted store before the journal's
+                # transaction commits. A crash here must preserve A1, not
+                # grant executable retrospective authority.
+                receiver = k.JackQwenKernel(backend, k.CFG)
+                receiver._pending_authority._durable = k.DurablePendingStore(
+                    path, key, scope, lambda _: True)
+                material = receiver._pending_authority._durable.load([call["id"]])
+                assert material["frozen_stage1_answer"] == "Exact Flash answer"
+                assert material["frozen_stage1_history"][-1]["content"] == "Exact Flash answer"
+                assert journal.get(turn_id)["status"] != "stage1_frozen"
+                with pytest.raises(k.TaskContinuationUnavailable):
+                    receiver._restore_durable_tool_resume(messages, [call["id"]])
+                publication_checked.append(True)
+            return original_event(db, turn_id, attempt, status, fingerprint)
+
+        monkeypatch.setattr(journal, "_event", check_publication)
         body = {"messages": messages, "stream": True}
         stream = k.KERNEL.stream(body)
         try:
@@ -1261,6 +1283,7 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
                     break
         finally:
             await stream.aclose()
+        assert publication_checked == [True]
         assert state.frozen_stage1_answer == "Exact Flash answer"
         assert not state.in_flight
         replacement = k.JackQwenKernel(backend, k.CFG)

@@ -116,7 +116,7 @@ import uuid
 from pathlib import Path
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional, Tuple
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -9347,7 +9347,8 @@ def _agentic_begin_final_review(history: List[Dict[str, Any]], data: Dict[str, A
 
 
 def append_extended_candidate_response(
-    history: List[Dict[str, Any]], message: Dict[str, Any]
+    history: List[Dict[str, Any]], message: Dict[str, Any], *,
+    persist_frozen: Optional[Callable[[List[Dict[str, Any]], str], None]] = None,
 ) -> str:
     """Append a provisional Stage-1 completion for the active two-stage turn.
 
@@ -9390,7 +9391,15 @@ def append_extended_candidate_response(
         entry["thinking"] = thinking
 
     if AGENTIC_MODE:
-        _agentic_forensic_freeze(history, candidate)
+        if persist_frozen is None:
+            _agentic_forensic_freeze(history, candidate)
+        else:
+            # The journal validates its owner before publishing the encrypted
+            # answer. Do not mutate working history until both writes succeed.
+            _agentic_forensic_freeze(
+                history, candidate,
+                before_publish=lambda: persist_frozen(history + [entry], candidate),
+            )
     history.append(entry)
     if AGENTIC_MODE:
         _agentic_turn_status(history, "response_frozen")
@@ -17620,10 +17629,16 @@ class JackQwenKernel:
 
                 self._agentic_require_completed_stage(stage, "Agentic Stage 1")
                 first_msg = ((stage.get("choices") or [{}])[0].get("message") or {})
-                frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
                 if state.accepted_tool_results is not None:
                     async with self._pending_tool_resume_lock:
-                        self._pending_authority.freeze(state, history, frozen_stage1_answer, usage=usage)
+                        frozen_stage1_answer = append_extended_candidate_response(
+                            history, first_msg,
+                            persist_frozen=lambda completed_history, answer: self._pending_authority.freeze(
+                                state, completed_history, answer, usage=usage
+                            ),
+                        )
+                else:
+                    frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
                 if scope is not None:
                     scope["stage1_frozen"] = True
             if AGENTIC_FLASH_MODE:
@@ -19204,12 +19219,16 @@ class JackQwenKernel:
                             return
                         else:
                             self._agentic_require_completed_stage(stage_result, "Agentic Stage 1")
-                            agentic_frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
                             if pending_state is not None and pending_state.accepted_tool_results is not None:
                                 async with self._pending_tool_resume_lock:
-                                    self._pending_authority.freeze(
-                                        pending_state, history, agentic_frozen_stage1_answer, usage=usage
+                                    agentic_frozen_stage1_answer = append_extended_candidate_response(
+                                        history, first_msg,
+                                        persist_frozen=lambda completed_history, answer: self._pending_authority.freeze(
+                                            pending_state, completed_history, answer, usage=usage
+                                        ),
                                     )
+                            else:
+                                agentic_frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
                             yield event({"reasoning_content": "\n[END STAGE 1 — A1 FROZEN]\n"})
                     elif ULTRA_MODE and stage_key == "extended_reflection":
                         anti_msg = ((stage_result.get("choices") or [{}])[0].get("message") or {})
@@ -20575,15 +20594,25 @@ def _agentic_forensic_turn(history: List[Dict[str, Any]]) -> Optional[AgenticTur
     return _AGENTIC_TURN_LIFECYCLES.get(turn_id or "")
 
 
-def _agentic_forensic_freeze(history: List[Dict[str, Any]], answer: str) -> None:
+def _agentic_forensic_freeze(
+    history: List[Dict[str, Any]], answer: str, *,
+    before_publish: Optional[Callable[[], None]] = None,
+) -> None:
     record = _agentic_forensic_turn(history)
     if record is None:
-        return  # Legacy direct helper calls do not claim a journalled transaction.
+        # Legacy direct helper calls do not claim a journalled transaction.
+        if before_publish is not None:
+            before_publish()
+        return
     if not record.stage1_attempt_id:
         raise ForensicConflict("missing owned Stage-1 execution attempt")
-    fingerprint = _agentic_forensic_journal().freeze(
-        record.turn_id, record.stage1_attempt_id, answer
-    )
+    journal = _agentic_forensic_journal()
+    if before_publish is None:
+        fingerprint = journal.freeze(record.turn_id, record.stage1_attempt_id, answer)
+    else:
+        fingerprint = journal.freeze(
+            record.turn_id, record.stage1_attempt_id, answer, before_publish=before_publish
+        )
     record.frozen_a1_sha256 = fingerprint
 
 
