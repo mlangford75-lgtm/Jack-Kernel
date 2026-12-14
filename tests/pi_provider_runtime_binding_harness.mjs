@@ -28,6 +28,7 @@ fs.writeFileSync(
 );
 
 let healthRuntimeId = "runtime-agentic-01";
+let healthLaneId = "lane-agentic-01";
 let activeThinking = true;
 let activeMode = "agentic";
 let activeEffort = "xhigh";
@@ -75,7 +76,7 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       name: "Jack Kernel",
       runtime_id: healthRuntimeId,
-      lane_id: "lane-agentic-01",
+      lane_id: healthLaneId,
       virtual_model: virtualModel,
       reasoning_level: activeMode === "agentic" ? "Agentic" : activeMode,
       runtime_identity: {
@@ -354,8 +355,8 @@ for (const scenario of [
   assert.ok(model.maxTokens <= model.contextWindow);
 }
 
-// Late progress/END from the positively observed old binding must not
-// become telemetry or result flags for the re-established binding.
+// A temporary identity probe failure must not erase legitimate native
+// outcome evidence after the exact same logical binding is reverified.
 for (const fn of handlers.get("tool_execution_update") || []) {
   assert.equal(fn({toolCallId: "old-binding-in-flight"}, outcomeCtx), undefined);
 }
@@ -365,10 +366,11 @@ for (const fn of handlers.get("tool_execution_end") || []) {
 const oldResult = {payload: {messages: [
   {role: "tool", tool_call_id: "old-binding-in-flight", content: "native result"},
 ]}};
-assert.equal((handlers.get("before_provider_request") || [])
-  .map(fn => fn(oldResult, outcomeCtx)).filter(Boolean).length, 0);
-assert.equal(oldResult.payload.messages[0].content, "native result");
-assert.equal(oldResult.payload.messages[0].is_error, undefined);
+const taggedOld = (handlers.get("before_provider_request") || [])
+  .map(fn => fn(oldResult, outcomeCtx)).filter(Boolean);
+assert.equal(taggedOld.length, 1);
+assert.equal(taggedOld[0].messages[0].content, "native result");
+assert.equal(taggedOld[0].messages[0].is_error, false);
 // A new positively observed invocation retains ordinary status and
 // lifecycle reporting after the binding replacement.
 for (const fn of handlers.get("tool_execution_start") || []) {
@@ -388,7 +390,31 @@ for (let i = 0; i < 100 && !lifecycleReports.some(r => r.call_id === "new-bindin
   await new Promise(resolve => setTimeout(resolve, 15));
 }
 assert.equal(lifecycleReports.filter(r => r.call_id === "new-binding-call" && r.event === "END").length, 1);
-assert.deepEqual(lifecycleReports.filter(r => r.call_id === "old-binding-in-flight").map(r => r.event), ["START"]);
+for (let i = 0; i < 100 && lifecycleReports.filter(r => r.call_id === "old-binding-in-flight").length < 3; i++) {
+  await new Promise(resolve => setTimeout(resolve, 15));
+}
+assert.deepEqual(lifecycleReports.filter(r => r.call_id === "old-binding-in-flight").map(r => r.event).sort(), ["END", "PROGRESS", "START"]);
+
+// A genuinely different lane must not acquire the old execution's flags.
+for (const fn of handlers.get("tool_execution_start") || []) {
+  fn({toolCallId: "different-lane-in-flight"}, outcomeCtx);
+}
+for (let i = 0; i < 100 && !lifecycleReports.some(r => r.call_id === "different-lane-in-flight"); i++) {
+  await new Promise(resolve => setTimeout(resolve, 15));
+}
+healthLaneId = "lane-different";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
+for (const fn of handlers.get("tool_execution_end") || []) {
+  fn({toolCallId: "different-lane-in-flight", isError: true}, outcomeCtx);
+}
+const otherLaneResult = {payload: {messages: [
+  {role: "tool", tool_call_id: "different-lane-in-flight", content: "historical result"},
+]}};
+assert.equal((handlers.get("before_provider_request") || [])
+  .map(fn => fn(otherLaneResult, outcomeCtx)).filter(Boolean).length, 0);
+assert.deepEqual(lifecycleReports.filter(r => r.call_id === "different-lane-in-flight").map(r => r.event), ["START"]);
+healthLaneId = "lane-agentic-01";
+for (const fn of handlers.get("before_agent_start") || []) await fn({});
 
 // Missing both context measurements must fail closed.
 mockLoadedContext = 0;

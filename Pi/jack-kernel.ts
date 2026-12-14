@@ -720,6 +720,13 @@ export default async function (pi) {
   function lifecycleCallKey(owner, callId) {
     return JSON.stringify([owner, callId]);
   }
+  function sameObservedRuntime(previous, current) {
+    // Passive observations follow the exact reverified logical binding,
+    // not object identity after a transient health failure. Not admission.
+    return !!previous && !!current &&
+      previous.root === current.root && previous.token === current.token &&
+      previous.runtimeId === current.runtimeId && previous.laneId === current.laneId;
+  }
   function reportToolLifecycle(event, ctx, kind) {
     const binding = activeRuntimeBinding;
     if (!binding || String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
@@ -737,7 +744,7 @@ export default async function (pi) {
       // Do not send old execution telemetry to a replacement runtime or
       // reuse the old runtime's credentials. Native result delivery is
       // independent and remains available to the harness.
-      if (observation?.binding && observation.binding !== binding) return;
+      if (observation?.binding && !sameObservedRuntime(observation.binding, binding)) return;
       if (kind === "PROGRESS") {
         if (now - (observation?.progressAt || 0) < 5000) return;
         if (!observation) {
@@ -826,7 +833,7 @@ export default async function (pi) {
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
     if (!callId || !sessionId) return;
     const observedStart = lifecycleCallObservations.get(lifecycleCallKey(sessionId, callId));
-    if (observedStart?.binding && observedStart.binding !== activeRuntimeBinding) {
+    if (observedStart?.binding && !sameObservedRuntime(observedStart.binding, activeRuntimeBinding)) {
       // An observed old START is not an outcome for the new binding.
       // Do not enrich the next provider request with stale outcome flags
       // or live media. The native result itself is not suppressed.

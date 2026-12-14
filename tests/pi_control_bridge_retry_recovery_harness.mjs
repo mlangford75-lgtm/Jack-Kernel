@@ -159,7 +159,7 @@ try {
      settlement: {aborted: true}, error: /controlled run was aborted/},
     {message: null, settlement: {}, error: /without an observed assistant result/},
     {message: {role: "assistant", content: "earlier useful answer", stopReason: "stop"},
-     nextEpoch: true, settlement: {}, error: /later run epoch without an observed assistant result/},
+     nextEpoch: true, settlement: {}, error: null},
     {message: {role: "assistant", content: "new independent task done", stopReason: "stop"},
      settlement: {}, error: null},
   ]) {
@@ -177,8 +177,8 @@ try {
     await emit("agent_end", {messages: [], willRetry: Boolean(scenario.nextEpoch)});
     if (scenario.nextEpoch) {
       await emit("agent_start", {});
-      // The previous answer is useful, but this is now a distinct observed
-      // continuation epoch and no new assistant result was observed.
+      // A silent housekeeping/continuation epoch must not invalidate
+      // the previous clean result. Preserve both provenance values.
       const duringRetry = await (await fetch(`http://127.0.0.1:${port}/v1/status`, {headers})).json();
       assert.equal(duringRetry.runEpoch, 2);
       assert.equal(duringRetry.finalRunEpoch, 1);

@@ -1013,7 +1013,17 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
                 meter.begin(exc.stage_key, True)
                 meter.reconcile({"completion_tokens": 20,
                     "completion_tokens_details": {"reasoning_tokens": 5}})
+                # An unresolved route cannot mint another allowance.
                 assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                # Established conventional inference retains its existing
+                # tools-off handoff, without resetting accounting.
+                meter._policy_resolved = True
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.accounting.reasoning_known = False
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                assert meter.accounting.completion == 20
+                assert not meter.accounting.reasoning_known
+                meter.accounting.reasoning_known = True
                 meter.context = 100
                 meter.reasoning_limit = 90
                 meter.output_limit = 100
@@ -1041,6 +1051,13 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         meter_token = k._DYNAMIC_REASONING_TURN.set(k.GenerationBudgetMonitor())
         active_token = k._AGENTIC_ACTIVE_TURN.set(None)
         try:
+            # Exercise conventional handoff with prior consumption and
+            # no reasoning breakdown. Preserve the cumulative ledger.
+            conventional = k._DYNAMIC_REASONING_TURN.get()
+            conventional.begin("extended_initial", True)
+            conventional._policy_resolved = True
+            conventional.reconcile({"completion_tokens": 20})
+            assert not conventional.accounting.reasoning_known
             assert k.KERNEL._optional_recovery_summary_allowed(fresh_summary)
             if streamed:
                 events = []
@@ -1068,6 +1085,8 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
             assert len(attempts) == 6
             assert attempts[-1]["tools"] is None
             assert attempts[-1]["tool_choice"] == "none"
+            assert conventional.accounting.completion == 20 + reported_usage["completion_tokens"]
+            assert not conventional.accounting.reasoning_known
         finally:
             k._AGENTIC_ACTIVE_TURN.reset(active_token)
             k._DYNAMIC_REASONING_TURN.reset(meter_token)

@@ -17309,16 +17309,16 @@ class JackQwenKernel:
                     STAGES[state.stage_key].name,
                 )
             )
-        if uncertain_failed_effect:
-            # Do not lose this information when a successful parallel
-            # sibling resets the ordinary consecutive-failure counter.
+        effect_advice_due = uncertain_failed_effect and not _stage_recovery_notice_seen(
+            history, state.stage_key, "_jack_internal_failed_effect_advisory")
+        if effect_advice_due:
+            # One general caution per active stage/turn is sufficient.
+            # Independent operation-specific guidance remains available.
             effect_advice = (
-                "A tool with a possible external effect reported failure. "
-                "This is not proof that no changes occurred. Before repeating "
-                "the operation, assess its reported error and, where needed, "
-                "inspect the relevant state using available authorized tools. "
-                "Continue legitimate corrective work; do not repeat confirmed "
-                "completed effects or claim unverified results."
+                "A possible external effect reported failure; this is "
+                "not proof that no changes occurred. Inspect relevant state "
+                "where needed before repeating the operation. "
+                "Continue legitimate corrective work."
             )
             operation_advice = " ".join(filter(None, (operation_advice, effect_advice)))
         if operation_advice:
@@ -17327,6 +17327,8 @@ class JackQwenKernel:
                 "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
                            + _stage_recovery_advice(operation_advice, state.stage_key),
                 "_jack_internal_tool_validation_rejection": True,
+                **({"_jack_internal_failed_effect_advisory": state.stage_key}
+                   if effect_advice_due else {}),
             }
             if AGENTIC_CODER_MODE and state.stage_key == "coder_planner":
                 notice["_jack_internal_coder_planner_advisory"] = True
@@ -18979,12 +18981,18 @@ class JackQwenKernel:
             return False
         ledger = meter.accounting
         if ledger.started:
-            # A terminal summary is optional cognition, not a new allowance.
-            # Conventional consumption has no independently enforceable
-            # remaining budget. A nominal qualified context alone is not
-            # proof that controls were actually applied to the prior attempt.
-            if (meter.stage_key != exc.stage_key or not ledger.reconciled
-                    or not ledger.total_known or not ledger.reasoning_known):
+            if meter.stage_key != exc.stage_key:
+                return False
+            # Established conventional inference has no independent extended
+            # allowance to renew. Preserve the existing tools-off handoff
+            # and the same ledger and conventional backend limits.
+            if (meter.context is None and meter._policy_resolved
+                    and not meter._extended_controls_prepared
+                    and STAGES[exc.stage_key].max_tokens is None):
+                return True
+            # Bounded or extended operations still need provable accounting.
+            if (not ledger.reconciled or not ledger.total_known
+                    or not ledger.reasoning_known):
                 return False
             if ((ledger.completion or ledger.reasoning)
                     and not meter.requires_preserved_controls()):

@@ -183,16 +183,15 @@ function assistantFailure(message) {
   return null;
 }
 
-function settledAssistantFailure(task, event, settledRun) {
+function settledAssistantFailure(task, event) {
   // Settlement proves the controlled run is closed, not that its last
   // assistant response completed. Retain any observed answer/proposal in
   // task.final for the supervisor; never invent successful completion.
   if (task.error) return task.error;
   if (event?.aborted === true) return "Pi reported that the controlled run was aborted";
   if (!task.final) return "Pi settled without an observed assistant result";
-  if (task.finalRunEpoch !== settledRun.runEpoch) {
-    return "Pi settled a later run epoch without an observed assistant result; the earlier result is retained";
-  }
+  // A silent later epoch alone is not evidence that the previous clean
+  // result failed. Retain provenance and honor explicit adverse outcomes.
   if (["toolUse", "tool_calls", "function_call"].includes(task.final.stopReason)) {
     return "Pi settled with an unfinished tool continuation";
   }
@@ -760,7 +759,7 @@ export default async function (pi) {
       if (controlledTask.status === "cancelled") {
         emitTask(settledRun);
       } else if (["running", "settling"].includes(controlledTask.status)) {
-        const failure = settledAssistantFailure(controlledTask, event, settledRun);
+        const failure = settledAssistantFailure(controlledTask, event);
         if (failure) {
           finishTask("failed", failure);
         } else {

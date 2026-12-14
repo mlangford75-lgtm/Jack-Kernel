@@ -193,6 +193,15 @@ def test_shared_resume_preserves_legacy_shape_and_marks_reported_failures():
         assert state.history[0]["content"] == "Correct the source"
         assert len(state.history) == 2
         assert "not proof that no external effect occurred" in all_failed.host_report()
+        # Another failure in this task/stage is still recorded without
+        # growing the same general caution on each return.
+        repeat_state = copy.deepcopy(state)
+        repeat_state.history = history
+        repeat_state.tool_recovery = kernel.ToolRecoveryState()
+        repeat_history = kernel.JackQwenKernel._pending_tool_resume_history(repeat_state, returns)
+        assert sum(item.get("_jack_internal_failed_effect_advisory") == "thesis"
+                   for item in repeat_history) == 1
+        assert kernel._TOOL_RECOVERY_STATE.get().successful_calls[-1]["call_id"] == "successful-sibling"
         # A failed observation of a positively classified read-only call
         # does not require possible-mutation guidance.
         read_state = copy.deepcopy(state)
