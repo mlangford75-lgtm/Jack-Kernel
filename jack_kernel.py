@@ -5964,7 +5964,8 @@ def _recovery_operation_key(call):
 
 def _abrupt_recovery_scope(history, stage_key):
     pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
-    return (bool(getattr(pending, "interrupted_inference", False))
+    return (bool(getattr(pending, "interrupted_inference", False)
+                 and getattr(pending, "stage_key", None) == stage_key)
             or (stage_key is not None and _stage_recovery_notice_seen(
                 history, stage_key, "_jack_internal_abrupt_inference_recovery")))
 
@@ -5974,17 +5975,16 @@ def _recovery_replay_keys(
     candidate_calls: List[Dict[str, Any]],
     *,
     stage_key: Optional[str] = None,
+    fresh_empty_retry: bool = False,
 ) -> set:
-    """Protect the verified recovery frontier, and all unresolved prior effects.
+    """Protect the actual interrupted prefix, not every later operation.
 
-    A live, same-stage pending checkpoint with a complete, successful
-    mutation-bearing result set can establish a new transaction frontier.
-    Only earlier confirmed-success receipts are then outside the replay
-    guard. UNKNOWN remains unresolved regardless of age; missing or
-    inconsistent ownership/evidence retains the conservative turn-wide guard.
-    This policy does not authorize execution or assert physical mutation.
+    Persistent host recovery notices bound the evidence exposed to replay.
+    An unrelated successful mutation cannot reconcile an earlier effect.
+    Work first admitted after the recovery boundary retains its ordinary
+    execution semantics, unless another actual interruption opens a new
+    recovery boundary. Reported outcomes are not physical-state proof.
     """
-    pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
     interrupted = _abrupt_recovery_scope(history, stage_key)
     candidates = {
         key: effect
@@ -5998,44 +5998,17 @@ def _recovery_replay_keys(
     target = active_response_target(history)
     boundary = int(target["history_index"]) if target is not None else -1
     current = history[boundary + 1:]
-    frontier_ids = set()
-    if (pending is not None and pending.in_flight and pending.stage_key == stage_key
-            and pending.history and pending.accepted_tool_results and pending.expected_tool_call_ids):
-        expected = set(pending.expected_tool_call_ids)
-        accepted = {item.get("tool_call_id"): item for item in pending.accepted_tool_results}
-        last_call = next((item for item in reversed(current)
-                         if isinstance(item, dict) and item.get("_jack_internal_tool_exchange")
-                         and item.get("role") == "assistant"), None)
-        if (last_call is not None and last_call.get("_jack_stage_key") == stage_key
-                and last_call == pending.history[-1]
-                and set(accepted) == expected
-                and all(_host_reported_tool_status(item) == TOOL_SUCCESS
-                        for item in accepted.values())):
-            calls = last_call.get("tool_calls") or []
-            observed = {item.get("tool_call_id"): item for item in current
-                        if isinstance(item, dict) and item.get("role") == "tool"
-                        and item.get("_jack_internal_tool_exchange")
-                        and item.get("tool_call_id") in expected}
-            if (len(calls) == len(expected)
-                    and {call.get("id") for call in calls} == expected
-                    and set(observed) == expected
-                    and all(_host_reported_tool_status(observed[i]) == TOOL_SUCCESS
-                            and observed[i].get("content") == accepted[i].get("content")
-                            for i in expected)
-                    and any(observed[call["id"]].get("_jack_recovery_effect",
-                                _recovery_tool_effect(call, historical=True)) == "MUTATION"
-                            for call in calls)):
-                frontier_ids = expected
-
-    def protected(outcome, call_id, owner_stage, effect):
-        if outcome == TOOL_FAILED:
-            return False
-        # No new frontier is inferred for compact receipts without stable IDs,
-        # other stages, or an UNKNOWN outcome.
-        return not (frontier_ids and outcome == TOOL_SUCCESS
-                    and effect == "MUTATION"
-                    and isinstance(call_id, str) and call_id
-                    and owner_stage == stage_key and call_id not in frontier_ids)
+    if not fresh_empty_retry and stage_key is not None:
+        # A streamed empty retry is request-local and has no persistent
+        # marker. A nonstream retry or abrupt crash has a canonical marker.
+        # Select the newest applicable recovery boundary, not unrelated
+        # successful tool calls. A later crash adds a new boundary.
+        markers = [index for index, item in enumerate(current)
+                   if isinstance(item, dict) and (
+                       item.get("_jack_internal_abrupt_inference_recovery") == stage_key
+                       or item.get("_jack_internal_nonstream_empty_recovery") == stage_key)]
+        if markers:
+            current = current[:markers[-1]]
 
     blocked = set()
     returned: Dict[str, Dict[str, Any]] = {}
@@ -6049,9 +6022,7 @@ def _recovery_replay_keys(
                 prior_effect = item.get("_jack_recovery_effect",
                                         "MUTATION" if stored[2] else "UNKNOWN")
                 if (key in candidates and prior_effect != "READ"
-                        and protected(_host_reported_tool_status(item),
-                                      item.get("_jack_tool_call_id"), item.get("_jack_stage_key"),
-                                      candidates[key])):
+                        and _host_reported_tool_status(item) != TOOL_FAILED):
                     blocked.add(key)
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "tool":
             call_id = item.get("tool_call_id")
@@ -6061,15 +6032,18 @@ def _recovery_replay_keys(
             calls = item.get("tool_calls")
             if isinstance(calls, list):
                 for call in calls:
-                    key = _recovery_operation_key(call)
-                    if key is None or key not in candidates or call.get("id") not in returned:
+                    if not isinstance(call, dict):
                         continue
-                    evidence = returned[call["id"]]
+                    # Pair evidence to the nearest owning call exactly once,
+                    # even when another exchange reused an opaque tool ID.
+                    evidence = returned.pop(call.get("id"), None)
+                    key = _recovery_operation_key(call)
+                    if key is None or key not in candidates or evidence is None:
+                        continue
                     prior_effect = evidence.get("_jack_recovery_effect",
                                                 _recovery_tool_effect(call, historical=True))
                     if (prior_effect != "READ"
-                            and protected(_host_reported_tool_status(evidence), call["id"],
-                                          item.get("_jack_stage_key"), candidates[key])):
+                            and _host_reported_tool_status(evidence) != TOOL_FAILED):
                         blocked.add(key)
     return blocked
 
@@ -6088,14 +6062,15 @@ _RECOVERY_REPLAY_NOTICE = (
 )
 
 
-def _partition_recovery_replays(history, calls, *, stage_key):
+def _partition_recovery_replays(history, calls, *, stage_key, fresh_empty_retry=False):
     """Keep admissible observations; defer potentially dependent effects.
 
     This is a recovery partition of *already authorized* calls. Hard security
     and argument validation always precede it. An arbitrary sibling mutation
     cannot be presumed independent of a withheld operation.
     """
-    keys = _recovery_replay_keys(history, calls, stage_key=stage_key)
+    keys = _recovery_replay_keys(history, calls, stage_key=stage_key,
+                                 fresh_empty_retry=fresh_empty_retry)
     if not keys:
         return calls, []
     allowed, errors = [], []
@@ -15299,7 +15274,8 @@ class JackQwenKernel:
             if (empty_stream_retry_depth > 0
                     or _abrupt_recovery_scope(history, stage_key)):
                 allowed_calls, replay_notices = _partition_recovery_replays(
-                    history, allowed_calls, stage_key=stage_key)
+                    history, allowed_calls, stage_key=stage_key,
+                    fresh_empty_retry=empty_stream_retry_depth > 0)
                 path_authorization_errors += replay_notices
                 deferred_policy_keys += ("",) * len(replay_notices)
             allowed_calls, sequential_notices = _sequential_tool_selection(proposed_calls, allowed_calls)
@@ -16804,12 +16780,20 @@ class JackQwenKernel:
             for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
             and call.get("id") in state.expected_tool_call_ids
         }
-        history.extend({
-            **item,
-            "_jack_recovery_effect": _recovery_tool_effect(
-                admitted_calls.get(item.get("tool_call_id")), historical=True,
-                executor_context=state.accepted_executor_context),
-        } for item in tool_messages)
+        for item in tool_messages:
+            call = admitted_calls.get(item.get("tool_call_id"))
+            effect = _recovery_tool_effect(
+                call, historical=True, executor_context=state.accepted_executor_context)
+            function = call.get("function", {}) if isinstance(call, dict) else {}
+            capability = _read_only_capability(function.get("name"), inspector=True)
+            # Exact native read contracts have no executor-dependent effect
+            # classification. Preserve their established evidence shape; all
+            # other classifications (including contextual reads) are retained.
+            if effect == "READ" and capability in {
+                    "native_inspect", "native_research", "native_memory"}:
+                history.append(item)
+            else:
+                history.append({**item, "_jack_recovery_effect": effect})
         if state.interrupted_inference:
             history.append({"role": "user",
                 "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"

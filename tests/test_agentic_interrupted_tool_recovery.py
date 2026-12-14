@@ -797,7 +797,8 @@ def test_omni_checkpoint_accepts_evidence_across_receivers_without_replay_or_bud
         working = kernel._pending_tool_resume_history(resumed, matched)
         observed = next(item for item in working
                         if item.get("tool_call_id") == call["id"])
-        assert observed["_jack_recovery_effect"] == "READ"
+        assert observed == matched[0]
+        assert k._recovery_tool_effect(call, historical=True) == "READ"
         assert matched == list(evidence)
         assert state.accepted_tool_results == evidence
         await kernel._retire_pending_tool_resume(state)

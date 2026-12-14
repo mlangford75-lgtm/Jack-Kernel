@@ -166,6 +166,37 @@ def test_recovery_duplicate_mutation_guard_is_surgical(monkeypatch, tmp_path):
         assert k._recovery_tool_effect(custom) == "UNKNOWN"
     finally:
         k._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(context_token)
+    # New work after an actual recovery marker is not part of the
+    # interrupted prefix. Unrelated reported success cannot release it.
+    new_call = _call("write", {"path": "later.txt", "content": "new"}, "later")
+    new_result = {"role": "tool", "tool_call_id": "later", "content": "written",
+                  "_jack_internal_tool_exchange": True, "_jack_tool_outcome": k.TOOL_SUCCESS}
+    history.extend([
+        {"role": "assistant", "content": "", "tool_calls": [new_call],
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "extended_initial"},
+        new_result,
+    ])
+    history[2]["_jack_tool_outcome"] = k.TOOL_SUCCESS
+    pending = SimpleNamespace(interrupted_inference=False, in_flight=True,
+                              stage_key="extended_initial", history=history[:-1],
+                              accepted_tool_results=[new_result], expected_tool_call_ids=("later",))
+    token = k._TOOL_RECOVERY_PENDING.set(pending)
+    try:
+        assert k._recovery_repeats_completed_mutation(
+            history, [duplicate], stage_key="extended_initial")
+        assert not k._recovery_repeats_completed_mutation(
+            history, [new_call], stage_key="extended_initial")
+        assert k._recovery_replay_keys(
+            history, [new_call], stage_key="extended_initial", fresh_empty_retry=True)
+    finally:
+        k._TOOL_RECOVERY_PENDING.reset(token)
+    # A subsequent real crash brings the newly interrupted operation into
+    # scope. This is a new boundary, not a stage-wide mutation blacklist.
+    history.append({"role": "user", "content": "New recovery advisory",
+                    "_jack_internal_tool_validation_rejection": True,
+                    "_jack_internal_abrupt_inference_recovery": "extended_initial"})
+    assert k._recovery_repeats_completed_mutation(
+        history, [new_call], stage_key="extended_initial")
     # No earlier user turn may cause a duplicate suppression in this one.
     history.extend([{"role": "user", "content": "New independent request"}])
     assert not k._recovery_repeats_completed_mutation(history, [duplicate])
