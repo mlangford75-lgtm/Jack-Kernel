@@ -377,7 +377,10 @@ class DurablePendingStore:
                 return None
             state = record["state"]
             if (record["resume"] != resume or record["boot"] != self._boot
-                    or record["status"] != "frozen" or state is None
+                    # Stage 2 reacquires the already frozen checkpoint and
+                    # transitions its durable dispatch status to claimed.
+                    # Frozen answer, history and owner attempt remain mandatory.
+                    or record["status"] not in {"frozen", "claimed"} or state is None
                     or state.get("durable_owner_attempt") != stage1_attempt
                     or state.get("frozen_stage1_answer") != answer
                     or not state.get("frozen_stage1_history")
