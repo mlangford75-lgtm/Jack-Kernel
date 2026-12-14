@@ -16810,8 +16810,38 @@ class JackQwenKernel:
                     result["committed_response_verification"] = "unavailable"
             handoff = material.get("incomplete_handoff")
             if material["_evidence_disposition"] == "retired_incomplete_evidence" and handoff is not None:
-                result["incomplete_handoff"] = handoff["content"]
-                result["handoff_host_report_chars"] = handoff["host_report_chars"]
+                # The encrypted evidence write precedes the separate journal
+                # publication. Retained bytes alone cannot establish H.
+                wire = handoff["content"]
+                host_chars = handoff["host_report_chars"]
+                turn_id = history[boundary - 1].get("_jack_agentic_turn_id")
+                attempt = material.get("_handoff_owner_attempt")
+                row = None
+                if isinstance(turn_id, str) and attempt:
+                    try:
+                        row = _agentic_forensic_journal().get(turn_id)
+                    except (sqlite3.Error, OSError, UnicodeError):
+                        pass
+                verified = bool(
+                    row is not None and row["status"] == "incomplete_handoff"
+                    and row["runtime_id"] == RUNTIME_ID and row["lane_id"] == LANE_ID
+                    and row["stage1_attempt"] == attempt
+                    and row["request_sha256"] == target.sha256
+                    and row["wire_sha256"] == _sha256_text(wire)
+                    and row["answer_chars"] == len(wire)
+                    and type(host_chars) is int and 0 <= host_chars <= len(wire)
+                    and row["receipt_chars"] == host_chars
+                    and row["tool_sha256"] == _sha256_text(wire[:host_chars])
+                )
+                if verified:
+                    result["incomplete_handoff"] = wire
+                    result["handoff_host_report_chars"] = host_chars
+                    result["handoff_verification"] = "journal_verified"
+                else:
+                    # Keep the separately authenticated evidence-store bytes
+                    # available without claiming a published historical H.
+                    result["retained_incomplete_handoff"] = wire
+                    result["handoff_verification"] = "journal_unconfirmed"
                 result["client_delivery"] = "unknown"
             if material["_evidence_disposition"] == "retired_successor_published":
                 result["successor_delivery"] = "unknown"
@@ -18819,13 +18849,23 @@ class JackQwenKernel:
             except DynamicAuthorityUnavailable:
                 LOG.warning("Durable incomplete handoff retention unavailable")
 
+        if record.failure == "durable_failure_disposition_unavailable":
+            # The independent retired evidence store can still retain these
+            # screened bytes even if the journal never recorded the failure.
+            persist_handoff()
         try:
             _agentic_forensic_journal().commit_incomplete_handoff(
                 record.turn_id, record.stage2_attempt_id or record.stage1_attempt_id,
                 record.user_request.sha256, wire, host_report,
                 before_publish=persist_handoff,
             )
-        except (ForensicConflict, sqlite3.Error, OSError, UnicodeError):
+        except (sqlite3.OperationalError, OSError):
+            # A journal I/O failure may occur before the publication callback.
+            # Retention remains evidence-only under the existing owner fence.
+            persist_handoff()
+            LOG.warning("Incomplete handoff authentication unavailable; preserving unverified output")
+            return
+        except (ForensicConflict, sqlite3.Error, UnicodeError):
             LOG.warning("Incomplete handoff authentication unavailable; preserving unverified output")
             return
         record.status = "incomplete_handoff"

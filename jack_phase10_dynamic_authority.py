@@ -353,6 +353,9 @@ class DurablePendingStore:
                 "frozen_stage1_usage")},
                 "terminal_answer": state.get("terminal_answer") if record["status"] == "retired_terminal" else None,
                 "incomplete_handoff": state.get("incomplete_handoff") if record["status"] == "retired_incomplete" else None,
+                # Host-only corroboration of the independently published H.
+                "_handoff_owner_attempt": state.get("durable_owner_attempt")
+                if record["status"] == "retired_incomplete" else None,
                 "committed_wire": state.get("committed_wire"),
                 "_evidence_disposition": (
                     "retired_successor_published" if record["status"] == "retired_successor"

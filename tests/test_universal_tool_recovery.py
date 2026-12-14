@@ -755,10 +755,10 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
     async def run():
         with pytest.raises(k.GenerationBudgetExceeded) as caught:
             if streamed:
-                async for _ in k.KERNEL._run_stage_streamed(h, "", "extended_initial", {}, append=False):
+                async for _ in k.KERNEL._run_stage_streamed(h, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False):
                     pass
             else:
-                await k.KERNEL._run_stage(h, "", "extended_initial", {}, append=False)
+                await k.KERNEL._run_stage(h, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False)
         assert caught.value.partial_content == partial
         assert caught.value.public_content().count(partial) == 1
         assert k.MAX_OUTPUT in caught.value.public_content()
@@ -772,10 +772,10 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         with pytest.raises(k.GenerationBudgetExceeded) as mixed:
             if streamed:
                 async for packet in k.KERNEL._run_stage_streamed(
-                        fresh, "", "extended_initial", {}, append=False):
+                        fresh, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False):
                     assert packet["kind"] != "tool_calls"
             else:
-                await k.KERNEL._run_stage(fresh, "", "extended_initial", {}, append=False)
+                await k.KERNEL._run_stage(fresh, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False)
         assert mixed.value.evidence_content == partial
         assert mixed.value.public_content().count(partial) == 1
         assert len(attempts) == 2
@@ -822,43 +822,80 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         # Resume a host-owned tool frontier using only its accepted result.
         # The missing redundant user message must not prevent exact H
         # authentication or cause prior usage to be charged twice.
-        original = [{"role": "user", "content": "Inspect the clock source."}]
-        turn = k._agentic_begin_turn(original, fresh=True)
-        frontier = call(1702, "read", {"path": "clock.py"})
-        prior_usage = {"prompt_tokens": 31, "completion_tokens": 4, "total_tokens": 35}
-        await k.KERNEL._register_stage_tool_resume(
-            stage_key="extended_initial", history=original, secondary_system="",
-            usage=prior_usage, tools=None, tool_choice="auto",
-            data={"choices": [{"finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
-        compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
-                                 "content": "Exact clock source."}]}
-        if streamed:
-            events = []
-            async for packet in k.KERNEL.stream(compact):
-                for line in packet.decode("utf-8").splitlines():
-                    if line.startswith("data: ") and line != "data: [DONE]":
-                        events.append(json.loads(line[6:]))
-            choices = [choice for event in events for choice in event.get("choices", [])]
-            output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
-            assert [choice["finish_reason"] for choice in choices
-                    if choice.get("finish_reason")] == ["length"]
-            assert [event["usage"] for event in events if "usage" in event][-1] == reported_usage
-        else:
-            result = await k.KERNEL.run(compact)
-            output = result.content
-            assert result.finish_reason == "length"
-            assert result.usage == reported_usage
-            assert not result.tool_calls
-        assert output.count(partial) == 1
+        from cryptography.fernet import Fernet
+        k.KERNEL._pending_authority._durable = k.DurablePendingStore(
+            tmp_path / "handoff-pending.sqlite3", Fernet.generate_key().decode("ascii"),
+            b"handoff-owner-contract", lambda _: True)
+
+        async def compact_terminal(index, *, publication_outage=False):
+            original = [{"role": "user", "content": "Inspect clock source " + str(index)}]
+            turn = k._agentic_begin_turn(original, fresh=True)
+            frontier = call(index, "read", {"path": "clock.py"})
+            prior_usage = {"prompt_tokens": 31, "completion_tokens": 4, "total_tokens": 35}
+            await k.KERNEL._register_stage_tool_resume(
+                stage_key="extended_initial", history=original, secondary_system="",
+                usage=prior_usage, tools=None, tool_choice="auto",
+                data={"choices": [{"finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
+            compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
+                                     "content": "Exact clock source."}]}
+
+            def unavailable_publication(*args, **kwargs):
+                raise k.sqlite3.OperationalError("simulated H publication outage")
+
+            with monkeypatch.context() as patch:
+                if publication_outage:
+                    patch.setattr(journal, "commit_incomplete_handoff", unavailable_publication)
+                if streamed:
+                    events = []
+                    async for packet in k.KERNEL.stream(compact):
+                        for line in packet.decode("utf-8").splitlines():
+                            if line.startswith("data: ") and line != "data: [DONE]":
+                                events.append(json.loads(line[6:]))
+                    choices = [choice for event in events for choice in event.get("choices", [])]
+                    output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                    assert [choice["finish_reason"] for choice in choices
+                            if choice.get("finish_reason")] == ["length"]
+                    assert [event["usage"] for event in events if "usage" in event][-1] == reported_usage
+                else:
+                    result = await k.KERNEL.run(compact)
+                    output = result.content
+                    assert result.finish_reason == "length"
+                    assert result.usage == reported_usage
+                    assert not result.tool_calls
+            assert output.count(partial) == 1
+            assert frontier["id"] not in k.KERNEL._pending_tool_resumes
+            row = journal.get(turn)
+            locator = [*original, {"role": "assistant", "content": "", "tool_calls": [frontier]}]
+            retained = await k.KERNEL._recover_interrupted_task_evidence(locator)
+            assert retained["generation_authority"] is False
+            assert retained["client_delivery"] == "unknown"
+            assert retained["evidence"][-1]["content"] == "Exact clock source."
+            if publication_outage:
+                assert row["status"] == "stage1_failed"
+                assert retained["retained_incomplete_handoff"] == output
+                assert retained["handoff_verification"] == "journal_unconfirmed"
+                assert "incomplete_handoff" not in retained
+            else:
+                assert row["status"] == "incomplete_handoff"
+                assert row["wire_sha256"] == k._sha256_text(output)
+                assert row["request_sha256"] == k._agentic_shadow_capture_user_request(original).sha256
+                assert journal.match_incomplete_handoff(row["request_sha256"], row["wire_sha256"])["turn_id"] == turn
+                assert journal.match_incomplete_handoff(row["request_sha256"], k._sha256_text(output + " altered")) is None
+                assert retained["incomplete_handoff"] == output
+                assert retained["handoff_verification"] == "journal_verified"
+                with monkeypatch.context() as patch:
+                    patch.setattr(journal, "get", unavailable_publication)
+                    unconfirmed = await k.KERNEL._recover_interrupted_task_evidence(locator)
+                assert unconfirmed["retained_incomplete_handoff"] == output
+                assert unconfirmed["handoff_verification"] == "journal_unconfirmed"
+                assert "incomplete_handoff" not in unconfirmed
+            assert retained["generation_authority"] is False
+
+        await compact_terminal(1702)
         assert len(attempts) == 4
-        assert frontier["id"] not in k.KERNEL._pending_tool_resumes
-        row = journal.get(turn)
-        assert row["status"] == "incomplete_handoff"
-        assert row["wire_sha256"] == k._sha256_text(output)
-        assert row["request_sha256"] == k._agentic_shadow_capture_user_request(original).sha256
-        assert journal.match_incomplete_handoff(row["request_sha256"], row["wire_sha256"])["turn_id"] == turn
-        assert journal.match_incomplete_handoff(row["request_sha256"], k._sha256_text(output + " altered")) is None
+        await compact_terminal(1703, publication_outage=True)
+        assert len(attempts) == 5
 
     asyncio.run(run())
 
