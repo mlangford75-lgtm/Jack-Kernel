@@ -15075,7 +15075,16 @@ class JackQwenKernel:
             # retract those bytes, so fail closed rather than concatenate two
             # answers or masquerade as a clean successful completion.
             if content_parts and not AGENTIC_MODE and stage_key not in {"extended_initial", "extended_reflection"}:
-                raise PartialOutputLoopInterrupt() from loop_error
+                interruption = PartialOutputLoopInterrupt()
+                # Preserve the answer-authorized bytes for durable evidence,
+                # not a second emission or a successful completion.
+                interruption.stage_key = stage_key
+                interruption.evidence_content = (
+                    "".join(content_parts) if _structured_answer_profile(profile)
+                    or (CODE_DEBUGGING_MODE and stage_key == "debug_summary") else "")
+                interruption.usage = dict(usage)
+                interruption.finish_reason = "operational_incomplete"
+                raise interruption from loop_error
             if loop_retry_depth:
                 LOG.warning("Jack repeated reasoning loop after one retry: %s", loop_error)
                 raise RepeatedLoopInterrupt() from loop_error
@@ -18467,8 +18476,9 @@ class JackQwenKernel:
                             not _one_shot_max_enabled() and state.in_flight
                             and state.accepted_tool_results is not None
                             and isinstance(failure, (ToolRecoveryExhausted, RepeatedToolCycleInterrupt,
-                                                     RepeatedLoopInterrupt, IncompleteStageOutput,
-                                                     StructuredOutputIncomplete, GenerationBudgetExceeded))
+                                                     RepeatedLoopInterrupt, PartialOutputLoopInterrupt,
+                                                     IncompleteStageOutput, StructuredOutputIncomplete,
+                                                     GenerationBudgetExceeded))
                             and public_security_failure(failure) is None
                             and not (isinstance(failure, ToolRecoveryExhausted)
                                      and failure.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT)
@@ -18476,13 +18486,14 @@ class JackQwenKernel:
                         if (retain_incomplete and state.stage_key == "thesis"
                                 and _native_json_object_compatible()
                                 and isinstance(failure, (IncompleteStageOutput, StructuredOutputIncomplete,
-                                                         GenerationBudgetExceeded))
-                                and failure.stage_key == "thesis"
-                                and failure.evidence_content.strip()):
+                                                         GenerationBudgetExceeded, PartialOutputLoopInterrupt))
+                                and getattr(failure, "stage_key", None) == "thesis"
+                                and getattr(failure, "evidence_content", "").strip()):
                             await self._retire_pending_tool_resume(state, terminal_answer={
                                 "content": failure.evidence_content,
                                 "finish_reason": (failure.finish_reason if isinstance(
-                                    failure, (IncompleteStageOutput, StructuredOutputIncomplete)) else "length"),
+                                    failure, (IncompleteStageOutput, StructuredOutputIncomplete,
+                                              PartialOutputLoopInterrupt)) else "length"),
                                 "usage": normalize_usage(dict(failure.usage or {})),
                             })
                         elif retain_incomplete:
@@ -18941,16 +18952,20 @@ class JackQwenKernel:
             wire = str(exc.detail)
             self._publish_incomplete_handoff(wire, history=sanitize_agent_request(request_body)["messages"])
             return KernelResult(
-                content=wire, tool_calls=None, finish_reason="stop",
+                content=wire, tool_calls=None, finish_reason="operational_incomplete",
                 usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             )
         except IncompleteStageOutput as exc:
             _agentic_mark_stage1_failure(type(exc).__name__)
             wire = exc.public_content()
             self._publish_incomplete_handoff(wire, history=sanitize_agent_request(request_body)["messages"])
+            pending = _TOOL_RECOVERY_PENDING.get()
             return KernelResult(content=wire, tool_calls=None,
                                 finish_reason=exc.finish_reason,
-                                usage=normalize_usage(exc.usage or {}))
+                                usage=usage_delta(
+                                    normalize_usage(exc.usage or {}),
+                                    normalize_usage(dict(pending.usage)) if pending is not None else {},
+                                ))
         except GenerationBudgetExceeded as exc:
             if exc.admission_blocked:
                 LOG.warning("%s (nonstream admission)", exc)
@@ -18959,9 +18974,13 @@ class JackQwenKernel:
             LOG.warning("%s (nonstream)", exc)
             wire = exc.public_content()
             self._publish_incomplete_handoff(wire, history=sanitize_agent_request(request_body)["messages"])
+            pending = _TOOL_RECOVERY_PENDING.get()
             return KernelResult(
                 content=wire, tool_calls=None, finish_reason="length",
-                usage=normalize_usage(exc.usage or {}),
+                usage=usage_delta(
+                    normalize_usage(exc.usage or {}),
+                    normalize_usage(dict(pending.usage)) if pending is not None else {},
+                ),
             )
         finally:
             try:
