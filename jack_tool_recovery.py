@@ -282,7 +282,7 @@ class ToolRecoveryState:
             )
         if n == STRONG_ATTEMPTS:
             return (
-                "Repeated recovery has not produced progress. Strongly reconsider "
+                "Repeated failures have been reported. Strongly reconsider "
                 "the method, inspect the last real tool errors, and try a different "
                 "authorized approach where appropriate. Preserve all successful "
                 "results. If no viable authorized method remains, record the unresolved "

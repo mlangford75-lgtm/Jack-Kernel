@@ -7495,8 +7495,13 @@ def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
     """Add role guidance only to an existing, evidence-driven recovery notice."""
     if not advisory:
         return advisory
-    if stage_key == "extended_reflection":
+    if AGENTIC_MODE and stage_key == "extended_reflection":
         return advisory + " Preserve the memory-only contract; do not attempt tools or answer the task."
+    if AGENTIC_CODER_MODE and stage_key == "coder_planner":
+        return advisory + (
+            " Architect: remain read-only. Record consequential findings and unresolved "
+            "prerequisites in the specification for Coder; do not implement or answer the user."
+        )
     if _one_shot_max_enabled():
         return advisory + " Report unresolved work honestly; do not assert successful completion."
     if _inspector_enabled() and stage_key == "extended_initial":
@@ -7505,11 +7510,6 @@ def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
         return advisory + " Debugger: distinguish diagnostic-tool limitations from target-code defects and preserve pass findings."
     if not AGENTIC_CODER_MODE:
         return advisory
-    if stage_key == "coder_planner":
-        return advisory + (
-            " Architect: remain read-only. Record consequential findings and unresolved "
-            "prerequisites in the specification for Coder; do not implement or answer the user."
-        )
     if stage_key == "extended_initial":
         return advisory + (
             " Coder: independently evaluate the evidence, choose an authorized method "
