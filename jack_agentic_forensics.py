@@ -291,7 +291,7 @@ class AgenticForensicJournal:
             self._event(db, turn_id, a2_attempt, "stage2_active", answer_hash)
 
     def commit(self, turn_id, a2_attempt, answer, memory, receipt, *, before_publish=None,
-               retirement_manifest=None, archive_ref=None):
+               retirement_manifest=None):
         self._check(isinstance(memory, str) and bool(memory.strip()),
                     "cannot commit an empty Agentic Memory")
         a1_hash = sha256(answer)
@@ -306,24 +306,6 @@ class AgenticForensicJournal:
             )
             if before_publish is not None:
                 before_publish()
-            archive_attached = False
-            if archive_ref is not None:
-                path, digest = archive_ref
-                ledger = db.execute(
-                    "SELECT evidence_ref,evidence_sha256 FROM turn_ledger WHERE turn_id=?",
-                    (turn_id,)).fetchone()
-                if (isinstance(path, str) and isinstance(digest, str)
-                        and len(digest) == 64 and Path(path).is_file()
-                        and ledger is not None and
-                        (not ledger["evidence_ref"] or
-                         (ledger["evidence_ref"] == path and ledger["evidence_sha256"] == digest))):
-                    db.execute(
-                        "UPDATE turn_ledger SET evidence_ref=?,evidence_sha256=? WHERE turn_id=?",
-                        (path, digest, turn_id))
-                    archive_attached = True
-                else:
-                    # A missing optional source never invalidates frozen A1/M.
-                    retirement_manifest = None
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
                 "wire_sha256=?,memory_chars=?,receipt_chars=?,answer_chars=?,updated=?,"
@@ -332,7 +314,6 @@ class AgenticForensicJournal:
                  len(receipt), len(answer), time.time(), retirement_manifest, turn_id),
             )
             self._event(db, turn_id, a2_attempt, "complete", sha256(memory))
-            return archive_attached
 
     def commit_flash(self, turn_id, stage1_attempt, answer, wire, *, before_publish=None,
                      retirement_manifest=None):

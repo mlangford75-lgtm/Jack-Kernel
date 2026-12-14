@@ -208,7 +208,26 @@ def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch,
     frozen = k.append_extended_candidate_response(history, msg)
     owner = k._agentic_forensic_turn(history)
     k._agentic_forensic_start_stage2(history)
+    original_archive = k._archive_agentic_stage1_forensic_async
+    archive_observations = []
+
+    async def inspect_commit_before_archive(h, answer, memory, **kwargs):
+        record = k._agentic_forensic_journal().get(owner.turn_id)
+        ledger = k._agentic_forensic_journal().ledger(owner.turn_id)
+        assert record["status"] == "complete"
+        assert k._k8_retirement.uses_archive(record["retirement_manifest"])
+        assert not ledger["evidence_ref"]
+        closing = k._format_agentic_completed_response(memory, answer, turn_id=owner.turn_id)
+        premature = [user, *replay(current), {"role": "assistant", "content": closing},
+                     {"role": "user", "content": "next"}]
+        assert any(item.get("role") == "tool" and item.get("content") == DATA
+                   for item in k.compact_incoming_history(premature, allow_off_context=True))
+        archive_observations.append(kwargs.get("k8_commit"))
+        return await original_archive(h, answer, memory, **kwargs)
+
+    monkeypatch.setattr(k, "_archive_agentic_stage1_forensic_async", inspect_commit_before_archive)
     result = asyncio.run(k.KERNEL._complete_commit(history, "", {}, frozen, "Distilled findings."))
+    assert archive_observations == [True]
     visible = k._format_agentic_completed_response(
         result.frozen_xml, result.frozen_answer, turn_id=owner.turn_id)
     record = k._agentic_forensic_journal().get(owner.turn_id)
