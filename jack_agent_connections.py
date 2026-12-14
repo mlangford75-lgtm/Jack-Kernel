@@ -782,6 +782,11 @@ def run_managed_harness(command, server_env, installation: AgentInstallation,
     env.update({"JACK_RUNTIME_ID": runtime_id, "JACK_LANE_ID": runtime_id,
                 "JACK_RUNTIME_REGISTRY_DIR": str(registry)})
     env.pop("JACK_INSPECTOR_LOCAL_WORKSPACE", None)
+    # Only the managed adapter that implements exact same-session replay
+    # recall may advertise the capability. Never inherit a stale launcher flag.
+    env.pop("JACK_K8_REPLAY_RECALL", None)
+    if installation.name == "Pi":
+        env["JACK_K8_REPLAY_RECALL"] = "1"
     level = str(env.get("JACK_REASONING_LEVEL", "")).strip().lower()
     profile = str(env.get("JACK_AGENTIC_PROFILE", "")).strip().lower()
     if level == "inspector" or (profile == "coder" and level in {

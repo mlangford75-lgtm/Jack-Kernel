@@ -23,6 +23,7 @@ def _digest(value):
 
 _REASONING = {"reasoning_content", "reasoning", "thinking"}
 _OUTCOMES = {"is_error", "isError", "tool_outcome"}
+RECALL_TOOL = "jack_recall_evidence"
 
 
 def _known_fields(message, allowed):
@@ -305,6 +306,10 @@ def _receipt(wire, sources, statuses, artifacts, index, recovery=None, archive=N
             location = {"artifact": kind, "character_offset": locator}
         else:
             return None
+        if kind in ("durable", "archive"):
+            location["recall_tool"] = RECALL_TOOL
+            location["recall_arguments"] = {
+                "tool_call_id": result["id"], "sha256": _digest(content)}
         refs.append({"id": result["id"], "reported_status": status,
                      "result_sha256": _digest(content), "characters": len(content),
                      "exact_source": location})

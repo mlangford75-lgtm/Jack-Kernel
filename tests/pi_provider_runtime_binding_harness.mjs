@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { EventEmitter } from "node:events";
@@ -155,8 +156,24 @@ const pi = {
   },
 };
 
-const { default: installProvider, restoreToolResultImages } = await import(pathToFileURL(modulePath).href + `?v=${Date.now()}`);
+const { default: installProvider, restoreToolResultImages, indexReplayRecall, exactReplayRecall } = await import(pathToFileURL(modulePath).href + `?v=${Date.now()}`);
 await installProvider(pi);
+const exactText = "original historical result\n雪";
+const exactSha = crypto.createHash("sha256").update(exactText, "utf8").digest("hex");
+const recallArgs = {tool_call_id: "past", sha256: exactSha};
+const replay = indexReplayRecall([
+  {role: "tool", tool_call_id: "past", content: exactText},
+  {role: "tool", tool_call_id: "media", content: [{type: "image_url"}]},
+]);
+assert.equal(exactReplayRecall(replay, recallArgs), exactText);
+assert.equal(exactReplayRecall(replay, {...recallArgs, sha256: "0".repeat(64)}), null);
+assert.equal(exactReplayRecall(replay, {...recallArgs, path: "/unrelated"}), null);
+assert.equal(exactReplayRecall(indexReplayRecall([
+  {role: "tool", tool_call_id: "past", content: exactText},
+  {role: "tool", tool_call_id: "past", content: exactText},
+]), recallArgs), null);
+assert.equal(exactReplayRecall(indexReplayRecall([]), recallArgs), null);
+console.log("Pi exact same-replay evidence recall: PASS");
 
 assert.equal(registrations.length, 1);
 assert.equal(registrations[0].name, "jack-kernel");

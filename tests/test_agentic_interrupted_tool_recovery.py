@@ -1548,7 +1548,9 @@ def test_k8_committed_unique_result_uses_existing_encrypted_recovery(monkeypatch
         assert uses_durable(record.get("retirement_manifest")) == (profile != "flash")
         incoming = messages + [{"role": "assistant", "content": visible},
                                {"role": "user", "content": "What did we find?"}]
-        compact = k.compact_incoming_history(incoming)
+        unqualified = k.compact_incoming_history(incoming)
+        assert any(m.get("role") == "tool" and m.get("content") == payload for m in unqualified)
+        compact = k.compact_incoming_history(incoming, allow_off_context=True)
         assert any(m.get("role") == "tool" and m.get("content") == payload
                    for m in compact) == (profile == "flash")
         evidence = await kernel._recover_interrupted_task_evidence(messages[:2])
@@ -1560,7 +1562,7 @@ def test_k8_committed_unique_result_uses_existing_encrypted_recovery(monkeypatch
                 [{**user, "content": "Different task"}, proposal])
         # Missing recovery authority must fall back to the complete caller replay.
         kernel._pending_authority._durable = None
-        fallback = k.compact_incoming_history(incoming)
+        fallback = k.compact_incoming_history(incoming, allow_off_context=True)
         assert any(m.get("role") == "tool" and m.get("content") == payload for m in fallback)
         assert backend.calls == (1 if profile == "flash" else 2)
 

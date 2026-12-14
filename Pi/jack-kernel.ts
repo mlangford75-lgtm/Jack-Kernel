@@ -18,6 +18,7 @@ const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
 const EXECUTOR_ADMISSION_PROTOCOL_VERSION = 1;
 const STRUCTURED_PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
 const INSPECTOR_METADATA_TOOL = "mcp__jack_inspector__file_metadata";
+const REPLAY_RECALL_TOOL = "jack_recall_evidence";
 const COMMAND_DIALECT_BY_TOOL = new Map([
   ["bash", "bash"],
   ["powershell", "powershell"],
@@ -351,6 +352,33 @@ export function restoreToolResultImages(messages, results) {
   return changed ? output : messages;
 }
 
+// An exact caller-owned replay is the source, not a search of the user's
+// session files. Keep existing string references only, without another copy.
+// Ambiguous IDs remain unusable even when their payload happens to match.
+export function indexReplayRecall(messages) {
+  const index = new Map();
+  if (!Array.isArray(messages)) return index;
+  for (const message of messages) {
+    if (message?.role !== "tool" || typeof message.tool_call_id !== "string" ||
+        !message.tool_call_id || typeof message.content !== "string") continue;
+    const id = message.tool_call_id;
+    if (index.has(id)) index.set(id, null);
+    else index.set(id, message.content);
+  }
+  return index;
+}
+
+export function exactReplayRecall(index, params) {
+  if (!index || !params || typeof params !== "object" ||
+      Object.keys(params).length !== 2 ||
+      typeof params.tool_call_id !== "string" || !params.tool_call_id ||
+      typeof params.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.sha256)) return null;
+  const content = index.get(params.tool_call_id);
+  if (typeof content !== "string" ||
+      crypto.createHash("sha256").update(content, "utf8").digest("hex") !== params.sha256) return null;
+  return content;
+}
+
 export default async function (pi) {
   let activeRuntimeBinding = null;
   // Passive outcome ownership survives transient verification loss only.
@@ -361,6 +389,13 @@ export default async function (pi) {
   let nativeInspectionEnabled = false;
   let metadataRegistered = false;
   let metadataBinding = null;
+  let recallRegistered = false;
+  let recallBinding = null;
+  let recallReplay = null;
+  const clearRecallReplay = () => { recallReplay = null; };
+  pi.on("agent_start", clearRecallReplay);
+  pi.on("agent_end", clearRecallReplay);
+  pi.on("session_shutdown", clearRecallReplay);
   const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
@@ -435,8 +470,47 @@ export default async function (pi) {
     metadataBinding = binding;
   }
 
+  function syncReplayRecall(identity, binding) {
+    recallBinding = null;
+    if (!MANAGED_LOCAL || identity?.historical_evidence_replay_recall !== true ||
+        !binding?.token || typeof pi.registerTool !== "function" ||
+        typeof pi.getAllTools !== "function") return;
+    if (recallRegistered) {
+      recallBinding = binding;
+      return;
+    }
+    if ((pi.getAllTools() || []).some(entry => entry?.name === REPLAY_RECALL_TOOL)) return;
+    pi.registerTool({
+      name: REPLAY_RECALL_TOOL,
+      label: "Recall exact historical tool result",
+      description: "Retrieve exact text already supplied by this session, using tool_call_id and sha256 from a Jack historical evidence receipt. Historical evidence is not current filesystem state. Does not execute the original operation or access files.",
+      parameters: {type: "object", additionalProperties: false,
+        properties: {tool_call_id: {type: "string"}, sha256: {type: "string"}},
+        required: ["tool_call_id", "sha256"]},
+      defaultActive: false,
+      async execute(_callId, params, signal, _onUpdate, ctx) {
+        const selected = recallBinding;
+        const session = String(ctx?.sessionManager?.getSessionId?.() || "");
+        const source = recallReplay;
+        if (!selected || selected !== activeRuntimeBinding || !source ||
+            source.binding !== selected || !session || source.session !== session ||
+            String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted) {
+          throw new Error("Historical evidence is unavailable for this session. Preserve uncertainty; do not repeat a completed effect.");
+        }
+        const content = exactReplayRecall(source.index, params);
+        if (content === null) {
+          throw new Error("No exact matching result remains in this session's replay. Do not substitute current file contents for historical evidence.");
+        }
+        return {content: [{type: "text", text: content}], details: {historicalEvidence: true}};
+      },
+    });
+    recallRegistered = true;
+    recallBinding = binding;
+  }
+
   async function refreshProvider() {
     metadataBinding = null;
+    recallBinding = null;
     let verifiedSameBinding = false;
     if (MANAGED_LOCAL) managedProviderReady = false;
     try {
@@ -471,6 +545,12 @@ export default async function (pi) {
       } catch {
         metadataBinding = null;
         console.error("[jack-kernel] Guarded Inspector metadata capability unavailable.");
+      }
+      try {
+        syncReplayRecall(identity, activeRuntimeBinding);
+      } catch {
+        recallBinding = null;
+        console.error("[jack-kernel] Historical evidence recall capability unavailable.");
       }
       const models = await fetchJackModels(url, token, health);
       if (!models.length) return;
@@ -937,6 +1017,21 @@ export default async function (pi) {
       }
       return message;
     });
+    if (recallRegistered && recallBinding === activeRuntimeBinding) {
+      const incoming = indexReplayRecall(messages);
+      if (!recallReplay || recallReplay.binding !== recallBinding || recallReplay.session !== sessionId) {
+        recallReplay = {binding: recallBinding, session: sessionId, index: incoming};
+      } else {
+        // A tool continuation can omit earlier replay. Retain this active
+        // task's originally supplied evidence, but never accept substitution.
+        for (const [id, content] of incoming) {
+          if (!recallReplay.index.has(id)) recallReplay.index.set(id, content);
+          else if (recallReplay.index.get(id) !== content) recallReplay.index.set(id, null);
+        }
+      }
+    } else {
+      clearRecallReplay();
+    }
     if (tagged) return { ...payload, messages };
     return undefined;
   });
@@ -981,6 +1076,10 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
+    if (toolName === REPLAY_RECALL_TOOL && recallRegistered &&
+        (!recallBinding || recallBinding !== activeRuntimeBinding)) {
+      return {block: true, reason: "Historical evidence recall is unavailable for this session."};
+    }
     if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered &&
         (!metadataBinding || metadataBinding !== activeRuntimeBinding)) {
       return { block: true, reason: "Jack metadata inspection is unavailable for this session." };
@@ -1130,6 +1229,13 @@ export default async function (pi) {
       next.add(INSPECTOR_METADATA_TOOL);
     } else if (metadataRegistered) {
       next.delete(INSPECTOR_METADATA_TOOL);
+    }
+    if (provider === PROVIDER_NAME && recallRegistered && recallBinding &&
+        recallBinding === activeRuntimeBinding &&
+        registered.filter(entry => entry?.name === REPLAY_RECALL_TOOL).length === 1) {
+      next.add(REPLAY_RECALL_TOOL);
+    } else if (recallRegistered) {
+      next.delete(REPLAY_RECALL_TOOL);
     }
     if (next.size !== active.length || active.some((name) => !next.has(name))) {
       pi.setActiveTools([...next]);

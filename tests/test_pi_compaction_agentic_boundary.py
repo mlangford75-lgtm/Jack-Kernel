@@ -220,8 +220,11 @@ def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch,
     assert len(list((tmp_path / "forensic").rglob("*_stage1.json"))) == 1
     closing = {"role": "assistant", "content": visible}
     incoming = [user, *replay(current), closing, {"role": "user", "content": "next"}]
-    compact = k.compact_incoming_history(incoming)
+    unqualified = k.compact_incoming_history(incoming)
+    assert any(item.get("role") == "tool" and item.get("content") == DATA for item in unqualified)
+    compact = k.compact_incoming_history(incoming, allow_off_context=True)
     assert not any(item.get("role") == "tool" for item in compact)
+    assert any("jack_recall_evidence" in item.get("content", "") for item in compact)
     result_hash = k._sha256_text(DATA)
     recovered = k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
     assert recovered["result"] == DATA and recovered["generation_authority"] is False
@@ -232,7 +235,7 @@ def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch,
         k._k8_recover_committed_archive([user, closing], "archive-read", "0" * 64)
     # A missing or tampered existing archive restores original caller evidence.
     archive.write_text("{}", encoding="utf-8")
-    fallback = k.compact_incoming_history(incoming)
+    fallback = k.compact_incoming_history(incoming, allow_off_context=True)
     assert any(item.get("role") == "tool" and item.get("content") == DATA for item in fallback)
     with pytest.raises(k.HTTPException):
         k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
