@@ -726,19 +726,28 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
     h = [{"role": "user", "content": "Analyze the source."}]
     attempts = []
     partial = "The source establishes an important invariant."
+    proposal = call(1701, "read", {"path": "source.py"})
 
     class Backend:
+        with_proposal = False
+
         async def chat(self, **kwargs):
             attempts.append(kwargs)
-            return {"choices": [{"message": {"role": "assistant", "content": partial},
-                                  "finish_reason": "length"}]}
+            message = {"role": "assistant", "content": partial}
+            if self.with_proposal:
+                message["tool_calls"] = [proposal]
+            return {"choices": [{"message": message, "finish_reason": "length"}]}
 
         async def chat_stream(self, **kwargs):
             attempts.append(kwargs)
             yield {"choices": [{"delta": {"content": partial}, "finish_reason": None}]}
+            if self.with_proposal:
+                yield {"choices": [{"delta": {"tool_calls": [dict(proposal, index=0)]},
+                                    "finish_reason": None}]}
             yield {"choices": [{"delta": {}, "finish_reason": "length"}]}
 
-    k.KERNEL.backend = Backend()
+    backend = Backend()
+    k.KERNEL.backend = backend
 
     async def run():
         with pytest.raises(k.GenerationBudgetExceeded) as caught:
@@ -752,6 +761,23 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         assert k.MAX_OUTPUT in caught.value.public_content()
         assert len(attempts) == 1
         assert not any(item.get("_jack_extended_candidate_response") for item in h)
+
+        # The same real ceiling must not become a schema retry merely because
+        # the backend also emitted a tool proposal before truncation.
+        backend.with_proposal = True
+        fresh = [{"role": "user", "content": "Analyze the other source."}]
+        with pytest.raises(k.GenerationBudgetExceeded) as mixed:
+            if streamed:
+                async for packet in k.KERNEL._run_stage_streamed(
+                        fresh, "", "extended_initial", {}, append=False):
+                    assert packet["kind"] != "tool_calls"
+            else:
+                await k.KERNEL._run_stage(fresh, "", "extended_initial", {}, append=False)
+        assert mixed.value.evidence_content == partial
+        assert mixed.value.public_content().count(partial) == 1
+        assert len(attempts) == 2
+        assert proposal["id"] not in k.KERNEL._pending_tool_resumes
+        assert not any(item.get("_jack_extended_candidate_response") for item in fresh)
 
     asyncio.run(run())
 

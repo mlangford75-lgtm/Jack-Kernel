@@ -14377,6 +14377,15 @@ class JackQwenKernel:
                 )
             raise IncompleteStageOutput(stage_key=stage_key, content=_content_to_text(msg.get("content")),
                                         usage=dict(usage), finish_reason=reason, streamed=False)
+        if (msg.get("tool_calls") and reason in {"length", "max_tokens", "max_output_tokens"}
+                and not _one_shot_max_enabled()
+                and _unreleased_partial_answer(stage_key, _content_to_text(msg.get("content")),
+                                               streamed=False).strip()):
+            # A real output ceiling with useful answer material and a truncated
+            # proposal is not a clean tool boundary. Preserve the answer and
+            # never release or regenerate the incomplete executable proposal.
+            raise GenerationBudgetExceeded("output", partial_content=_content_to_text(msg.get("content")),
+                                           usage=dict(usage), stage_key=stage_key)
         if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
                 and not msg.get("tool_calls")
                 and choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}):
@@ -15327,6 +15336,14 @@ class JackQwenKernel:
         if tool_state:
             message["tool_calls"] = normalize_tool_calls_for_distribution([tool_state[i] for i in sorted(tool_state)])
         screened_proposal = _screen_private_tool_recovery(message["tool_calls"]) if message.get("tool_calls") else False
+        if (message.get("tool_calls") and finish_reason in {"length", "max_tokens", "max_output_tokens"}
+                and not _one_shot_max_enabled()
+                and _unreleased_partial_answer(stage_key, message["content"], streamed=False).strip()):
+            # Preserve the answer-owned prefix at a genuine output limit.
+            # Security screening above remains mandatory; incomplete tool
+            # fragments cannot be released or trigger a concatenated answer.
+            raise GenerationBudgetExceeded("output", partial_content=message["content"],
+                                           usage=dict(usage), stage_key=stage_key, streamed=True)
 
         # Tool validation is a universal kernel control, not a cognition-mode
         # feature. Native and Deep Reasoning tool calls require the same schema
