@@ -114,6 +114,29 @@ def test_recovery_duplicate_mutation_guard_is_surgical(monkeypatch, tmp_path):
     assert k._recovery_repeats_completed_mutation(history, [listing, duplicate])
     assert not k._recovery_repeats_completed_mutation(history, [different])
     assert not k._recovery_repeats_completed_mutation(history, [listing])
+    read = _call("read", {"path": "created.txt"}, "verification")
+    allowed, notices = k._partition_recovery_replays(
+        history, [duplicate, read, different], stage_key="extended_initial")
+    assert allowed == [read]
+    assert len(notices) == 2
+    assert k._recovery_tool_effect(read) == "READ"
+    opaque = _call("mcp__external__operation", {"value": "x"}, "opaque")
+    assert k._recovery_tool_effect(opaque) == "UNKNOWN"
+    history[1]["tool_calls"].append(opaque)
+    history.append({"role": "tool", "tool_call_id": "opaque", "content": "returned",
+                    "_jack_internal_tool_exchange": True, "_jack_tool_outcome": k.TOOL_UNKNOWN})
+    from types import SimpleNamespace
+    token = k._TOOL_RECOVERY_PENDING.set(SimpleNamespace(
+        interrupted_inference=True, in_flight=False, stage_key="extended_initial"))
+    try:
+        repeat_opaque = {**opaque, "id": "opaque-repeat"}
+        assert k._recovery_repeats_completed_mutation(
+            history, [repeat_opaque], stage_key="extended_initial")
+        allowed, notices = k._partition_recovery_replays(
+            history, [repeat_opaque, read], stage_key="extended_initial")
+        assert allowed == [read] and len(notices) == 1
+    finally:
+        k._TOOL_RECOVERY_PENDING.reset(token)
     # No earlier user turn may cause a duplicate suppression in this one.
     history.extend([{"role": "user", "content": "New independent request"}])
     assert not k._recovery_repeats_completed_mutation(history, [duplicate])

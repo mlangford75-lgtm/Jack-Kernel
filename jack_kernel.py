@@ -5895,12 +5895,67 @@ def _agentic_exact_tool_cycle(
     return None
 
 
-def _recovery_repeats_completed_mutation(
+def _recovery_tool_effect(call: Any) -> str:
+    """Recovery evidence, not an independent execution permission.
+
+    Use the existing host contracts before native capability facts. An
+    unrecognized effect is UNKNOWN, never proof of a harmless inspection.
+    Keep artifact metadata and ordinary tool-cycle classification unchanged.
+    """
+    if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+        return "UNKNOWN"
+    function = call["function"]
+    name = function.get("name")
+    raw = function.get("arguments")
+    if not isinstance(name, str):
+        return "UNKNOWN"
+    if _RUNTIME_PATH_POLICY is not None:
+        contract = next((item for item in _runtime_path_policy().custom_tool_contracts
+                         if item.tool_name == name), None)
+        if contract is not None:
+            if contract.operation in {"inspect", "non_filesystem_read", "mixed"}:
+                if _inspector_call_allowed(call):
+                    return "READ"
+                return "UNKNOWN"
+            return "MUTATION" if contract.operation == "mutate" else "UNKNOWN"
+    capability = _read_only_capability(name, inspector=True)
+    # Inspector admits scoped session/goal management as well as actual
+    # inspection; those are not all observational recovery operations.
+    if (name not in {"create_goal", "update_goal", "request_user_input"}
+            and capability in {"native_inspect", "native_research", "native_memory"}
+            and _inspector_call_allowed(call)):
+        return "READ"
+    if name in {"create_goal", "update_goal"}:
+        return "MUTATION"
+    import jack_path_policy as policy
+    context = _phase4_current_executor_context()
+    dialect = policy._command_dialect_for_tool(
+        name, context.command_dialect if context is not None else None)
+    if dialect is not None:
+        command, error = policy._command_text_from_arguments(raw)
+        if not error and command:
+            extraction = policy.extract_command_paths(
+                name, raw, command_dialect=dialect,
+                path_style=_runtime_path_policy().path_style
+                if _RUNTIME_PATH_POLICY is not None else "windows")
+            if policy._safe_default_read_command(call, extraction):
+                return "READ"
+            if dialect == "bash" and _coder_planner_safe_inspection_command(command):
+                return "READ"
+            if policy._command_has_positive_mutation(command, dialect):
+                return "MUTATION"
+    # Legacy positive mutation evidence is useful; the absence of a match
+    # does not establish read-only behavior or change normal admission.
+    effect, _ = _tool_call_artifact_effect(name, raw)
+    return "MUTATION" if effect == "MUTATION" else "UNKNOWN"
+
+
+def _recovery_replay_keys(
     history: List[Dict[str, Any]],
     candidate_calls: List[Dict[str, Any]],
     *,
     stage_key: Optional[str] = None,
-) -> bool:
+) -> set:
     """Protect the verified recovery frontier, and all unresolved prior effects.
 
     A live, same-stage pending checkpoint with a complete, successful
@@ -5910,21 +5965,22 @@ def _recovery_repeats_completed_mutation(
     inconsistent ownership/evidence retains the conservative turn-wide guard.
     This policy does not authorize execution or assert physical mutation.
     """
+    pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
+    interrupted = bool(getattr(pending, "interrupted_inference", False))
     candidates = {
-        signature
+        signature[:2]: effect
         for call in candidate_calls
         if (signature := _agentic_tool_action_signature(call)) is not None
-        and signature[2]
+        and ((effect := _recovery_tool_effect(call)) == "MUTATION"
+             or (interrupted and effect == "UNKNOWN"))
     }
     if not candidates:
-        return False
+        return set()
     target = active_response_target(history)
     boundary = int(target["history_index"]) if target is not None else -1
     current = history[boundary + 1:]
     frontier_ids = set()
-    pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
     if (pending is not None and pending.in_flight and pending.stage_key == stage_key
-            and not getattr(pending, "interrupted_inference", False)
             and pending.history and pending.accepted_tool_results and pending.expected_tool_call_ids):
         expected = set(pending.expected_tool_call_ids)
         accepted = {item.get("tool_call_id"): item for item in pending.accepted_tool_results}
@@ -5947,29 +6003,35 @@ def _recovery_repeats_completed_mutation(
                     and all(_host_reported_tool_status(observed[i]) == TOOL_SUCCESS
                             and observed[i].get("content") == accepted[i].get("content")
                             for i in expected)
-                    and any((signature := _agentic_tool_action_signature(call)) is not None
-                            and signature[2] for call in calls)):
+                    and any(_recovery_tool_effect(call) == "MUTATION" for call in calls)):
                 frontier_ids = expected
 
-    def protected(outcome, call_id, owner_stage):
+    def protected(outcome, call_id, owner_stage, effect):
         if outcome == TOOL_FAILED:
             return False
         # No new frontier is inferred for compact receipts without stable IDs,
         # other stages, or an UNKNOWN outcome.
         return not (frontier_ids and outcome == TOOL_SUCCESS
+                    and effect == "MUTATION"
                     and isinstance(call_id, str) and call_id
                     and owner_stage == stage_key and call_id not in frontier_ids)
 
+    blocked = set()
     returned: Dict[str, str] = {}
     for item in reversed(current):
         if not isinstance(item, dict):
             continue
         if item.get("_jack_tool_evidence_receipt"):
             stored = item.get("_jack_tool_action_signature")
-            if (isinstance(stored, (tuple, list)) and tuple(stored) in candidates
-                    and protected(_host_reported_tool_status(item),
-                                  item.get("_jack_tool_call_id"), item.get("_jack_stage_key"))):
-                return True
+            if isinstance(stored, (tuple, list)) and len(stored) == 3:
+                key = tuple(stored[:2])
+                prior_effect = item.get("_jack_recovery_effect",
+                                        "MUTATION" if stored[2] else "UNKNOWN")
+                if (key in candidates and prior_effect != "READ"
+                        and protected(_host_reported_tool_status(item),
+                                      item.get("_jack_tool_call_id"), item.get("_jack_stage_key"),
+                                      candidates[key])):
+                    blocked.add(key)
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "tool":
             call_id = item.get("tool_call_id")
             if isinstance(call_id, str):
@@ -5978,12 +6040,52 @@ def _recovery_repeats_completed_mutation(
             calls = item.get("tool_calls")
             if isinstance(calls, list):
                 for call in calls:
-                    if (isinstance(call, dict) and call.get("id") in returned
-                            and _agentic_tool_action_signature(call) in candidates
+                    signature = _agentic_tool_action_signature(call)
+                    if (signature is not None and call.get("id") in returned
+                            and signature[:2] in candidates
+                            and _recovery_tool_effect(call) != "READ"
                             and protected(returned[call["id"]], call["id"],
-                                          item.get("_jack_stage_key"))):
-                        return True
-    return False
+                                          item.get("_jack_stage_key"), candidates[signature[:2]])):
+                        blocked.add(signature[:2])
+    return blocked
+
+
+def _recovery_repeats_completed_mutation(
+    history: List[Dict[str, Any]], candidate_calls: List[Dict[str, Any]],
+    *, stage_key: Optional[str] = None,
+) -> bool:
+    return bool(_recovery_replay_keys(history, candidate_calls, stage_key=stage_key))
+
+
+_RECOVERY_REPLAY_NOTICE = (
+    "Recovery replay withheld: an exact earlier operation returned evidence and "
+    "may already have taken effect. Do not repeat it without establishing a new "
+    "need and reconciling any unresolved effect."
+)
+
+
+def _partition_recovery_replays(history, calls, *, stage_key):
+    """Keep admissible observations; defer potentially dependent effects.
+
+    This is a recovery partition of *already authorized* calls. Hard security
+    and argument validation always precede it. An arbitrary sibling mutation
+    cannot be presumed independent of a withheld operation.
+    """
+    keys = _recovery_replay_keys(history, calls, stage_key=stage_key)
+    if not keys:
+        return calls, []
+    allowed, errors = [], []
+    for call in calls:
+        signature = _agentic_tool_action_signature(call)
+        if signature is not None and signature[:2] in keys:
+            errors.append(_RECOVERY_REPLAY_NOTICE)
+        elif _recovery_tool_effect(call) == "READ":
+            allowed.append(call)
+        else:
+            errors.append("Recovery replay withheld: sibling effect is not established "
+                          "as independent. Reconcile the earlier operation, then propose "
+                          "any still-needed authorized work.")
+    return allowed, errors
 
 
 def _tool_call_metadata(tool_calls: Any) -> Dict[str, Dict[str, str]]:
@@ -6118,6 +6220,9 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
                 _agentic_tool_action_signature(next((call for call in assistant.get("tool_calls", [])
                     if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None))
             ),
+            "_jack_recovery_effect": _recovery_tool_effect(next(
+                (call for call in assistant.get("tool_calls", [])
+                 if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None)),
             "_jack_tool_outcome": status,
             "_jack_tool_status": status,
             **({
@@ -6906,6 +7011,14 @@ def _tool_rejection_notice(
             "Do not retry, repair or substitute a tool invocation. "
             "Use only the existing stage evidence and finish its text-only contract. "
             "Preserve completed work; report unavailable evidence without inventing results."
+        )
+    elif (any(item.startswith("Recovery replay withheld:") for item in items)
+          and not any("Restricted Paths / Workspace Lock" in item for item in items)):
+        guidance = (
+            "The withheld proposals were not executed. Preserve all accepted results. "
+            "Use authorized observations to reconcile uncertain effects. Do not repeat "
+            "or substitute an unresolved effect. Continue with genuinely needed "
+            "authorized operations when their prerequisites are established, or finish."
         )
     elif _inspector_enabled() and any("Inspector " in item for item in items):
         guidance = (
@@ -14248,6 +14361,14 @@ class JackQwenKernel:
             deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
                 proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
+            recovery_pending = _TOOL_RECOVERY_PENDING.get()
+            if (_stage_recovery_notice_seen(
+                    history, stage_key, "_jack_internal_nonstream_empty_recovery")
+                    or getattr(recovery_pending, "interrupted_inference", False)):
+                allowed_calls, replay_notices = _partition_recovery_replays(
+                    history, allowed_calls, stage_key=stage_key)
+                path_authorization_errors += replay_notices
+                deferred_policy_keys += ("",) * len(replay_notices)
             allowed_calls, sequential_notices = _sequential_tool_selection(proposed_calls, allowed_calls)
             path_authorization_errors += sequential_notices
             deferred_policy_keys += ("",) * len(sequential_notices)
@@ -14312,22 +14433,6 @@ class JackQwenKernel:
                 )
                 msg["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
                 msg["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
-
-        recovery_pending = _TOOL_RECOVERY_PENDING.get()
-        if ((_stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery")
-                or getattr(recovery_pending, "interrupted_inference", False))
-                and msg.get("tool_calls")
-                and _recovery_repeats_completed_mutation(history, msg["tool_calls"], stage_key=stage_key)):
-            history[:] = _tool_recovery_check(
-                history, msg, ["This exact mutation already returned a tool result; do not replay it. "
-                               "Continue with a new authorized operation or finish."],
-                stage_key, secondary_system, usage)
-            return await self._run_stage(
-                history, secondary_system, stage_key, usage, tools=tools, tool_choice=tool_choice,
-                append=append, same_stage_resume=True,
-                tool_validation_repair_depth=tool_validation_repair_depth + 1,
-                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
-            )
 
         # A read-only Inspector can stall on successful multi-call batches.
         # This is operational recovery, not a security interrupt.
@@ -15165,6 +15270,13 @@ class JackQwenKernel:
             deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
                 proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
+            recovery_pending = _TOOL_RECOVERY_PENDING.get()
+            if (empty_stream_retry_depth > 0
+                    or getattr(recovery_pending, "interrupted_inference", False)):
+                allowed_calls, replay_notices = _partition_recovery_replays(
+                    history, allowed_calls, stage_key=stage_key)
+                path_authorization_errors += replay_notices
+                deferred_policy_keys += ("",) * len(replay_notices)
             allowed_calls, sequential_notices = _sequential_tool_selection(proposed_calls, allowed_calls)
             path_authorization_errors += sequential_notices
             deferred_policy_keys += ("",) * len(sequential_notices)
@@ -15248,35 +15360,6 @@ class JackQwenKernel:
                 )
                 message["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
                 message["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
-
-        # The empty-stream retry may propose tools, but must not replay an
-        # already completed mutation under a fresh tool-call ID.
-        recovery_pending = _TOOL_RECOVERY_PENDING.get()
-        if ((empty_stream_retry_depth > 0
-                or getattr(recovery_pending, "interrupted_inference", False))
-                and message.get("tool_calls")
-                and _recovery_repeats_completed_mutation(history, message["tool_calls"], stage_key=stage_key)):
-            repair_history = _tool_recovery_check(
-                history, message,
-                ["This exact mutation already returned a tool result in the current turn; its effect may be unverified. "
-                 "Do not repeat it; continue with a new authorized operation or finish."],
-                stage_key, secondary_system, usage,
-            )
-            history[:] = repair_history
-            yield {"kind": "reasoning", "text": "\n[JACK COMPLETED MUTATION NOT REPLAYED — CORRECTING SAME STAGE]\n"}
-            async with contextlib.aclosing(self._run_stage_streamed(
-                history, secondary_system, stage_key, usage,
-                tools=tools, tool_choice=tool_choice,
-                append=append, same_stage_resume=True,
-                tool_validation_repair_depth=tool_validation_repair_depth + 1,
-                correction_loop_detector=detector,
-                loop_retry_depth=loop_retry_depth,
-                empty_stream_retry_depth=empty_stream_retry_depth,
-                tool_cycle_recovery_depth=tool_cycle_recovery_depth,
-            )) as repair_packets:
-                async for packet in repair_packets:
-                    yield packet
-            return
 
         if (_inspector_enabled() and stage_key == "extended_initial"
                 and message.get("tool_calls")
