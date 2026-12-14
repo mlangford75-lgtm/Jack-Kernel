@@ -304,7 +304,8 @@ class ToolRecoveryState:
             "Most recent failed operation: " + (self.current_operation or "unknown"),
             "Last error: " + (self.last_error or "unknown"),
             "The following records come from host-observed tool outcomes. "
-            "A reported success is not proof that a requested deliverable is correct.",
+            "A reported success is not proof that a requested deliverable is correct. "
+            "A reported failure is not proof that no external effect occurred.",
             "Last failed attempts:",
         ]
         for event in self.events[-10:]:

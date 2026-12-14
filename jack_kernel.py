@@ -17224,10 +17224,21 @@ class JackQwenKernel:
             for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
             and call.get("id") in state.expected_tool_call_ids
         }
+        uncertain_failed_effect = False
         for item in tool_messages:
-            call = admitted_calls.get(item.get("tool_call_id"))
+            call_id = item.get("tool_call_id")
+            call = admitted_calls.get(call_id)
             effect = _recovery_tool_effect(
                 call, historical=True, executor_context=state.accepted_executor_context)
+            if (call is not None
+                    and _host_reported_tool_status(item) == TOOL_FAILED
+                    and (state.tool_recovery is None
+                         or call_id not in state.tool_recovery.seen_tool_ids)
+                    and (effect == "MUTATION"
+                         or (state.interrupted_inference and effect == "UNKNOWN"))):
+                # A reported failure is not a receipt proving no effect.
+                # This is advisory, not an additional replay prohibition.
+                uncertain_failed_effect = True
             function = call.get("function", {}) if isinstance(call, dict) else {}
             capability = _read_only_capability(function.get("name"), inspector=True)
             # Exact native and operator-registered read contracts do not
@@ -17298,6 +17309,18 @@ class JackQwenKernel:
                     STAGES[state.stage_key].name,
                 )
             )
+        if uncertain_failed_effect:
+            # Do not lose this information when a successful parallel
+            # sibling resets the ordinary consecutive-failure counter.
+            effect_advice = (
+                "A tool with a possible external effect reported failure. "
+                "This is not proof that no changes occurred. Before repeating "
+                "the operation, assess its reported error and, where needed, "
+                "inspect the relevant state using available authorized tools. "
+                "Continue legitimate corrective work; do not repeat confirmed "
+                "completed effects or claim unverified results."
+            )
+            operation_advice = " ".join(filter(None, (operation_advice, effect_advice)))
         if operation_advice:
             notice = {
                 "role": "user",

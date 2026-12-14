@@ -171,6 +171,41 @@ def test_shared_resume_preserves_legacy_shape_and_marks_reported_failures():
     assert all_failed.exhausted and all_failed.same_operation_failures == 0
     assert "not-admitted" not in all_failed.seen_tool_ids
 
+    # The shared working-history projection must preserve effect uncertainty
+    # even when a reported success resets the ordinary failure streak.
+    state = kernel.PendingToolResume(
+        resume_id="mixed-effects", stage_key="thesis",
+        history=[{"role": "user", "content": "Correct the source"},
+                 {"role": "assistant", "tool_calls": calls,
+                  "_jack_internal_tool_exchange": True}],
+        secondary_system="", usage={}, tools=None, tool_choice="auto",
+        expected_tool_call_ids=tuple(call["id"] for call in calls),
+        created_at=time.time(), tool_recovery=copy.deepcopy(prior),
+    )
+    recovery_token = kernel._TOOL_RECOVERY_STATE.set(None)
+    pending_token = kernel._TOOL_RECOVERY_PENDING.set(None)
+    try:
+        history = kernel.JackQwenKernel._pending_tool_resume_history(state, returns)
+        assert kernel._TOOL_RECOVERY_STATE.get().consecutive_failures == 0
+        assert "not proof that no changes occurred" in history[-1]["content"]
+        assert "Continue legitimate corrective work" in history[-1]["content"]
+        assert history[-1]["_jack_internal_tool_validation_rejection"] is True
+        assert state.history[0]["content"] == "Correct the source"
+        assert len(state.history) == 2
+        assert "not proof that no external effect occurred" in all_failed.host_report()
+        # A failed observation of a positively classified read-only call
+        # does not require possible-mutation guidance.
+        read_state = copy.deepcopy(state)
+        read_state.tool_recovery = kernel.ToolRecoveryState()
+        read_state.expected_tool_call_ids = ("successful-sibling",)
+        read_history = kernel.JackQwenKernel._pending_tool_resume_history(
+            read_state, [{**returns[1], "_jack_tool_outcome": FAILED}])
+        assert not any("not proof that no changes occurred" in str(item.get("content"))
+                       for item in read_history)
+    finally:
+        kernel._TOOL_RECOVERY_PENDING.reset(pending_token)
+        kernel._TOOL_RECOVERY_STATE.reset(recovery_token)
+
 
 def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     from pathlib import Path
