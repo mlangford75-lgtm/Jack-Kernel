@@ -75,6 +75,15 @@ def test_missing_start_or_end_produces_unknown_provenance():
     assert s["unmatched_records"] == 2
     assert s["terminal_reports"]["UNKNOWN"] == 1
     assert s["longest_unconfirmed_seconds"] is None
+    # Independent lifecycle requests can arrive out of order. A late START
+    # corroborates observed provenance, not execution chronology or success.
+    assert event(o, "unmatched-progress", "START")["state"] == "START_REPORTED"
+    assert event(o, "unmatched-end", "START")["state"] == "TERMINAL_ALREADY_RECORDED"
+    s = o.snapshot()
+    assert s["unmatched_records"] == 0
+    assert s["active_unconfirmed"] == 1
+    assert s["longest_unconfirmed_seconds"] == 0
+    assert s["terminal_reports"]["UNKNOWN"] == 1
 
 
 def test_same_tool_id_multiple_owners_and_adapters_do_not_collide():

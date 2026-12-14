@@ -357,6 +357,11 @@ for (const scenario of [
 
 // A temporary identity probe failure must not erase legitimate native
 // outcome evidence after the exact same logical binding is reverified.
+const retainedOutcomes = (handlers.get("before_provider_request") || [])
+  .map(fn => fn(outgoing, outcomeCtx)).filter(Boolean);
+assert.equal(retainedOutcomes.length, 1);
+assert.equal(retainedOutcomes[0].messages[0].is_error, false);
+assert.equal(retainedOutcomes[0].messages[1].is_error, true);
 for (const fn of handlers.get("tool_execution_update") || []) {
   assert.equal(fn({toolCallId: "old-binding-in-flight"}, outcomeCtx), undefined);
 }
@@ -434,7 +439,7 @@ for (const fn of handlers.get("before_provider_headers") || []) await fn(headerE
 assert.equal(headerEvent.headers["X-Jack-Executor-Runtime-Id"], "runtime-agentic-01");
 assert.equal((handlers.get("before_provider_request") || [])
   .map(fn => fn(outgoing, outcomeCtx)).filter(Boolean).length, 0,
-  "Outcomes recorded before a runtime identity failure must not be reused");
+  "Outcomes from before a positively verified different lane must not be reused");
 // Standard OpenAI model metadata may be available independently.
 modelMetadataStatus = 503;
 standardContext = 24576;

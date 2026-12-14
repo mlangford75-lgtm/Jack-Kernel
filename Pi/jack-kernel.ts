@@ -353,6 +353,10 @@ export function restoreToolResultImages(messages, results) {
 
 export default async function (pi) {
   let activeRuntimeBinding = null;
+  // Passive outcome ownership survives transient verification loss only.
+  // A positively verified different binding rotates this identity; it is
+  // never used to admit execution or restore active authority.
+  let outcomeObservationBinding = null;
   let managedProviderReady = false;
   let nativeInspectionEnabled = false;
   let metadataRegistered = false;
@@ -457,6 +461,9 @@ export default async function (pi) {
       verifiedSameBinding = Boolean(activeRuntimeBinding &&
         activeRuntimeBinding.runtimeId === runtimeId && activeRuntimeBinding.laneId === laneId);
       if (!verifiedSameBinding) activeRuntimeBinding = { root, token, runtimeId, laneId };
+      if (!sameObservedRuntime(outcomeObservationBinding, activeRuntimeBinding)) {
+        outcomeObservationBinding = activeRuntimeBinding;
+      }
       // Optional model metadata must not retire independently reverified authority.
       verifiedSameBinding = true;
       try {
@@ -839,12 +846,12 @@ export default async function (pi) {
       // or live media. The native result itself is not suppressed.
       return;
     }
-    if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== activeRuntimeBinding) {
+    if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== outcomeObservationBinding) {
       failedToolCalls.clear();
       successfulToolCalls.clear();
       liveToolResultContent.clear();
       outcomeSessionId = sessionId;
-      outcomeRuntimeBinding = activeRuntimeBinding;
+      outcomeRuntimeBinding = outcomeObservationBinding;
     }
     if (Array.isArray(event?.result?.content)) {
       // Keep only the image blocks needed for provenance, not another copy of
@@ -889,7 +896,7 @@ export default async function (pi) {
     const payload = event?.payload;
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return;
     const sameOutcomeOwner = sessionId === outcomeSessionId &&
-      outcomeRuntimeBinding === activeRuntimeBinding;
+      outcomeRuntimeBinding === outcomeObservationBinding;
     let sourceMessages = payload.messages;
     // Only inspect native session provenance for a potential split media
     // envelope. No full-history processing on the normal text-only path.
