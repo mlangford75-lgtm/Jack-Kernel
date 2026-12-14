@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - security/phase10-authority-policy-integrity-20261125
+      - experimental/inspector
   pull_request:
     paths:
       - 'jack_policy_integrity.py'
@@ -52,7 +53,9 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install pip==26.2.1
-          python -m pip install -r requirements-test.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r requirements-test.txt -r requirements-durable.txt
+          exit $LASTEXITCODE
       - name: Compile static Policy Integrity candidate
         run: python -m py_compile jack_secure_entrypoint.py jack_phase10_path_enforcement.py jack_phase10_canary_enforcement.py jack_phase10_credential_enforcement.py jack_policy_integrity.py tests/test_phase10_policy_identity.py tests/test_phase10_real_policy_consumers.py
       - name: Run static Policy Integrity identity and tamper controls
