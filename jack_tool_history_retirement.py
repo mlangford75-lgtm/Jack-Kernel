@@ -6,6 +6,7 @@ the exact ordered protocol and its lossless sources before anything is retired.
 Unique results without an authorized durable source, non-text media, ambiguous
 groups and uncertain effects remain raw.
 """
+from collections import Counter
 import hashlib
 import html
 import json
@@ -30,77 +31,104 @@ def _known_fields(message, allowed):
                for k in message)
 
 
-def _groups(messages):
-    """Return all complete, ordered text protocol groups, or no safe projection.
+def _group_wire(batch, proposals, returns):
+    """Validate one complete assistant-call/result batch, not its siblings."""
+    item = batch[0]
+    if (item.get("role") != "assistant" or not item.get("tool_calls")
+            or not _known_fields(item, {"role", "content", "tool_calls"})):
+        return None
+    narration = item.get("content")
+    if narration is None:
+        narration = ""
+    calls = item["tool_calls"]
+    if not isinstance(narration, str) or not isinstance(calls, list):
+        return None
+    names = {}
+    for call in calls:
+        if (not isinstance(call, dict) or set(call) != {"id", "type", "function"}
+                or call["type"] != "function" or not isinstance(call["id"], str)
+                or not call["id"] or proposals[call["id"]] != 1
+                or returns[call["id"]] != 1):
+            return None
+        fn = call["function"]
+        if (not isinstance(fn, dict) or set(fn) != {"name", "arguments"}
+                or not isinstance(fn["name"], str) or not fn["name"]
+                or not isinstance(fn["arguments"], str)):
+            return None
+        names[call["id"]] = fn["name"]
+    results = []
+    returned = set()
+    for result in batch[1:]:
+        ident = result.get("tool_call_id")
+        if (not isinstance(ident, str) or ident not in names or ident in returned
+                or not isinstance(result.get("content"), str)
+                or result.get("name") not in (None, names[ident])
+                or not _known_fields(result, {"role", "tool_call_id", "name",
+                                              "content"} | _OUTCOMES)):
+            return None
+        returned.add(ident)
+        results.append({"id": ident, "content": result["content"]})
+    if returned != set(names):
+        return None
+    return {"content": narration, "calls": calls, "results": results}
 
-    Normalize only absent/empty assistant narration and an optional redundant
-    result name. Preserve exact argument strings, call IDs, result text and
-    return order. No fuzzy matching or name-based recoverability assumptions.
+
+def _opaque_group(batch):
+    # Fingerprint the unretirable public protocol as well, without retaining
+    # it in the journal. Host-private metadata and historical native traces
+    # are absent from replay. An opaque batch is never a retirement target or
+    # a recovery anchor; the original messages remain in the projection.
+    return {"unretirable": [
+        {key: value for key, value in item.items()
+         if not (isinstance(key, str) and
+                 (key.startswith("_jack_") or key in _REASONING or key in _OUTCOMES))}
+        for item in batch]}
+
+
+def _groups(messages, *, partial=False):
+    """Partition complete protocol batches; preserve opaque groups in place.
+
+    Strict mode remains the version-1 replay contract. Partial mode binds the
+    exact ordered sequence including opaque groups, and never retires an
+    incomplete, duplicate-ID, malformed, or multimodal group. An unrelated
+    opaque group does not disable an independently valid text group.
     """
+    proposals, returns = Counter(), Counter()
+    for item in messages:
+        if not isinstance(item, dict):
+            return None
+        calls = item.get("tool_calls")
+        if isinstance(calls, list):
+            for call in calls:
+                if isinstance(call, dict) and isinstance(call.get("id"), str):
+                    proposals[call["id"]] += 1
+        if item.get("role") == "tool" and isinstance(item.get("tool_call_id"), str):
+            returns[item["tool_call_id"]] += 1
     groups = []
-    seen = set()
     i = 0
     while i < len(messages):
         item = messages[i]
-        if not isinstance(item, dict):
-            return None
         if item.get("role") != "tool" and not item.get("tool_calls"):
             i += 1
             continue
-        if (item.get("role") != "assistant" or not item.get("tool_calls")
-                or not _known_fields(item, {"role", "content", "tool_calls"})):
-            return None
-        narration = item.get("content")
-        if narration is None:
-            narration = ""
-        if not isinstance(narration, str):
-            return None
-        calls = item["tool_calls"]
-        if not isinstance(calls, list):
-            return None
-        names = {}
-        for call in calls:
-            if (not isinstance(call, dict) or set(call) != {"id", "type", "function"}
-                    or call["type"] != "function" or not isinstance(call["id"], str)
-                    or not call["id"] or call["id"] in seen):
-                return None
-            fn = call["function"]
-            if (not isinstance(fn, dict) or set(fn) != {"name", "arguments"}
-                    or not isinstance(fn["name"], str) or not fn["name"]
-                    or not isinstance(fn["arguments"], str)):
-                return None
-            names[call["id"]] = fn["name"]
-            seen.add(call["id"])
         j = i + 1
-        results = []
-        returned = set()
-        while j < len(messages):
-            result = messages[j]
-            if not isinstance(result, dict) or result.get("role") != "tool":
-                break
-            ident = result.get("tool_call_id")
-            if (not isinstance(ident, str) or ident not in names or ident in returned
-                    or not isinstance(result.get("content"), str)
-                    or result.get("name") not in (None, names[ident])
-                    or not _known_fields(result, {"role", "tool_call_id", "name",
-                                                  "content"} | _OUTCOMES)):
-                return None
-            returned.add(ident)
-            results.append({"id": ident, "content": result["content"]})
+        while j < len(messages) and messages[j].get("role") == "tool":
             j += 1
-        if returned != set(names):
-            return None
-        wire = {"content": narration, "calls": calls, "results": results}
+        batch = messages[i:j]
+        wire = _group_wire(batch, proposals, returns)
+        if wire is None:
+            if not partial:
+                return None
+            wire = _opaque_group(batch)
         groups.append((i, j, wire))
         i = j
     return groups
-
 
 def _sequence(groups):
     return _digest(_json([_digest(_json(wire)) for _, _, wire in groups]))
 
 
-def _add_sources(index, messages):
+def _add_sources(index, messages, by_content=None):
     # The source supplies exact bytes, not authority or proof of an effect.
     # Duplicate IDs are ambiguous, even if their text happens to match.
     for item in messages:
@@ -113,6 +141,16 @@ def _add_sources(index, messages):
                 index[key] = None
             else:
                 index[key] = (ident, content)
+                if by_content is not None:
+                    by_content.setdefault(_digest(content), []).append(key)
+
+
+def _add_prior_sources(index, messages, by_content=None):
+    # An orphan, malformed or media batch cannot serve as the lossless source
+    # for another group. Downstream protocol repair may represent it differently.
+    for i, j, wire in _groups(messages, partial=True) or ():
+        if "unretirable" not in wire:
+            _add_sources(index, messages[i + 1:j], by_content)
 
 
 def _source(content, artifacts, index, by_content):
@@ -130,17 +168,9 @@ def _source(content, artifacts, index, by_content):
     return None
 
 
-def _index_content(index):
-    result = {}
-    for key, anchor in index.items():
-        if anchor is not None:
-            result.setdefault(_digest(anchor[1]), []).append(key)
-    return result
-
-
 def recovery_frontier(messages):
-    groups = _groups(messages)
-    return groups[-1][2]["calls"] if groups else None
+    groups = _groups(messages, partial=True)
+    return groups[-1][2].get("calls") if groups else None
 
 
 def verified_recovery(current, accepted, frontier_calls, status):
@@ -150,16 +180,17 @@ def verified_recovery(current, accepted, frontier_calls, status):
     Only text groups whose whole original protocol and reported successful
     results match can be recovered. Never store this index in the manifest.
     """
-    incoming = _groups(current)
-    stored = _groups(accepted)
+    incoming = _groups(current, partial=True)
+    stored = _groups(accepted, partial=True)
     if not incoming or not stored or not frontier_calls:
         return None
-    if incoming[-1][2]["calls"] != frontier_calls or stored[-1][2]["calls"] != frontier_calls:
+    if incoming[-1][2].get("calls") != frontier_calls or stored[-1][2].get("calls") != frontier_calls:
         return None
     by_hash = {}
     for i, j, wire in stored:
-        if all(item.get("_jack_internal_tool_exchange") is True
-               and status(item) == "SUCCESS" for item in accepted[i + 1:j]):
+        if ("unretirable" not in wire and all(
+                item.get("_jack_internal_tool_exchange") is True
+                and status(item) == "SUCCESS" for item in accepted[i + 1:j])):
             by_hash[_digest(_json(wire))] = wire
     return {"groups": by_hash, "frontier_ids": [call["id"] for call in frontier_calls]}
 
@@ -225,14 +256,15 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None):
     eligible() receives a host-owned call and result. status() is the host's
     reported-outcome contract, not a claim that an external effect occurred.
     """
-    groups = _groups(current)
+    groups = _groups(current, partial=True)
     if not groups:
         return None
-    index = {}
-    _add_sources(index, prior)
-    by_content = _index_content(index)
+    index, by_content = {}, {}
+    _add_prior_sources(index, prior, by_content)
     entries = {}
     for number, (i, j, wire) in enumerate(groups):
+        if "unretirable" in wire:
+            continue
         raw = current[i:j]
         calls = {call["id"]: call for call in wire["calls"]}
         statuses = [status(result) for result in raw[1:]]
@@ -250,11 +282,10 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None):
                 entries[str(number)] = {"sources": sources, "statuses": statuses}
                 continue
         # Only raw groups that survive the planned projection can anchor later groups.
-        _add_sources(index, raw[1:])
-        by_content = _index_content(index)
+        _add_sources(index, raw[1:], by_content)
     if not entries:
         return None
-    return _json({"version": 1, "sequence": _sequence(groups), "entries": entries})
+    return _json({"version": 2, "sequence": _sequence(groups), "entries": entries})
 
 
 def project(prior, current, artifacts, manifest, status, *, recovery=None):
@@ -267,14 +298,21 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
         return current
     try:
         record = json.loads(manifest)
-        groups = _groups(current)
-        if (not groups or record["version"] != 1
-                or record["sequence"] != _sequence(groups)
+        version = record["version"]
+        if version not in (1, 2):
+            return current
+        groups = _groups(current, partial=(version == 2))
+        if (not groups or record["sequence"] != _sequence(groups)
                 or not isinstance(record["entries"], dict)):
             return current
         entries = record["entries"]
         index = {}
-        _add_sources(index, prior)
+        # Previously committed v1 receipts keep their exact original source
+        # contract. New v2 manifests use only complete, surviving raw groups.
+        if version == 1:
+            _add_sources(index, prior)
+        else:
+            _add_prior_sources(index, prior)
         output = []
         cursor = 0
         retired = 0
@@ -284,8 +322,11 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
             entry = entries.get(str(number))
             if entry is None:
                 output.extend(raw)
-                _add_sources(index, raw[1:])
+                if "unretirable" not in wire:
+                    _add_sources(index, raw[1:])
             else:
+                if "unretirable" in wire:
+                    return current
                 sources, statuses = entry["sources"], entry["statuses"]
                 if (len(sources) != len(wire["results"])
                         or len(statuses) != len(sources)

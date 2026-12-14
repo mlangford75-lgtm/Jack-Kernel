@@ -10875,12 +10875,19 @@ def _compact_agentic_completed_capsules(
     if active_target is not None:
         active_hash = _sha256_text(active_target["content"])
 
+    # Report the actual final projection, not the number encountered before
+    # completed-turn retirement. Active-tail messages are not part of this GC.
+    final_tool_messages = sum(
+        1 for item in retained
+        if item.get("role") == "tool" or item.get("tool_calls")
+    )
     LOG.info(
-        "Agentic completed-turn GC: retained user_turns=%d agentic_commits=%d active_user_sha256=%s; retained tool_messages=%d pruned native_reasoning_chars=%d",
+        "Agentic completed-turn GC: retained user_turns=%d agentic_commits=%d active_user_sha256=%s; retained tool_messages=%d retired tool_messages=%d pruned native_reasoning_chars=%d",
         retained_user_turns,
         retained_agentic_commits,
         active_hash,
-        retained_tool_messages,
+        final_tool_messages,
+        max(0, retained_tool_messages - final_tool_messages),
         pruned_reasoning_chars,
     )
     if AGENTIC_CONTEXT_ACCOUNTING_ENABLED:

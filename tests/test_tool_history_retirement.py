@@ -156,3 +156,35 @@ def test_recoverable_parallel_group_requires_exact_readback_of_every_result():
     failed[-1]["_jack_tool_outcome"] = "FAILED"
     bad = verified_recovery(incoming, failed, frontier, status)
     assert project([], incoming, {"M": "distillation"}, manifest, status, recovery=bad) is incoming
+
+
+
+def test_opaque_sibling_does_not_block_independent_lossless_retirement():
+    # The media and incomplete group are preserved byte for byte.
+    media = exchange("media", [{"type": "image_url", "image_url": {"url": "data:..."}}])
+    incomplete = exchange("unmatched", "never returned")[:1]
+    current = media + incomplete + exchange("read-complete", DATA)
+    source = {"A1": DATA}
+    manifest = establish([], current, source, eligible, status)
+    assert manifest and json.loads(manifest)["version"] == 2
+    incoming = replay(current)
+    reduced = project([], incoming, source, manifest, status)
+    assert reduced[:3] == incoming[:3]
+    assert len(reduced) == 4
+    assert "read-complete" in reduced[-1]["content"]
+    changed = copy.deepcopy(incoming)
+    changed[1]["content"][0]["image_url"]["url"] = "data:changed"
+    assert project([], changed, source, manifest, status) is changed
+
+
+def test_ambiguous_ids_are_protected_without_blocking_unrelated_group():
+    duplicate = exchange("duplicate", DATA) + exchange("duplicate", DATA)
+    current = duplicate + exchange("independent", DATA)
+    manifest = establish([], current, {"M": DATA}, eligible, status)
+    incoming = replay(current)
+    reduced = project([], incoming, {"M": DATA}, manifest, status)
+    assert reduced[:4] == incoming[:4]
+    assert len(reduced) == 5
+    assert "independent" in reduced[-1]["content"]
+    # Neither ambiguous nor orphan results may justify retirement on their own.
+    assert establish(duplicate, exchange("new", DATA), {}, eligible, status) is None
