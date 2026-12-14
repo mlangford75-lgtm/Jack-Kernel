@@ -779,6 +779,43 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         assert proposal["id"] not in k.KERNEL._pending_tool_resumes
         assert not any(item.get("_jack_extended_candidate_response") for item in fresh)
 
+        # Exercise the complete public terminal path: a secondary journal
+        # failure cannot replace an already generated incomplete answer.
+        backend.with_proposal = False
+        journal = k._agentic_forensic_journal()
+        failed_turns = []
+
+        def unavailable(turn_id, attempt, reason):
+            failed_turns.append(turn_id)
+            raise k.sqlite3.OperationalError("simulated journal write failure")
+
+        request = {"messages": [{"role": "user", "content": "Analyze with a journal outage."}]}
+        with monkeypatch.context() as patch:
+            patch.setattr(journal, "fail", unavailable)
+            if streamed:
+                events = []
+                async for packet in k.KERNEL.stream(request):
+                    for line in packet.decode("utf-8").splitlines():
+                        if line.startswith("data: ") and line != "data: [DONE]":
+                            events.append(json.loads(line[6:]))
+                choices = [choice for event in events for choice in event.get("choices", [])]
+                output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                assert [choice["finish_reason"] for choice in choices
+                        if choice.get("finish_reason")] == ["length"]
+            else:
+                result = await k.KERNEL.run(request)
+                output = result.content
+                assert result.finish_reason == "length"
+                assert not result.tool_calls
+        assert output.count(partial) == 1
+        assert k.MAX_OUTPUT in output
+        assert len(attempts) == 3
+        assert len(failed_turns) == 1
+        lifecycle = k._AGENTIC_TURN_LIFECYCLES[failed_turns[0]]
+        assert lifecycle.status == "stage1_failed"
+        assert lifecycle.failure == "durable_failure_disposition_unavailable"
+        assert journal.get(failed_turns[0])["status"] == "stage1_active"
+
     asyncio.run(run())
 
 

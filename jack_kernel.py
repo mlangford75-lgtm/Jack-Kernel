@@ -18587,7 +18587,24 @@ class JackQwenKernel:
                             reason = type(failure).__name__
                             attempt = record.stage2_attempt_id or record.stage1_attempt_id
                             if attempt:
-                                _agentic_forensic_journal().fail(record.turn_id, attempt, reason)
+                                try:
+                                    _agentic_forensic_journal().fail(record.turn_id, attempt, reason)
+                                except (sqlite3.OperationalError, OSError):
+                                    # The owned Stage-1 answer is incomplete, not
+                                    # a successful commit. A secondary journal
+                                    # I/O fault must not replace its public terminal.
+                                    if not (
+                                        not _one_shot_max_enabled()
+                                        and record.status in {"stage1_active", "awaiting_tool"}
+                                        and not record.frozen_a1_sha256
+                                        and isinstance(failure, (GenerationBudgetExceeded, IncompleteStageOutput))
+                                        and failure.stage_key == "extended_initial"
+                                        and failure.evidence_content.strip()
+                                        and public_security_failure(failure) is None
+                                    ):
+                                        raise
+                                    reason = "durable_failure_disposition_unavailable"
+                                    LOG.warning("Agentic durable Stage-1 failure disposition unavailable")
                             record.status = "memory_failed" if record.frozen_a1_sha256 else "stage1_failed"
                             record.failure = reason
                 elif state is not None and state.in_flight:
