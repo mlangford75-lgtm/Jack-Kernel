@@ -188,3 +188,34 @@ def test_ambiguous_ids_are_protected_without_blocking_unrelated_group():
     assert "independent" in reduced[-1]["content"]
     # Neither ambiguous nor orphan results may justify retirement on their own.
     assert establish(duplicate, exchange("new", DATA), {}, eligible, status) is None
+
+
+
+def test_missing_recovery_source_preserves_only_dependent_group():
+    from jack_tool_history_retirement import verified_recovery
+    current = exchange("durable-only", DATA) + exchange("local-copy", DATA + "local")
+    incoming = replay(current)
+    recovery = verified_recovery(incoming, current, incoming[2]["tool_calls"], status)
+    artifacts = {"A1": DATA + "local"}
+    # DATA is a substring of A1, so give the durable group distinct bytes.
+    current[1]["content"] = DATA + "durable"
+    incoming = replay(current)
+    recovery = verified_recovery(incoming, current, incoming[2]["tool_calls"], status)
+    manifest = establish([], current, artifacts, eligible, status, recovery=recovery)
+    assert manifest and len(json.loads(manifest)["entries"]) == 2
+    reduced = project([], incoming, artifacts, manifest, status)
+    assert reduced[:2] == incoming[:2]
+    assert len(reduced) == 3 and "local-copy" in reduced[-1]["content"]
+    assert "durable-only" not in reduced[-1]["content"]
+
+
+def test_prior_authenticated_artifact_is_an_exact_source():
+    source = "prior:jack-turn-" + "a" * 32 + ":M"
+    current = exchange("historical-copy", DATA)
+    artifacts = {source: "Earlier memory:\n" + DATA}
+    manifest = establish([], current, artifacts, eligible, status)
+    incoming = replay(current)
+    reduced = project([], incoming, artifacts, manifest, status)
+    assert len(reduced) == 1 and source in reduced[0]["content"]
+    assert DATA not in reduced[0]["content"]
+    assert project([], incoming, {}, manifest, status) is incoming

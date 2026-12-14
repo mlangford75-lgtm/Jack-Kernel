@@ -10675,6 +10675,56 @@ def _k8_durable_source(user, current, *, turn=None, answer=None, record=None):
         return None
 
 
+def _k8_prior_artifacts(history):
+    """Exact sources already carried by authenticated historical U/M/A1 pairs.
+
+    No hidden memory, archive read, tool execution, or new journal scan. The
+    existing completed-artifact projection sets these private markers only
+    after corroborating the caller's original request and closing wire.
+    Duplicate or incomplete identities cannot supply retirement sources.
+    """
+    sources = {}
+    ambiguous = set()
+    seen = set()
+    user = None
+    memory = None
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        if _jack_is_authentic_user_message(item):
+            user, memory = item, None
+            continue
+        if user is None:
+            continue
+        owner = user.get("_jack_forensic_turn_id")
+        kind = item.get("_jack_forensic_role")
+        if (not isinstance(owner, str) or not owner.startswith("jack-turn-")
+                or item.get("_jack_forensic_turn_id") != owner):
+            continue
+        if kind == "M" and item.get("_jack_agentic_projected_kind") == "M":
+            if memory is not None:
+                ambiguous.add(owner)
+            memory = item
+            continue
+        if kind != "A1" or item.get("_jack_agentic_projected_kind") != "A1":
+            continue
+        if owner in seen:
+            ambiguous.add(owner)
+        seen.add(owner)
+        prefix = "prior:" + owner + ":"
+        if isinstance(user.get("content"), str):
+            sources[prefix + "U"] = user["content"]
+        if isinstance(item.get("content"), str):
+            answer, _ = _agentic_historical_answer_for_stage1(item["content"])
+            sources[prefix + "A1"] = answer
+        if memory is not None and isinstance(memory.get("content"), str):
+            sources[prefix + "M"] = _agentic_historical_memory_for_stage1(
+                memory["content"])
+        # A repeated A1 without another user is also an ambiguous identity.
+    return {key: value for key, value in sources.items()
+            if key.split(":")[1] not in ambiguous}
+
+
 def _k8_commit_manifest(history, answer, memory):
     """Establish lossless or verified-recoverable eligibility at durable commit."""
     if not AGENTIC_MODE or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
@@ -10696,6 +10746,7 @@ def _k8_commit_manifest(history, answer, memory):
                     and (result.get("_jack_recovery_effect")
                          or _recovery_tool_effect(call, historical=True)) == "READ")
         current = history[start + 1:]
+        artifacts.update(_k8_prior_artifacts(history[:start]))
         turn = _agentic_forensic_turn(history)
         recovery = (_k8_durable_source(history[start], current, turn=turn, answer=answer)
                     if memory and turn is not None and not AGENTIC_FLASH_MODE else None)
@@ -10734,6 +10785,7 @@ def _k8_project_completed_turn(retained, projected, user_index):
                         and _agentic_historical_memory_for_stage1(memory) == memory):
                     artifacts["M"] = memory
         current = retained[user_index + 1:]
+        artifacts.update(_k8_prior_artifacts(retained[:user_index]))
         manifest = record["retirement_manifest"]
         recovery = (_k8_durable_source(user, current, record=record)
                     if _k8_retirement.uses_durable(manifest) else None)

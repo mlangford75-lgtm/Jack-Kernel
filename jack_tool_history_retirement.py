@@ -157,7 +157,7 @@ def _source(content, artifacts, index, by_content):
     if not content:
         return None
     for kind, value in artifacts.items():
-        if isinstance(value, str):
+        if not kind.startswith("prior:") and isinstance(value, str):
             offset = value.find(content)
             if offset >= 0:
                 return [kind, offset]
@@ -165,6 +165,13 @@ def _source(content, artifacts, index, by_content):
         anchor = index.get(key)
         if anchor is not None and anchor[1] == content:
             return ["tool", key]
+    # Only search historical artifact text after cheaper local sources fail.
+    # These strings already exist in the model-facing prior history.
+    for kind, value in artifacts.items():
+        if kind.startswith("prior:") and isinstance(value, str):
+            offset = value.find(content)
+            if offset >= 0:
+                return [kind, offset]
     return None
 
 
@@ -292,7 +299,9 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
     """Next-turn only: authenticate exact replay; return original on uncertainty.
 
     No recovery I/O, tool execution, or data from another conversation.
-    Missing sources or protocol mismatches abandon the whole turn's retirement.
+    Changed protocol or manifest integrity abandons the entire projection.
+    For v2, a missing exact source retains its own complete raw group; other
+    independently verified groups may still retire. Legacy v1 stays unchanged.
     """
     if not isinstance(manifest, str):
         return current
@@ -316,6 +325,7 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
         output = []
         cursor = 0
         retired = 0
+        visited = 0
         for number, (i, j, wire) in enumerate(groups):
             output.extend(current[cursor:i])
             raw = current[i:j]
@@ -325,6 +335,7 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
                 if "unretirable" not in wire:
                     _add_sources(index, raw[1:])
             else:
+                visited += 1
                 if "unretirable" in wire:
                     return current
                 sources, statuses = entry["sources"], entry["statuses"]
@@ -336,11 +347,18 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
                     return current
                 receipt = _receipt(wire, sources, statuses, artifacts, index, recovery)
                 if receipt is None or not _smaller(wire, receipt):
-                    return current
-                output.append(receipt)
-                retired += 1
+                    if version == 1:
+                        return current
+                    # The unchanged original protocol still supplies all
+                    # bytes. A lost storage/source dependency does not cancel
+                    # independent lossless retirements elsewhere in the turn.
+                    output.extend(raw)
+                    _add_sources(index, raw[1:])
+                else:
+                    output.append(receipt)
+                    retired += 1
             cursor = j
-        if retired != len(entries):
+        if visited != len(entries) or not retired:
             return current
         output.extend(current[cursor:])
         return output
