@@ -111,6 +111,7 @@ def _material(state, context_type):
         "deferred_retry_payload": getattr(state, "deferred_tool_retry_payload", None),
         "frozen_stage1_history": state.frozen_stage1_history,
         "frozen_stage1_answer": state.frozen_stage1_answer,
+        "frozen_stage1_usage": getattr(state, "frozen_stage1_usage", None),
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8", "surrogatepass")
 
 
@@ -458,7 +459,7 @@ class PendingAuthority:
         if entry.durable:
             self._durable.start_inference(entry.resume_id)
 
-    def freeze(self, state, history, answer):
+    def freeze(self, state, history, answer, *, usage=None):
         """Seal the completed Stage-1 checkpoint during its owned in-flight resume."""
         self.verify(state)
         entry = self._entries[id(state)]
@@ -469,6 +470,9 @@ class PendingAuthority:
         candidate = copy.copy(state)
         candidate.frozen_stage1_history = copy.deepcopy(history)
         candidate.frozen_stage1_answer = answer
+        if hasattr(candidate, "frozen_stage1_usage"):
+            candidate.frozen_stage1_usage = copy.deepcopy(
+                state.usage if usage is None else usage)
         if hasattr(candidate, "deferred_tool_retry_payload"):
             candidate.deferred_tool_retry_payload = None
         digest = self._digest(candidate)
@@ -476,6 +480,8 @@ class PendingAuthority:
                            entry.created_at, entry.in_flight, digest, durable=entry.durable)
         state.frozen_stage1_history = candidate.frozen_stage1_history
         state.frozen_stage1_answer = candidate.frozen_stage1_answer
+        if hasattr(state, "frozen_stage1_usage"):
+            state.frozen_stage1_usage = candidate.frozen_stage1_usage
         if hasattr(state, "deferred_tool_retry_payload"):
             state.deferred_tool_retry_payload = None
         self._replace_index({**self._entries, id(state): successor})

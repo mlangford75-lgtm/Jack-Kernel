@@ -15,9 +15,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load(monkeypatch, tmp_path, reasoning_level="agentic"):
+def load(monkeypatch, tmp_path, reasoning_level="agentic", profile="balanced"):
     monkeypatch.setenv("JACK_REASONING_LEVEL", reasoning_level)
-    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", profile)
     monkeypatch.setenv("JACK_BACKEND_MODEL", "test-model")
     monkeypatch.setenv("JACK_BACKEND_PROFILE", "lmstudio")
     monkeypatch.setenv("JACK_FORENSIC_ARCHIVE_MODE", "off")
@@ -239,10 +239,15 @@ def test_stage2_disconnect_reuses_frozen_stage1_without_regeneration(monkeypatch
             async def chat_stream(self, **kwargs):
                 self.calls += 1
                 n = self.calls
+                if n == 3:
+                    assert k._DYNAMIC_REASONING_TURN.get() is state.retrospective_budget
+                    assert state.retrospective_budget.accounting.started
+                    assert not state.retrospective_budget.accounting.total_known
                 try:
                     if n == 1:
                         yield {"choices": [{"index": 0, "delta": {"content": "EXACT A1"},
-                                            "finish_reason": "stop"}], "usage": {}}
+                                            "finish_reason": "stop"}],
+                               "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
                     elif n == 2:
                         yield {"choices": [{"index": 0, "delta": {
                             "content": "partial, uncommitted memory"
@@ -260,6 +265,9 @@ def test_stage2_disconnect_reuses_frozen_stage1_without_regeneration(monkeypatch
         async def retry_chat(**kwargs):
             backend.calls += 1
             assert kwargs["profile"].name == "Agentic native pass 2"
+            assert k._DYNAMIC_REASONING_TURN.get() is state.retrospective_budget
+            assert state.retrospective_budget.accounting.started
+            assert not state.retrospective_budget.accounting.total_known
             return {"choices": [{"message": {"content": "completed, useful working memory"},
                                  "finish_reason": "stop"}], "usage": {}}
 
@@ -279,6 +287,9 @@ def test_stage2_disconnect_reuses_frozen_stage1_without_regeneration(monkeypatch
         assert backend.closed == 2
         assert state.frozen_stage1_answer == "EXACT A1"
         assert state.frozen_stage1_history is not None
+        assert state.frozen_stage1_usage == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+        ledger = state.retrospective_budget
+        assert ledger is not None and ledger is not state.generation_budget
         assert call_id in k.KERNEL._pending_tool_resumes
         assert not state.in_flight
         assert k._agentic_forensic_turn(state.frozen_stage1_history).status == "stage2_active"
@@ -290,6 +301,7 @@ def test_stage2_disconnect_reuses_frozen_stage1_without_regeneration(monkeypatch
             result = await k.KERNEL.run(dict(body, stream=False))
             wire = result.content
         assert backend.calls == 3, "Stage 1 must never be regenerated after A1 freezes"
+        assert state.retrospective_budget is ledger
         assert "EXACT A1" in wire
         assert "completed, useful working memory" in wire
         assert call_id not in k.KERNEL._pending_tool_resumes
@@ -1025,4 +1037,43 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         await third._retire_pending_tool_resume(resumed)
         await kernel.backend.close()
 
+    asyncio.run(run())
+
+def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path, profile="flash")
+        state = await install_pending(k, "flash-frozen-retry")
+        messages = [
+            {"role": "user", "content": "Read the clock source."},
+            {"role": "tool", "tool_call_id": "flash-frozen-retry", "content": "verified file contents"},
+        ]
+
+        class Backend:
+            calls = 0
+
+            async def chat_stream(self, **kwargs):
+                self.calls += 1
+                assert self.calls == 1, "Frozen Flash must not dispatch another model call"
+                yield {"choices": [{"index": 0, "delta": {"content": "Exact Flash answer"},
+                                    "finish_reason": "stop"}],
+                       "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
+
+        backend = Backend()
+        k.KERNEL.backend = backend
+        body = {"messages": messages, "stream": True}
+        stream = k.KERNEL.stream(body)
+        try:
+            while True:
+                chunk = await asyncio.wait_for(anext(stream), timeout=3)
+                if b"END STAGE 1" in chunk:
+                    break
+        finally:
+            await stream.aclose()
+        assert state.frozen_stage1_answer == "Exact Flash answer"
+        assert not state.in_flight
+        frames = [frame async for frame in k.KERNEL.stream(body)]
+        assert b"Exact Flash answer" in b"".join(frames)
+        assert backend.calls == 1
+        assert state.retrospective_budget is None
+        assert "flash-frozen-retry" not in k.KERNEL._pending_tool_resumes
     asyncio.run(run())

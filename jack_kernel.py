@@ -13206,6 +13206,20 @@ def _dynamic_reasoning_meter(cfg: Any, backend: Any, *,
                              stage_key: Optional[str] = None, thinking: Optional[bool] = None,
                              new_operation: bool = False) -> GenerationBudgetMonitor:
     previous = _DYNAMIC_REASONING_TURN.get()
+    # A frozen A1 owns one distinct retrospective operation across transport
+    # retries. Stage 2 must not borrow Stage 1's ledger or mint another one
+    # merely because a resumed request enters a different transport.
+    pending = _TOOL_RECOVERY_PENDING.get()
+    if (stage_key == "extended_reflection" and AGENTIC_MODE
+            and pending is not None and pending.in_flight
+            and pending.frozen_stage1_history is not None):
+        meter = pending.retrospective_budget
+        if meter is None:
+            meter = pending.retrospective_budget = GenerationBudgetMonitor()
+        _DYNAMIC_REASONING_TURN.set(meter)
+        meter.begin(stage_key, thinking)
+        meter.configure(cfg, backend)
+        return meter
     meter = previous
     if (meter is None or new_operation
             or (stage_key is not None and meter.stage_key is not None
@@ -13277,6 +13291,8 @@ class PendingToolResume:
     # Resume Stage 2 from this frozen history; never rerun Stage 1 or its tools.
     frozen_stage1_history: Optional[List[Dict[str, Any]]] = None
     frozen_stage1_answer: Optional[str] = None
+    frozen_stage1_usage: Optional[Dict[str, int]] = None
+    retrospective_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
     tool_recovery: Optional[ToolRecoveryState] = None
     deferred_tool_policy_keys: Tuple[str, ...] = ()
     generation_budget: Optional[GenerationBudgetMonitor] = field(default=None, repr=False)
@@ -16232,6 +16248,10 @@ class JackQwenKernel:
         tracker = copy.deepcopy(state.tool_recovery) if state.tool_recovery is not None else ToolRecoveryState()
         _TOOL_RECOVERY_STATE.set(tracker)
         _TOOL_RECOVERY_PENDING.set(state)
+        if state.frozen_stage1_history is not None:
+            # The frozen transcript already includes the accepted results and
+            # the settled Stage-1 recovery decisions. Never charge them again.
+            return copy.deepcopy(state.frozen_stage1_history)
         _tool_recovery_record_results(state, tool_messages, tracker=tracker)
         history = copy.deepcopy(state.history)
         history.extend(tool_messages)
@@ -16749,7 +16769,7 @@ class JackQwenKernel:
         scope = _AGENTIC_DELAY_R2_SCOPE.get() if AGENTIC_MODE else None
         if scope is not None:
             scope["pending_state"] = state
-        usage = dict(state.usage)
+        usage = dict(state.frozen_stage1_usage if state.frozen_stage1_usage is not None else state.usage)
         stage_key = state.stage_key
         debugging_run = _debugging_get_run(state.debugging_run_id) if CODE_DEBUGGING_MODE else None
 
@@ -16906,7 +16926,7 @@ class JackQwenKernel:
                 frozen_stage1_answer = append_extended_candidate_response(history, first_msg)
                 if state.accepted_tool_results is not None:
                     async with self._pending_tool_resume_lock:
-                        self._pending_authority.freeze(state, history, frozen_stage1_answer)
+                        self._pending_authority.freeze(state, history, frozen_stage1_answer, usage=usage)
                 if scope is not None:
                     scope["stage1_frozen"] = True
             if AGENTIC_FLASH_MODE:
@@ -18059,7 +18079,7 @@ class JackQwenKernel:
                         scope["stage1_frozen"] = True
                 tools = state.tools
                 tool_choice = state.tool_choice
-                usage = dict(state.usage)
+                usage = dict(state.frozen_stage1_usage if state.frozen_stage1_usage is not None else state.usage)
                 if CODE_DEBUGGING_MODE:
                     debugging_run = _debugging_get_run(state.debugging_run_id)
                     debugging_run.request_fingerprint = _debugging_request_fingerprint(
@@ -18319,7 +18339,7 @@ class JackQwenKernel:
                 self_adversarial_results: Dict[str, Dict[str, Any]] = {}
                 if AGENTIC_MODE:
                     sequence = (
-                        [("extended_initial", False)]
+                        ([] if resume_stage_key == "extended_reflection" else [("extended_initial", False)])
                         if AGENTIC_FLASH_MODE else
                         _coder_stage_sequence(resume_stage_key, history)
                         if AGENTIC_CODER_MODE else
@@ -18446,7 +18466,7 @@ class JackQwenKernel:
                             if pending_state is not None and pending_state.accepted_tool_results is not None:
                                 async with self._pending_tool_resume_lock:
                                     self._pending_authority.freeze(
-                                        pending_state, history, agentic_frozen_stage1_answer
+                                        pending_state, history, agentic_frozen_stage1_answer, usage=usage
                                     )
                             yield event({"reasoning_content": "\n[END STAGE 1 — A1 FROZEN]\n"})
                     elif ULTRA_MODE and stage_key == "extended_reflection":
