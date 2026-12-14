@@ -17008,6 +17008,16 @@ class JackQwenKernel:
                 )
             # Result admission depends on the sealed task/call authority,
             # not the availability or identity of a cognitive resource.
+            # Native clients can return a compact result-only frontier. If
+            # they explicitly replay a user task, however, it must not
+            # contradict the checkpoint's original authenticated objective.
+            # Reject only the conflicting request; do not retire or modify
+            # the independently owned checkpoint or its accepted evidence.
+            if active_response_target(messages) is not None:
+                owned_task = _agentic_shadow_capture_user_request(state.history)
+                supplied_task = _agentic_shadow_capture_user_request(messages)
+                if owned_task is not None and supplied_task != owned_task:
+                    raise TaskContinuationUnavailable("unbound_tool")
             expected = set(state.expected_tool_call_ids)
             supplied = {i for i in live_ids if i in expected}
             unexpected = set(live_ids) - expected
