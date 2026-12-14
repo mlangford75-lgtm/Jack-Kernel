@@ -12814,6 +12814,13 @@ class TaskContinuationUnavailable(HTTPException):
         return self._MESSAGES[self.reason]
 
 
+class DurableContinuationFenceUnavailable(TaskContinuationUnavailable):
+    """An unavailable durable ownership fence forbids further task settlement."""
+
+    def __init__(self):
+        super().__init__("durable_state")
+
+
 class GenerationBudgetExceeded(RuntimeError):
     """Dynamic Reasoning exhaustion, not a security violation."""
 
@@ -13617,6 +13624,19 @@ class JackQwenKernel:
             # Cache telemetry and optimization may never gate inference.
             LOG.warning("Unable to bind optional tool-stage cache identity; continuing")
 
+    async def _fence_frozen_continuation(self) -> None:
+        # Publishing a completed A1 creates a new safe transfer boundary.
+        # Reacquire before any retrospective inference or Flash host commit.
+        state = _TOOL_RECOVERY_PENDING.get()
+        if (state is None or state.frozen_stage1_history is None
+                or self._pending_authority._durable is None):
+            return
+        async with self._pending_tool_resume_lock:
+            try:
+                self._pending_authority.start_inference(state)
+            except DynamicAuthorityUnavailable:
+                raise DurableContinuationFenceUnavailable() from None
+
     async def _run_stage(
         self,
         history: List[Dict[str, Any]],
@@ -13663,6 +13683,7 @@ class JackQwenKernel:
                 history, fresh=not same_stage_resume and not already_planned
             )
         elif AGENTIC_MODE and stage_key == "extended_reflection":
+            await self._fence_frozen_continuation()
             _agentic_forensic_start_stage2(history)
             if AGENTIC_FLASH_MODE:
                 # Flash Stage 2 is a host-authored label, not a model request.
@@ -14136,6 +14157,7 @@ class JackQwenKernel:
                 history, fresh=not same_stage_resume and not already_planned
             )
         elif AGENTIC_MODE and stage_key == "extended_reflection":
+            await self._fence_frozen_continuation()
             _agentic_forensic_start_stage2(history)
             if AGENTIC_FLASH_MODE:
                 # The stream still has a completed Stage-2 boundary, but no
@@ -16000,8 +16022,16 @@ class JackQwenKernel:
                    else {"extended_initial"} if AGENTIC_MODE else {"thesis"})
         if (CODE_DEBUGGING_MODE or DEEP_REASONING_MODE or ULTRA_MODE
                 or _one_shot_max_enabled() or material["stage"] not in allowed
-                or (material["results"] is None and material["in_flight"])
-                or material["frozen_stage1_history"] is not None):
+                or (material["results"] is None and material["in_flight"])):
+            raise TaskContinuationUnavailable("unbound_tool")
+        frozen = material["frozen_stage1_history"] is not None
+        if frozen and (not AGENTIC_MODE or material["stage"] != "extended_initial"
+                       or not isinstance(material["frozen_stage1_answer"], str)
+                       or not material["frozen_stage1_answer"].strip()
+                       or not isinstance(material.get("frozen_stage1_usage"), dict)
+                       or material["results"] is None
+                       or not material["frozen_stage1_history"]
+                       or material["frozen_stage1_history"][-1].get("content") != material["frozen_stage1_answer"]):
             raise TaskContinuationUnavailable("unbound_tool")
         recovery = material["recovery"]
         if recovery is not None:
@@ -16024,6 +16054,9 @@ class JackQwenKernel:
             durable_owner_attempt=material["durable_owner_attempt"],
             restored_after_restart=True,
             durable_restore_boot=material["_restore_boot"],
+            frozen_stage1_history=material["frozen_stage1_history"],
+            frozen_stage1_answer=material["frozen_stage1_answer"],
+            frozen_stage1_usage=material.get("frozen_stage1_usage"),
             accepted_tool_results=(tuple(material["results"])
                                    if material["results"] is not None else None),
             accepted_executor_context=(Phase4ExecutorRequestContext(**material["context"])
@@ -16035,12 +16068,16 @@ class JackQwenKernel:
             turn = history[index].get("_jack_agentic_turn_id")
             row = _agentic_forensic_journal().get(turn) if isinstance(turn, str) else None
             if (row is None or row["runtime_id"] != RUNTIME_ID or row["lane_id"] != LANE_ID
-                    or row["status"] != "awaiting_tool" or row["request_sha256"] != target.sha256
+                    or row["status"] != ("stage1_frozen" if frozen else "awaiting_tool")
+                    or row["request_sha256"] != target.sha256
                     or row["stage1_attempt"] != restored.durable_owner_attempt
-                    or row["stage2_attempt"] is not None):
+                    or row["stage2_attempt"] is not None
+                    or (frozen and row["a1_sha256"] != _sha256_text(restored.frozen_stage1_answer))):
                 raise TaskContinuationUnavailable("unbound_tool")
-            lifecycle = AgenticTurnLifecycle(turn, target, status="awaiting_tool",
-                                             stage1_attempt_id=row["stage1_attempt"])
+            lifecycle = AgenticTurnLifecycle(
+                turn, target, status="response_frozen" if frozen else "awaiting_tool",
+                stage1_attempt_id=row["stage1_attempt"],
+                frozen_a1_sha256=row["a1_sha256"] if frozen else "")
             existing = _AGENTIC_TURN_LIFECYCLES.get(turn)
             if existing is not None and existing != lifecycle:
                 raise TaskContinuationUnavailable("unbound_tool")
@@ -16491,6 +16528,7 @@ class JackQwenKernel:
         """
         if not AGENTIC_FLASH_MODE:
             raise ForensicConflict("Flash direct commit is not available to other Agentic profiles")
+        await self._fence_frozen_continuation()
         record = _agentic_forensic_turn(history)
         if record is None or not record.frozen_a1_sha256:
             raise ForensicConflict("Flash direct commit requires an authenticated frozen Stage 1")
@@ -16962,6 +17000,8 @@ class JackQwenKernel:
                     stage.get("usage"), xml_stage.get("usage")
                 )
             except Exception as exc:
+                if isinstance(exc, DurableContinuationFenceUnavailable):
+                    raise
                 if terminal_stream_failure(exc) and not isinstance(exc, RepeatedLoopInterrupt):
                     raise
                 detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
@@ -17452,7 +17492,7 @@ class JackQwenKernel:
                     try:
                         self._pending_authority.start_inference(pending[0])
                     except DynamicAuthorityUnavailable:
-                        raise TaskContinuationUnavailable("durable_state") from None
+                        raise DurableContinuationFenceUnavailable() from None
             yield intake, clarification, pending
         except BaseException as exc:
             failure = exc
@@ -17475,7 +17515,26 @@ class JackQwenKernel:
                     or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
                 )
                 terminal = terminal or (_one_shot_max_enabled() and isinstance(failure, asyncio.CancelledError))
-                if terminal:
+                fence_unavailable = isinstance(failure, DurableContinuationFenceUnavailable)
+                if (terminal and isinstance(state, PendingToolResume) and state.in_flight
+                        and state.frozen_stage1_history is not None
+                        and self._pending_authority._durable is not None):
+                    # A terminal release failure at the frozen boundary must
+                    # not fail another boot's forensic journal or retire it.
+                    try:
+                        async with self._pending_tool_resume_lock:
+                            self._pending_authority.start_inference(state)
+                    except DynamicAuthorityUnavailable:
+                        fence_unavailable = True
+                if fence_unavailable:
+                    # Retain local retry evidence, but do not write any shared
+                    # forensic disposition until ownership can be established.
+                    if isinstance(state, PendingToolResume) and state.in_flight:
+                        await self._rearm_pending_tool_resume(state)
+                    if scope is not None:
+                        scope["settled"] = True
+                    _AGENTIC_ACTIVE_TURN.set(None)
+                elif terminal:
                     if isinstance(state, PendingToolResume):
                         await self._retire_pending_tool_resume(state)
                     elif isinstance(state, PendingDebuggingIntakeResume):
@@ -17509,7 +17568,7 @@ class JackQwenKernel:
                         # sealed results and existing budget ledger; do not grant
                         # authority to caller-rewritten history.
                         await self._rearm_pending_tool_resume(state)
-                if scope is not None:
+                if scope is not None and not fence_unavailable:
                     await self._agentic_phase3g_settle_scope(scope)
             finally:
                 try:
@@ -18376,6 +18435,8 @@ class JackQwenKernel:
                             async for wire in active_stage:
                                 yield wire
                     except Exception as exc:
+                        if isinstance(exc, DurableContinuationFenceUnavailable):
+                            raise
                         frozen_memory_stage = (
                             AGENTIC_MODE and stage_key == "extended_reflection"
                             and agentic_frozen_stage1_answer is not None
@@ -18482,7 +18543,7 @@ class JackQwenKernel:
                             history, usage, agentic_frozen_stage1_answer
                         )
                     except Exception as exc:
-                        if isinstance(exc, GenerationBudgetExceeded) or terminal_stream_failure(exc):
+                        if isinstance(exc, (GenerationBudgetExceeded, DurableContinuationFenceUnavailable)) or terminal_stream_failure(exc):
                             raise
                         detail = _diagnostic_text(exc.detail if isinstance(exc, HTTPException) else f"{type(exc).__name__}: {exc}")
                         completed = self._agentic_degraded_result(

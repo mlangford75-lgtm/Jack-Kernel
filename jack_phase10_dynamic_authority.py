@@ -180,7 +180,7 @@ class DurablePendingStore:
     def _open(self, resume, sealed):
         record = json.loads(self._cipher.decrypt(sealed))
         if (record["scope"] != self._scope or record["resume"] != resume
-                or record["status"] not in {"awaiting", "accepted", "claimed", "retired", "interrupted"}):
+                or record["status"] not in {"awaiting", "accepted", "claimed", "frozen", "retired", "interrupted"}):
             raise ValueError("durable owner or state mismatch")
         _ids(tuple(record["expected"]))
         _ids(tuple(record["withheld"]))
@@ -231,7 +231,7 @@ class DurablePendingStore:
             record = next(iter(rows.values()))
             if record["created"] < time.time() - 6 * 60 * 60:
                 return None
-            if (record["status"] not in {"awaiting", "accepted"}
+            if (record["status"] not in {"awaiting", "accepted", "frozen"}
                     or record["boot"] == self._boot or record["state"] is None
                     or len(ids) != len(set(ids)) or set(ids) != set(record["expected"])):
                 raise ValueError("durable suspension not recoverable")
@@ -254,15 +254,17 @@ class DurablePendingStore:
             if new_accept:
                 if record["status"] != "awaiting" or not (own or transfer):
                     raise ValueError("durable acceptance ownership changed")
-            elif own and record["status"] in {"accepted", "claimed"}:
+            elif own and record["status"] in {"accepted", "claimed", "frozen"}:
                 # Same-process transport retry keeps the live generation ledger.
                 return
-            elif (record["status"] != "accepted" or not transfer
+            elif (record["status"] not in {"accepted", "frozen"} or not transfer
                   or record["state"] is None
-                  or record["state"]["results"] != state["results"]
-                  or record["state"]["context"] != state["context"]):
+                  or any(record["state"].get(field) != state.get(field) for field in (
+                      "results", "context", "frozen_stage1_history",
+                      "frozen_stage1_answer", "frozen_stage1_usage"))):
                 raise ValueError("durable acceptance not recoverable")
-            record["status"] = "accepted"
+            if record["status"] != "frozen":
+                record["status"] = "accepted"
             record["boot"] = self._boot
             record["state"] = state if self._permits(state) else None
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
@@ -277,11 +279,37 @@ class DurablePendingStore:
                 raise ValueError("durable suspension missing")
             record = self._open(resume, row[0])
             if (record["boot"] != self._boot
-                    or record["status"] not in {"accepted", "claimed"}):
+                    or record["status"] not in {"accepted", "claimed", "frozen"}):
                 raise ValueError("durable dispatch ownership changed")
             if record["status"] == "claimed":
                 return
             record["status"] = "claimed"
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+
+    def freeze(self, resume, material):
+        """Publish completed A1 before any retrospective operation begins.
+
+        The existing journal binds the answer fingerprint. This record owns
+        the encrypted answer and history; it grants no execution authority.
+        """
+        state = json.loads(material.decode("utf-8", "surrogatepass"))
+        if (state["stage"] != "extended_initial" or state["results"] is None
+                or not state["in_flight"] or not state["frozen_stage1_answer"]
+                or state["frozen_stage1_history"] is None):
+            raise DynamicAuthorityUnavailable("invalid durable frozen answer")
+        if not self._permits(state):
+            return
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if record["boot"] != self._boot or record["status"] != "claimed":
+                raise ValueError("durable freeze ownership changed")
+            record["status"] = "frozen"
+            record["state"] = state
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
 
@@ -476,6 +504,8 @@ class PendingAuthority:
         if hasattr(candidate, "deferred_tool_retry_payload"):
             candidate.deferred_tool_retry_payload = None
         digest = self._digest(candidate)
+        if entry.durable:
+            self._durable.freeze(entry.resume_id, _material(candidate, self._context_type))
         successor = _Entry(state, entry.resume_id, entry.expected, entry.withheld,
                            entry.created_at, entry.in_flight, digest, durable=entry.durable)
         state.frozen_stage1_history = candidate.frozen_stage1_history

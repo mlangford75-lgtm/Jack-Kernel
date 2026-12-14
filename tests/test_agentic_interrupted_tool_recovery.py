@@ -1042,9 +1042,25 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
 def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_path):
     async def run():
         k = load(monkeypatch, tmp_path, profile="flash")
-        state = await install_pending(k, "flash-frozen-retry")
+        from cryptography.fernet import Fernet
+        key = Fernet.generate_key().decode("ascii")
+        path = tmp_path / "flash-pending.sqlite3"
+        scope = b"flash-owner"
+        kernel = k.KERNEL
+        kernel._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        history = [{"role": "user", "content": "Read the clock source."}]
+        k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "flash-frozen-retry", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            tools=None, tool_choice="auto", data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}]})
+        state = kernel._pending_tool_resumes[call["id"]]
         messages = [
             {"role": "user", "content": "Read the clock source."},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
             {"role": "tool", "tool_call_id": "flash-frozen-retry", "content": "verified file contents"},
         ]
 
@@ -1071,9 +1087,17 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
             await stream.aclose()
         assert state.frozen_stage1_answer == "Exact Flash answer"
         assert not state.in_flight
-        frames = [frame async for frame in k.KERNEL.stream(body)]
+        replacement = k.JackQwenKernel(backend, k.CFG)
+        replacement._pending_authority._durable = k.DurablePendingStore(path, key, scope, lambda _: True)
+        k._AGENTIC_TURN_LIFECYCLES.clear()
+        k._AGENTIC_FORENSIC_JOURNAL = None
+        monkeypatch.setattr(k, "KERNEL", replacement)
+        frames = [frame async for frame in replacement.stream(body)]
         assert b"Exact Flash answer" in b"".join(frames)
         assert backend.calls == 1
         assert state.retrospective_budget is None
-        assert "flash-frozen-retry" not in k.KERNEL._pending_tool_resumes
+        assert "flash-frozen-retry" not in replacement._pending_tool_resumes
+        assert b"Exact Flash answer" not in path.read_bytes()
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await replacement._consume_pending_tool_resume(messages)
     asyncio.run(run())
