@@ -1020,6 +1020,48 @@ def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypa
         finally:
             k._DYNAMIC_REASONING_TURN.reset(meter_token)
 
+        # Exercise the actual optional-summary paths, not only eligibility.
+        # The backend may emit useful answer text and an inadmissible tool
+        # proposal in the same response. Neither transport releases the
+        # proposal, discards the text, or declares successful completion.
+        backend.with_proposal = True
+        fresh_summary = k.ToolRecoveryExhausted(
+            state=tracker, history=original, stage_key="extended_initial",
+            secondary_system="", usage=dict.fromkeys(reported_usage, 0))
+        meter_token = k._DYNAMIC_REASONING_TURN.set(k.GenerationBudgetMonitor())
+        active_token = k._AGENTIC_ACTIVE_TURN.set(None)
+        try:
+            assert k.KERNEL._optional_recovery_summary_allowed(fresh_summary)
+            if streamed:
+                events = []
+                async for packet in k.KERNEL._tool_recovery_handoff_stream(fresh_summary):
+                    for line in packet.decode("utf-8").splitlines():
+                        if line.startswith("data: ") and line != "data: [DONE]":
+                            events.append(json.loads(line[6:]))
+                choices = [choice for event in events for choice in event.get("choices", [])]
+                assert not any(choice.get("delta", {}).get("tool_calls") for choice in choices)
+                output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                assert [choice["finish_reason"] for choice in choices
+                        if choice.get("finish_reason")] == ["operational_incomplete"]
+                assert [event["usage"] for event in events if "usage" in event][-1] == reported_usage
+            else:
+                result = await k.KERNEL._tool_recovery_handoff_nonstream(fresh_summary)
+                output = result.content
+                assert not result.tool_calls
+                assert result.finish_reason == "operational_incomplete"
+                assert result.usage == reported_usage
+            assert output == (tracker.host_report() + partial
+                              + "\nAdditional tool proposal withheld; no additional tool execution "
+                                "was authorized for this recovery summary.\n"
+                              + "\n[END RECOVERY HANDOFF — TASK INCOMPLETE]")
+            assert proposal["id"] not in k.KERNEL._pending_tool_resumes
+            assert len(attempts) == 6
+            assert attempts[-1]["tools"] is None
+            assert attempts[-1]["tool_choice"] == "none"
+        finally:
+            k._AGENTIC_ACTIVE_TURN.reset(active_token)
+            k._DYNAMIC_REASONING_TURN.reset(meter_token)
+
     asyncio.run(run())
 
 

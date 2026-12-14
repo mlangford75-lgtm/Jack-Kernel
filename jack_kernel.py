@@ -18971,6 +18971,18 @@ class JackQwenKernel:
         baseline = exc.pending_state.usage if exc.pending_state is not None else None
         return usage_delta(normalize_usage(dict(usage)), baseline)
 
+    @staticmethod
+    def _recovery_summary_tail(*, has_text: bool, proposal_withheld: bool) -> str:
+        """Use one incomplete-summary disposition across both transports."""
+        tail = ""
+        if not has_text:
+            tail = ("Additional model summary unavailable or not needed. "
+                    "The host-reported failure record above remains available.\n")
+        if proposal_withheld:
+            tail += ("\nAdditional tool proposal withheld; no additional tool execution "
+                     "was authorized for this recovery summary.\n")
+        return tail + "\n[END RECOVERY HANDOFF — TASK INCOMPLETE]"
+
     async def _tool_recovery_handoff_nonstream(self, exc: ToolRecoveryExhausted) -> KernelResult:
         """Return an honest incomplete host handoff; summarize only if eligible."""
         _agentic_mark_stage1_failure("ToolRecoveryExhausted")
@@ -18987,6 +18999,7 @@ class JackQwenKernel:
                 usage=self._recovery_response_usage(exc, usage),
             )
         answer = ""
+        proposal_withheld = False
         if self._optional_recovery_summary_allowed(exc):
             meter = None
             reported = None
@@ -19011,8 +19024,12 @@ class JackQwenKernel:
                             function = call.get("function") or {}
                             meter.observe("output", str(function.get("name") or ""))
                             meter.observe("output", str(function.get("arguments") or ""))
-                    if not message.get("tool_calls"):
-                        answer = _content_to_text(message.get("content")).strip()
+                    # Preserve independent answer text without granting the
+                    # accompanying proposal any execution authority.
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        answer = content
+                    proposal_withheld = bool(message.get("tool_calls"))
             except Exception as error:
                 LOG.warning("Tools-off recovery handoff generation unavailable: %s", type(error).__name__)
             finally:
@@ -19020,9 +19037,8 @@ class JackQwenKernel:
                     meter.reconcile(reported)
                 if isinstance(reported, dict):
                     aggregate_usage(usage, normalize_usage(dict(reported)))
-        wire = (record + (answer if answer else "Additional model summary unavailable or not needed. "
-                          "The host-reported failure record above remains available.\n")
-                + "\n[END RECOVERY HANDOFF — TASK INCOMPLETE]")
+        wire = record + answer + self._recovery_summary_tail(
+            has_text=bool(answer), proposal_withheld=proposal_withheld)
         self._publish_incomplete_handoff(wire, history=exc.history, host_report=record)
         return KernelResult(
             content=wire, tool_calls=None, finish_reason="operational_incomplete",
@@ -19063,6 +19079,7 @@ class JackQwenKernel:
             yield b"data: [DONE]\n\n"
             return
         emitted = False
+        proposal_withheld = False
         if self._optional_recovery_summary_allowed(exc):
             meter = None
             final_usage = None
@@ -19092,6 +19109,8 @@ class JackQwenKernel:
                                     emitted = True
                                     handoff_parts.append(content)
                                     yield chunk({"content": content})
+                                if delta.get("tool_calls"):
+                                    proposal_withheld = True
                                 for call in delta.get("tool_calls") or []:
                                     if isinstance(call, dict):
                                         function = call.get("function") or {}
@@ -19105,12 +19124,8 @@ class JackQwenKernel:
                     meter.reconcile(final_usage)
                 if isinstance(final_usage, dict):
                     aggregate_usage(usage, normalize_usage(dict(final_usage)))
-        if not emitted:
-            fallback = ("Additional model summary unavailable or not needed; "
-                        "consult the host-reported failure record above.\n")
-            handoff_parts.append(fallback)
-            yield chunk({"content": fallback})
-        trailer = "\n[END RECOVERY HANDOFF — TASK INCOMPLETE]"
+        trailer = self._recovery_summary_tail(
+            has_text=emitted, proposal_withheld=proposal_withheld)
         handoff_parts.append(trailer)
         self._publish_incomplete_handoff(
             "".join(handoff_parts), history=exc.history, host_report=host_report)
