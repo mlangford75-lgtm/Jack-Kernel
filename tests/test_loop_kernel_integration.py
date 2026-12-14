@@ -197,8 +197,11 @@ def test_visible_output_loop_does_not_concatenate_retried_answers(monkeypatch, t
 
     backend = VisibleFirstBackend([])
     kernel = k.JackQwenKernel(backend, k.CFG)
-    with pytest.raises(k.PartialOutputLoopInterrupt):
+    with pytest.raises(k.PartialOutputLoopInterrupt) as interrupted:
         run_stage(k, kernel)
+    assert interrupted.value.evidence_content == "Visible partial answer"
+    assert interrupted.value.finish_reason == "operational_incomplete"
+    assert interrupted.value.stage_key == "thesis"
     assert backend.calls == 1
     assert backend.closed == 1
 
