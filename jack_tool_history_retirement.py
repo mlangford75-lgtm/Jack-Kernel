@@ -202,18 +202,76 @@ def verified_recovery(current, accepted, frontier_calls, status):
     return {"groups": by_hash, "frontier_ids": [call["id"] for call in frontier_calls]}
 
 
-def uses_durable(manifest):
+def _uses_source(manifest, kind):
     if not isinstance(manifest, str):
         return False
     try:
-        return any(source[0] == "durable"
+        return any(source[0] == kind
                    for entry in json.loads(manifest)["entries"].values()
                    for source in entry["sources"])
     except (TypeError, ValueError, KeyError, AttributeError, IndexError):
         return False
 
 
-def _receipt(wire, sources, statuses, artifacts, index, recovery=None):
+def uses_durable(manifest):
+    return _uses_source(manifest, "durable")
+
+
+def uses_archive(manifest):
+    return _uses_source(manifest, "archive")
+
+
+def verified_archive(trajectory, status, work_id):
+    """Index exact complete groups of an owner-verified Stage-1 snapshot.
+
+    The caller must prove archive durability, ownership, digest and privacy.
+    This pure helper supplies no storage or release authority.
+    """
+    groups = {}
+    if isinstance(trajectory, list):
+        for i, end, wire in _groups(trajectory, partial=True) or ():
+            if ("unretirable" not in wire
+                    and trajectory[i].get("_jack_internal_tool_exchange") is True
+                    and all(item.get("_jack_internal_tool_exchange") is True
+                            and status(item) == "SUCCESS"
+                            for item in trajectory[i + 1:end])):
+                groups[_digest(_json(wire))] = wire
+    return {"groups": groups, "work_id": work_id}
+
+
+def archived_result(manifest, archive, call_id, expected_hash):
+    """Read exactly one result explicitly committed with an archive source."""
+    if not archive or not uses_archive(manifest):
+        return None
+    try:
+        result = None
+        for entry in json.loads(manifest)["entries"].values():
+            for index, source in enumerate(entry["sources"]):
+                if source[0] != "archive":
+                    continue
+                wire = archive["groups"].get(source[1])
+                if wire is None or source[1] != _digest(_json(wire)):
+                    continue
+                if (len(entry["sources"]) != len(wire["results"])
+                        or len(entry["statuses"]) != len(wire["results"])
+                        or entry["statuses"][index] != "SUCCESS"):
+                    return None
+                item = wire["results"][index]
+                if item["id"] != call_id or _digest(item["content"]) != expected_hash:
+                    continue
+                call = next(c for c in wire["calls"] if c["id"] == call_id)
+                if result is not None:
+                    return None
+                result = {"tool_call_id": call_id, "tool": call["function"]["name"],
+                          "result": item["content"], "result_sha256": expected_hash,
+                          "reported_status": "SUCCESS", "work_id": archive["work_id"],
+                          "generation_authority": False}
+        return result
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError, StopIteration):
+        return None
+
+
+def _receipt(wire, sources, statuses, artifacts, index, recovery=None, archive=None):
     refs = []
     for result, source, status in zip(wire["results"], sources, statuses):
         kind, locator = source
@@ -230,6 +288,14 @@ def _receipt(wire, sources, statuses, artifacts, index, recovery=None):
             location = {"recovery": "authenticated durable evidence",
                         "endpoint": "/jack/recovery/evidence",
                         "frontier_tool_call_ids": recovery["frontier_ids"],
+                        "result_call_id": result["id"]}
+        elif kind == "archive":
+            if (not archive or locator != _digest(_json(wire))
+                    or archive["groups"].get(locator) != wire):
+                return None
+            location = {"recovery": "authenticated committed archive",
+                        "endpoint": "/jack/recovery/evidence",
+                        "work_id": archive["work_id"],
                         "result_call_id": result["id"]}
         elif kind in artifacts:
             text = artifacts[kind]
@@ -257,7 +323,7 @@ def _smaller(wire, receipt):
     return len(_json(receipt).encode("utf-8")) < len(_json(wire).encode("utf-8"))
 
 
-def establish(prior, current, artifacts, eligible, status, *, recovery=None):
+def establish(prior, current, artifacts, eligible, status, *, recovery=None, archive=None):
     """Commit-time eligibility: retain only hashes/locators, never payloads.
 
     eligible() receives a host-owned call and result. status() is the host's
@@ -283,8 +349,12 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None):
             fingerprint = _digest(_json(wire))
             if recovery["groups"].get(fingerprint) == wire:
                 sources = [source or ["durable", fingerprint] for source in sources]
+        if allowed and archive and not all(sources):
+            fingerprint = _digest(_json(wire))
+            if archive["groups"].get(fingerprint) == wire:
+                sources = [source or ["archive", fingerprint] for source in sources]
         if allowed and all(s == "SUCCESS" for s in statuses) and sources and all(sources):
-            receipt = _receipt(wire, sources, statuses, artifacts, index, recovery)
+            receipt = _receipt(wire, sources, statuses, artifacts, index, recovery, archive)
             if receipt is not None and _smaller(wire, receipt):
                 entries[str(number)] = {"sources": sources, "statuses": statuses}
                 continue
@@ -295,7 +365,7 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None):
     return _json({"version": 2, "sequence": _sequence(groups), "entries": entries})
 
 
-def project(prior, current, artifacts, manifest, status, *, recovery=None):
+def project(prior, current, artifacts, manifest, status, *, recovery=None, archive=None):
     """Next-turn only: authenticate exact replay; return original on uncertainty.
 
     No recovery I/O, tool execution, or data from another conversation.
@@ -345,7 +415,7 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None):
                         or any(status(result) not in ("UNKNOWN", expected)
                                for result, expected in zip(raw[1:], statuses))):
                     return current
-                receipt = _receipt(wire, sources, statuses, artifacts, index, recovery)
+                receipt = _receipt(wire, sources, statuses, artifacts, index, recovery, archive)
                 if receipt is None or not _smaller(wire, receipt):
                     if version == 1:
                         return current

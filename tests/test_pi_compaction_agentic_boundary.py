@@ -186,3 +186,53 @@ def test_k8_real_commit_and_next_turn_boundary(monkeypatch, tmp_path, flash):
                for m in projected)
     assert any(m.get("content") == answer for m in projected)
     assert projected[-1]["content"] == "next request"
+
+
+
+def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch, tmp_path):
+    from test_tool_history_retirement import exchange, DATA, replay
+    from dataclasses import replace
+    monkeypatch.setenv("JACK_API_KEY", "test-archive-owner-key")
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    k = load(monkeypatch)
+    monkeypatch.setattr(k, "CFG", replace(k.CFG, forensic_archive_mode="stage",
+                                         forensic_archive_dir=str(tmp_path / "forensic")))
+    monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
+    user = {"role": "user", "content": "Inspect the original source."}
+    current = exchange("archive-read", DATA)
+    history = [dict(user)]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    msg = {"content": "The source was inspected."}
+    msg["_jack_agentic_stage1_forensic_snapshot"] = k._capture_agentic_stage1_forensic_snapshot(history, msg)
+    frozen = k.append_extended_candidate_response(history, msg)
+    owner = k._agentic_forensic_turn(history)
+    k._agentic_forensic_start_stage2(history)
+    result = asyncio.run(k.KERNEL._complete_commit(history, "", {}, frozen, "Distilled findings."))
+    visible = k._format_agentic_completed_response(
+        result.frozen_xml, result.frozen_answer, turn_id=owner.turn_id)
+    record = k._agentic_forensic_journal().get(owner.turn_id)
+    ledger = k._agentic_forensic_journal().ledger(owner.turn_id)
+    assert record["status"] == "complete"
+    assert k._k8_retirement.uses_archive(record["retirement_manifest"])
+    archive = Path(ledger["evidence_ref"])
+    assert archive.is_file()
+    assert len(list((tmp_path / "forensic").rglob("*_stage1.json"))) == 1
+    closing = {"role": "assistant", "content": visible}
+    incoming = [user, *replay(current), closing, {"role": "user", "content": "next"}]
+    compact = k.compact_incoming_history(incoming)
+    assert not any(item.get("role") == "tool" for item in compact)
+    result_hash = k._sha256_text(DATA)
+    recovered = k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
+    assert recovered["result"] == DATA and recovered["generation_authority"] is False
+    with pytest.raises(k.HTTPException):
+        k._k8_recover_committed_archive([{"role": "user", "content": "wrong task"}, closing],
+                                        "archive-read", result_hash)
+    with pytest.raises(k.HTTPException):
+        k._k8_recover_committed_archive([user, closing], "archive-read", "0" * 64)
+    # A missing or tampered existing archive restores original caller evidence.
+    archive.write_text("{}", encoding="utf-8")
+    fallback = k.compact_incoming_history(incoming)
+    assert any(item.get("role") == "tool" and item.get("content") == DATA for item in fallback)
+    with pytest.raises(k.HTTPException):
+        k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)

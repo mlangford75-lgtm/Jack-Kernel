@@ -8655,6 +8655,7 @@ def _prepare_agentic_stage1_archive(
     history: List[Dict[str, Any]],
     frozen_stage1_answer: str,
     frozen_jack_xml: str,
+    *, k8_commit: bool = False,
 ) -> Optional[Tuple[Path, str, str, str, str, int, int]]:
     """Prepare immutable, privacy-approved archive bytes on the owning thread.
 
@@ -8684,6 +8685,13 @@ def _prepare_agentic_stage1_archive(
     record["archived_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     record["frozen_stage1_answer_sha256"] = _sha256_text(str(frozen_stage1_answer or ""))
     record["jack_xml_sha256"] = _sha256_text(str(frozen_jack_xml or ""))
+    if k8_commit:
+        owner = _agentic_forensic_turn(history)
+        if owner is None or not owner.stage2_attempt_id:
+            return None
+        record.update(turn_id=owner.turn_id, request_sha256=owner.user_request.sha256,
+                      stage1_attempt=owner.stage1_attempt_id, stage2_attempt=owner.stage2_attempt_id,
+                      committed_wire_sha256=_sha256_text(frozen_jack_xml + "\n\n" + frozen_stage1_answer))
     if not _diagnostic_archive_allowed(record):
         _discard_agentic_stage1_forensic_snapshot(history)
         LOG.warning("Optional Stage-1 archive withheld by privacy boundary")
@@ -8777,7 +8785,8 @@ async def _archive_agentic_stage1_forensic_async(
     history: List[Dict[str, Any]],
     frozen_stage1_answer: str,
     frozen_jack_xml: str,
-) -> Optional[Path]:
+    *, k8_commit: bool = False,
+):
     """Await optional file I/O without blocking other inference streams.
 
     Privacy screening and exact digest formation precede dispatch. A worker
@@ -8786,7 +8795,10 @@ async def _archive_agentic_stage1_forensic_async(
     remains pending until this already-started optional operation has settled;
     it cannot turn a committed answer into an uncommitted answer.
     """
-    prepared = _prepare_agentic_stage1_archive(history, frozen_stage1_answer, frozen_jack_xml)
+    prepared = (_prepare_agentic_stage1_archive(
+        history, frozen_stage1_answer, frozen_jack_xml, k8_commit=True)
+        if k8_commit else _prepare_agentic_stage1_archive(
+            history, frozen_stage1_answer, frozen_jack_xml))
     if prepared is None:
         return None
     root, stamp, target_id, payload, digest, reasoning_chars, tool_messages = prepared
@@ -8805,6 +8817,10 @@ async def _archive_agentic_stage1_forensic_async(
                 if worker.cancelled():
                     break
         final_path = worker.result()
+        if k8_commit:
+            # The existing journal's owning commit will attach the verified
+            # reference atomically, never an executable checkpoint.
+            return (str(final_path.resolve()), digest)
         return _finish_agentic_stage1_archive(history, final_path, digest, reasoning_chars, tool_messages)
     except Exception:
         _discard_agentic_stage1_forensic_snapshot(history)
@@ -10725,7 +10741,56 @@ def _k8_prior_artifacts(history):
             if key.split(":")[1] not in ambiguous}
 
 
-def _k8_commit_manifest(history, answer, memory):
+def _k8_read_bound_archive(archive_ref, record):
+    """Read the existing exact owner-bound archive, never scan unrelated files."""
+    if (not CFG.api_key or not archive_ref or not record
+            or not record.get("stage2_attempt")
+            or record.get("runtime_id") != RUNTIME_ID or record.get("lane_id") != LANE_ID):
+        return None
+    try:
+        path, expected_digest = archive_ref
+        root = (_forensic_archive_root() / "agentic" / RUNTIME_ID).resolve(strict=True)
+        source = Path(path).resolve(strict=True)
+        if not source.is_relative_to(root) or not source.name.endswith("_stage1.json"):
+            return None
+        with source.open("r", encoding="utf-8") as stream:
+            archived = json.load(stream)
+        if not isinstance(archived, dict) or archived.pop("record_sha256", None) != expected_digest:
+            return None
+        canonical = json.dumps(archived, ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":"), default=str)
+        if (_sha256_text(canonical) != expected_digest
+                or archived.get("schema") != "jack.forensic.agentic.stage1.v2"
+                or any(archived.get(key) != record.get(key) for key in (
+                    "runtime_id", "lane_id", "turn_id", "request_sha256",
+                    "stage1_attempt", "stage2_attempt"))
+                or archived.get("committed_wire_sha256") != record.get("wire_sha256")
+                or archived.get("frozen_stage1_answer_sha256") != record.get("a1_sha256")
+                or not isinstance(archived.get("frozen_stage1_answer"), str)
+                or _sha256_text(archived["frozen_stage1_answer"]) != record.get("a1_sha256")
+                or not _diagnostic_archive_allowed(archived)):
+            return None
+        return _k8_retirement.verified_archive(
+            archived.get("tool_trajectory"), _host_reported_tool_status, record["turn_id"])
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        return None
+
+
+def _k8_committed_archive(record):
+    if not record or record.get("status") != "complete" or not CFG.api_key:
+        return None
+    try:
+        ledger = _agentic_forensic_journal().ledger(record["turn_id"])
+        if not ledger or not ledger.get("evidence_ref") or not ledger.get("evidence_sha256"):
+            return None
+        return _k8_read_bound_archive(
+            (ledger["evidence_ref"], ledger["evidence_sha256"]), record)
+    except Exception as exc:
+        LOG.warning("K8 archive readback unavailable (%s)", type(exc).__name__)
+        return None
+
+
+def _k8_commit_manifest(history, answer, memory, *, archive=None):
     """Establish lossless or verified-recoverable eligibility at durable commit."""
     if not AGENTIC_MODE or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
         return None
@@ -10752,7 +10817,7 @@ def _k8_commit_manifest(history, answer, memory):
                     if memory and turn is not None and not AGENTIC_FLASH_MODE else None)
         return _k8_retirement.establish(history[:start], current, artifacts,
                                         eligible, _host_reported_tool_status,
-                                        recovery=recovery)
+                                        recovery=recovery, archive=archive)
     except Exception as exc:
         LOG.warning("K8 eligibility unavailable; retain original history (%s)", type(exc).__name__)
         return None
@@ -10789,9 +10854,11 @@ def _k8_project_completed_turn(retained, projected, user_index):
         manifest = record["retirement_manifest"]
         recovery = (_k8_durable_source(user, current, record=record)
                     if _k8_retirement.uses_durable(manifest) else None)
+        archive = (_k8_committed_archive(record)
+                   if _k8_retirement.uses_archive(manifest) else None)
         compact = _k8_retirement.project(retained[:user_index], current, artifacts,
                                           manifest, _host_reported_tool_status,
-                                          recovery=recovery)
+                                          recovery=recovery, archive=archive)
         if compact is not current:
             retained[user_index + 1:] = compact
             LOG.info("K8 authenticated historical tool retirement: %d to %d messages",
@@ -17697,14 +17764,16 @@ class JackQwenKernel:
         wire = _format_agentic_completed_response(memory, frozen_stage1_answer,
                                                    turn_id=visible_turn_id)
         publisher = self._committed_wire_publisher(turn_record, frozen_stage1_answer, wire, usage)
-        _agentic_forensic_commit(history, frozen_stage1_answer, unadorned_memory, tool_receipt,
-                                 before_publish=publisher)
+        archive_attached = await _agentic_forensic_commit_with_archive(
+            history, frozen_stage1_answer, unadorned_memory, tool_receipt,
+            before_publish=publisher)
         _coder_preserve_goal_artifact(history)
         # The journal is authoritative. Optional archival must never turn a
         # successful durable commit into a degraded result with contradictory state.
         try:
             try:
-                await _archive_agentic_stage1_forensic_async(history, frozen_stage1_answer, memory)
+                if not archive_attached:
+                    await _archive_agentic_stage1_forensic_async(history, frozen_stage1_answer, memory)
             except Exception:
                 LOG.exception("Agentic optional Stage-1 forensic archive failed after durable commit")
             try:
@@ -20270,16 +20339,18 @@ class JackQwenKernel:
                     )
                     publisher = self._committed_wire_publisher(
                         turn_record, agentic_frozen_stage1_answer, committed_output, usage)
-                    _agentic_forensic_commit(history, agentic_frozen_stage1_answer, unadorned_memory, tool_receipt,
-                                             before_publish=publisher)
+                    archive_attached = await _agentic_forensic_commit_with_archive(
+                        history, agentic_frozen_stage1_answer, unadorned_memory, tool_receipt,
+                        before_publish=publisher)
                     _coder_preserve_goal_artifact(history)
                     # A committed forensic transaction cannot be downgraded by
                     # non-authoritative archival/shadow telemetry failures.
                     try:
                         try:
-                            await _archive_agentic_stage1_forensic_async(
-                                history, agentic_frozen_stage1_answer, distilled_memory
-                            )
+                            if not archive_attached:
+                                await _archive_agentic_stage1_forensic_async(
+                                    history, agentic_frozen_stage1_answer, distilled_memory
+                                )
                         except Exception:
                             LOG.exception("Agentic optional Stage-1 forensic archive failed after durable commit")
                         try:
@@ -21685,20 +21756,71 @@ def _agentic_current_forensic_binding(history: List[Dict[str, Any]]) -> Optional
 def _agentic_forensic_commit(
     history: List[Dict[str, Any]], answer: str, memory: str, receipt: str, *,
     before_publish: Optional[Callable[[], None]] = None,
-) -> None:
+    archive=None, archive_ref=None,
+):
     record = _agentic_forensic_turn(history)
     if record is None or not record.frozen_a1_sha256:
         return  # Backward-compatible private direct-commit test path.
     if not record.stage2_attempt_id:
         raise ForensicConflict("Stage 2 was never started for frozen Stage 1")
     journal = _agentic_forensic_journal()
-    manifest = _k8_commit_manifest(history, answer, memory)
+    manifest = _k8_commit_manifest(history, answer, memory, archive=archive)
     options = {"retirement_manifest": manifest} if manifest is not None else {}
     if before_publish is not None:
         options["before_publish"] = before_publish
-    journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
-                   **options)
+    if archive_ref is not None:
+        options["archive_ref"] = archive_ref
+    attached = journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
+                              **options)
     record.status = "complete"
+    return attached
+
+
+async def _agentic_forensic_commit_with_archive(history, answer, memory, receipt, *,
+                                               before_publish=None):
+    """Bind the ordinary Stage-1 archive only when it enables actual retirement.
+
+    Optional I/O is outside the journal lock. If it fails or is cancelled,
+    commit the already completed authoritative A1/M under the original contract.
+    Cancellation is then propagated, never turned into another inference.
+    """
+    owner = _agentic_forensic_turn(history)
+    archive = archive_ref = None
+    cancelled = False
+    if (CFG.api_key and CFG.forensic_archive_mode == "stage" and owner is not None
+            and owner.stage2_attempt_id and not AGENTIC_FLASH_MODE
+            and not AGENTIC_TRANSLATED_MODE and not _one_shot_max_enabled()):
+        try:
+            snapshot = _find_agentic_stage1_forensic_snapshot(history)
+            if isinstance(snapshot, dict):
+                candidate = _k8_retirement.verified_archive(
+                    snapshot.get("tool_trajectory"), _host_reported_tool_status, owner.turn_id)
+                if candidate["groups"] and _k8_retirement.uses_archive(
+                        _k8_commit_manifest(history, answer, memory, archive=candidate)):
+                    archive_ref = await _archive_agentic_stage1_forensic_async(
+                        history, answer, memory + receipt, k8_commit=True)
+                    expected = {
+                        "turn_id": owner.turn_id, "request_sha256": owner.user_request.sha256,
+                        "stage1_attempt": owner.stage1_attempt_id, "stage2_attempt": owner.stage2_attempt_id,
+                        "runtime_id": RUNTIME_ID, "lane_id": LANE_ID,
+                        "a1_sha256": _sha256_text(answer),
+                        "wire_sha256": _sha256_text(memory + receipt + "\n\n" + answer),
+                    }
+                    archive = _k8_read_bound_archive(archive_ref, expected)
+        except asyncio.CancelledError:
+            cancelled = True
+            archive = None
+        except Exception as exc:
+            LOG.warning("K8 optional archive unavailable; retain raw evidence (%s)", type(exc).__name__)
+            archive = None
+    attached = _agentic_forensic_commit(
+        history, answer, memory, receipt, before_publish=before_publish,
+        archive=archive, archive_ref=archive_ref if archive is not None else None)
+    if attached:
+        _discard_agentic_stage1_forensic_snapshot(history)
+    if cancelled:
+        raise asyncio.CancelledError
+    return bool(attached)
 
 
 def _agentic_forensic_fail_memory(history: List[Dict[str, Any]], reason: str) -> bool:
@@ -22533,9 +22655,34 @@ def _project_tool_evidence_release(evidence: Dict[str, Any]) -> Dict[str, Any]:
     raise HTTPException(status_code=503, detail="Tool evidence release authority unavailable")
 
 
+def _k8_recover_committed_archive(messages, call_id, result_hash):
+    """The API key and exact caller-owned U/closing wire must both corroborate."""
+    if (not CFG.api_key or not isinstance(messages, list) or len(messages) != 2
+            or not all(isinstance(item, dict) for item in messages)
+            or not _jack_is_authentic_user_message(messages[0])
+            or messages[1].get("role") != "assistant" or messages[1].get("tool_calls")
+            or not isinstance(messages[1].get("content"), str)
+            or not isinstance(call_id, str) or not call_id
+            or not isinstance(result_hash, str) or re.fullmatch(r"[0-9a-f]{64}", result_hash) is None):
+        raise HTTPException(status_code=400, detail="Exact committed task, closing wire, call ID and result hash required")
+    user = dict(messages[0])
+    projected = _agentic_forensic_project_visible([user], messages[1]["content"])
+    if not projected or projected[-1].get("_jack_forensic_role") != "A1":
+        raise HTTPException(status_code=404, detail="Matching committed tool evidence not found")
+    record = _agentic_forensic_journal().get(user.get("_jack_forensic_turn_id"))
+    if not record or not _k8_retirement.uses_archive(record.get("retirement_manifest")):
+        raise HTTPException(status_code=404, detail="Matching committed tool evidence not found")
+    archive = _k8_committed_archive(record)
+    evidence = _k8_retirement.archived_result(
+        record["retirement_manifest"], archive, call_id, result_hash)
+    if evidence is None:
+        raise HTTPException(status_code=404, detail="Matching committed tool evidence not found")
+    return evidence
+
+
 @APP.post("/jack/recovery/evidence")
 async def jack_interrupted_task_evidence(request: Request) -> Dict[str, Any]:
-    """Authenticated, non-executing recovery of interrupted durable work."""
+    """Authenticated evidence-only recovery of interrupted or committed work."""
     await enforce_kernel_auth(request)
     if not CFG.api_key:
         raise HTTPException(status_code=503, detail="Authenticated durable recovery unavailable")
@@ -22543,12 +22690,17 @@ async def jack_interrupted_task_evidence(request: Request) -> Dict[str, Any]:
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid recovery request") from None
-    if not isinstance(body, dict) or set(body) != {"messages"}:
-        raise HTTPException(status_code=400, detail="Recovery requires the exact task and released tool proposal")
+    if not isinstance(body, dict) or set(body) not in (
+            {"messages"}, {"messages", "tool_call_id", "sha256"}):
+        raise HTTPException(status_code=400, detail="Recovery requires exact caller-owned task evidence")
     # Strip all caller-supplied host fields before task/frontier matching.
     messages = sanitize_agent_request({"messages": body["messages"]})["messages"]
     try:
-        evidence = await KERNEL._recover_interrupted_task_evidence(messages)
+        if "tool_call_id" in body:
+            evidence = await asyncio.to_thread(
+                _k8_recover_committed_archive, messages, body["tool_call_id"], body["sha256"])
+        else:
+            evidence = await KERNEL._recover_interrupted_task_evidence(messages)
         return _project_tool_evidence_release(evidence)
     except Exception as exc:
         failure = public_security_failure(exc)
