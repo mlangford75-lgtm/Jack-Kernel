@@ -141,6 +141,7 @@ try {
   assert.ok(status.settledAt);
   assert.equal(status.error, undefined);
   assert.equal(status.final?.content, "retry recovered");
+  assert.equal(status.finalRunEpoch, 2);
 
   // Physical settlement and answer completion are separate. A known
   // incomplete response must not become success, but useful partial
@@ -157,6 +158,8 @@ try {
     {message: {role: "assistant", content: "prior answer", stopReason: "stop"},
      settlement: {aborted: true}, error: /controlled run was aborted/},
     {message: null, settlement: {}, error: /without an observed assistant result/},
+    {message: {role: "assistant", content: "earlier useful answer", stopReason: "stop"},
+     nextEpoch: true, settlement: {}, error: /later run epoch without an observed assistant result/},
     {message: {role: "assistant", content: "new independent task done", stopReason: "stop"},
      settlement: {}, error: null},
   ]) {
@@ -171,7 +174,17 @@ try {
     await emit("before_agent_start", {prompt: nextInput.text});
     await emit("agent_start", {});
     if (scenario.message) await emit("message_end", {message: scenario.message});
-    await emit("agent_end", {messages: []});
+    await emit("agent_end", {messages: [], willRetry: Boolean(scenario.nextEpoch)});
+    if (scenario.nextEpoch) {
+      await emit("agent_start", {});
+      // The previous answer is useful, but this is now a distinct observed
+      // continuation epoch and no new assistant result was observed.
+      const duringRetry = await (await fetch(`http://127.0.0.1:${port}/v1/status`, {headers})).json();
+      assert.equal(duringRetry.runEpoch, 2);
+      assert.equal(duringRetry.finalRunEpoch, 1);
+      assert.deepEqual(duringRetry.final, scenario.message);
+      await emit("agent_end", {messages: [], willRetry: false});
+    }
     idle = true;
     await emit("agent_settled", scenario.settlement);
     const terminal = await (await fetch(`http://127.0.0.1:${port}/v1/status`, {headers})).json();
@@ -180,6 +193,8 @@ try {
     assert.equal(terminal.runOpen, false);
     assert.ok(terminal.settledAt);
     assert.deepEqual(terminal.final, scenario.message);
+    assert.equal(terminal.runEpoch, scenario.nextEpoch ? 2 : 1);
+    assert.equal(terminal.finalRunEpoch, scenario.message ? 1 : undefined);
     if (scenario.error) assert.match(terminal.error, scenario.error);
     else assert.equal(terminal.error, undefined);
   }

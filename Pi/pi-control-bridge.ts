@@ -148,6 +148,7 @@ function taskSnapshot(task, controlRun = null, activeRun = null) {
     createdAt: task.createdAt,
     toolErrors: Array.isArray(task.toolErrors) ? [...task.toolErrors] : [],
     final: task.final ?? null,
+    ...(task.finalRunEpoch != null ? { finalRunEpoch: task.finalRunEpoch } : {}),
     runId: controlRun?.runId ?? task.runId ?? null,
     runEpoch: activeRun?.runEpoch ?? controlRun?.lastEpoch ?? task.runEpoch ?? null,
     runOpen: Boolean(controlRun),
@@ -182,13 +183,16 @@ function assistantFailure(message) {
   return null;
 }
 
-function settledAssistantFailure(task, event) {
+function settledAssistantFailure(task, event, settledRun) {
   // Settlement proves the controlled run is closed, not that its last
   // assistant response completed. Retain any observed answer/proposal in
   // task.final for the supervisor; never invent successful completion.
   if (task.error) return task.error;
   if (event?.aborted === true) return "Pi reported that the controlled run was aborted";
   if (!task.final) return "Pi settled without an observed assistant result";
+  if (task.finalRunEpoch !== settledRun.runEpoch) {
+    return "Pi settled a later run epoch without an observed assistant result; the earlier result is retained";
+  }
   if (["toolUse", "tool_calls", "function_call"].includes(task.final.stopReason)) {
     return "Pi settled with an unfinished tool continuation";
   }
@@ -659,6 +663,7 @@ export default async function (pi) {
     const binding = eventBinding();
     if (binding && controlledTask?.id === binding.taskId && event?.message?.role === "assistant") {
       controlledTask.final = event.message;
+      controlledTask.finalRunEpoch = binding.runEpoch;
       const failure = assistantFailure(event.message);
       if (failure) {
         controlledTask.error = failure;
@@ -755,7 +760,7 @@ export default async function (pi) {
       if (controlledTask.status === "cancelled") {
         emitTask(settledRun);
       } else if (["running", "settling"].includes(controlledTask.status)) {
-        const failure = settledAssistantFailure(controlledTask, event);
+        const failure = settledAssistantFailure(controlledTask, event, settledRun);
         if (failure) {
           finishTask("failed", failure);
         } else {
