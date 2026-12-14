@@ -535,6 +535,7 @@ async def _stream(
         msg_index = rs_index = None
         terminal_reason = None
         conflicting_terminal = False
+        operational_error = None
         tool_identities: Dict[int, Optional[str]] = {}
         try:
             if executor_context is None:
@@ -605,12 +606,29 @@ async def _stream(
                 # without certifying completion or releasing pending proposals.
                 terminal_reason = "operational_incomplete"
                 tool_acc.clear()
-                if msg_index is None:
-                    msg_index = int(rs_index is not None)
-                    yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
-                notice = "\n\n" + notice
-                visible.append(notice)
-                yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+                # A strict document's content must remain byte-exact. Carry
+                # operational guidance in the terminal error instead of prose.
+                if chat.get("response_format") or getattr(exc, "structured", False):
+                    operational_error = {"code": "jack_incomplete_task", "message": notice}
+                else:
+                    if msg_index is None:
+                        msg_index = int(rs_index is not None)
+                        yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                    notice = "\n\n" + notice
+                    visible.append(notice)
+                    yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+            elif security is None and any(
+                    isinstance(cls, type) and isinstance(exc, cls)
+                    for cls in (getattr(jk, "StructuredOutputIncomplete", None),
+                                getattr(jk, "BackendStreamInterrupted", None))):
+                # These are host-classified operational failures. Retain only
+                # already emitted content, not exception payloads or proposals.
+                terminal_reason = "operational_incomplete"
+                tool_acc.clear()
+                operational_error = {
+                    "code": "jack_incomplete_task",
+                    "message": "Jack response incomplete; no successful output contract was established",
+                }
             else:
                 code = security[1] if security is not None else "jack_responses_stream_error"
                 message = security[2] if security is not None else "Jack Responses stream failed"
@@ -641,6 +659,8 @@ async def _stream(
 
         status, incomplete, error = _response_terminal(
             None if conflicting_terminal else terminal_reason, bool(tool_acc))
+        if operational_error is not None:
+            status, incomplete, error = "failed", None, operational_error
         if status != "completed":
             tool_acc.clear()
         item_status = "completed" if status == "completed" else "incomplete"
