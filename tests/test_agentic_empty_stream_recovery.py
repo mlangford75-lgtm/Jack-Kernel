@@ -137,6 +137,23 @@ def test_recovery_duplicate_mutation_guard_is_surgical(monkeypatch, tmp_path):
         assert allowed == [read] and len(notices) == 1
     finally:
         k._TOOL_RECOVERY_PENDING.reset(token)
+    # A successful read sibling may publish another tool checkpoint. That
+    # does not reconcile the unknown external effect or renew replay authority.
+    history.append({"role": "user", "content": "Host recovery advisory",
+                    "_jack_internal_tool_validation_rejection": True,
+                    "_jack_internal_abrupt_inference_recovery": "extended_initial"})
+    assert k._recovery_repeats_completed_mutation(
+        history, [repeat_opaque], stage_key="extended_initial")
+    differently_cased = _call("mcp__external__Operation", {"value": "x"}, "case")
+    assert not k._recovery_repeats_completed_mutation(
+        history, [differently_cased], stage_key="extended_initial")
+    # A request's executor shell dialect is not a custom tool contract.
+    context_token = k._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(SimpleNamespace(command_dialect="bash"))
+    try:
+        custom = _call("mcp__external__operation", {"command": "ls"}, "custom")
+        assert k._recovery_tool_effect(custom) == "UNKNOWN"
+    finally:
+        k._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(context_token)
     # No earlier user turn may cause a duplicate suppression in this one.
     history.extend([{"role": "user", "content": "New independent request"}])
     assert not k._recovery_repeats_completed_mutation(history, [duplicate])

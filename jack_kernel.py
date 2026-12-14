@@ -5895,7 +5895,7 @@ def _agentic_exact_tool_cycle(
     return None
 
 
-def _recovery_tool_effect(call: Any) -> str:
+def _recovery_tool_effect(call: Any, *, historical=False, executor_context=None) -> str:
     """Recovery evidence, not an independent execution permission.
 
     Use the existing host contracts before native capability facts. An
@@ -5928,9 +5928,12 @@ def _recovery_tool_effect(call: Any) -> str:
     if name in {"create_goal", "update_goal"}:
         return "MUTATION"
     import jack_path_policy as policy
-    context = _phase4_current_executor_context()
-    dialect = policy._command_dialect_for_tool(
+    context = executor_context if historical else _phase4_current_executor_context()
+    # A request-level shell dialect is not an assertion that every MCP or
+    # custom function on that request executes shell commands.
+    dialect = (policy._command_dialect_for_tool(
         name, context.command_dialect if context is not None else None)
+        if policy.is_command_capability_tool_name(name) else None)
     if dialect is not None:
         command, error = policy._command_text_from_arguments(raw)
         if not error and command:
@@ -5950,6 +5953,22 @@ def _recovery_tool_effect(call: Any) -> str:
     return "MUTATION" if effect == "MUTATION" else "UNKNOWN"
 
 
+def _recovery_operation_key(call):
+    signature = _agentic_tool_action_signature(call)
+    if signature is None:
+        return None
+    # Native and registered names are exact callable identities. In
+    # particular, arbitrary MCP names may be case-sensitive.
+    return call["function"]["name"], signature[1]
+
+
+def _abrupt_recovery_scope(history, stage_key):
+    pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
+    return (bool(getattr(pending, "interrupted_inference", False))
+            or (stage_key is not None and _stage_recovery_notice_seen(
+                history, stage_key, "_jack_internal_abrupt_inference_recovery")))
+
+
 def _recovery_replay_keys(
     history: List[Dict[str, Any]],
     candidate_calls: List[Dict[str, Any]],
@@ -5966,11 +5985,11 @@ def _recovery_replay_keys(
     This policy does not authorize execution or assert physical mutation.
     """
     pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
-    interrupted = bool(getattr(pending, "interrupted_inference", False))
+    interrupted = _abrupt_recovery_scope(history, stage_key)
     candidates = {
-        signature[:2]: effect
+        key: effect
         for call in candidate_calls
-        if (signature := _agentic_tool_action_signature(call)) is not None
+        if (key := _recovery_operation_key(call)) is not None
         and ((effect := _recovery_tool_effect(call)) == "MUTATION"
              or (interrupted and effect == "UNKNOWN"))
     }
@@ -6003,7 +6022,9 @@ def _recovery_replay_keys(
                     and all(_host_reported_tool_status(observed[i]) == TOOL_SUCCESS
                             and observed[i].get("content") == accepted[i].get("content")
                             for i in expected)
-                    and any(_recovery_tool_effect(call) == "MUTATION" for call in calls)):
+                    and any(observed[call["id"]].get("_jack_recovery_effect",
+                                _recovery_tool_effect(call, historical=True)) == "MUTATION"
+                            for call in calls)):
                 frontier_ids = expected
 
     def protected(outcome, call_id, owner_stage, effect):
@@ -6017,14 +6038,14 @@ def _recovery_replay_keys(
                     and owner_stage == stage_key and call_id not in frontier_ids)
 
     blocked = set()
-    returned: Dict[str, str] = {}
+    returned: Dict[str, Dict[str, Any]] = {}
     for item in reversed(current):
         if not isinstance(item, dict):
             continue
         if item.get("_jack_tool_evidence_receipt"):
             stored = item.get("_jack_tool_action_signature")
             if isinstance(stored, (tuple, list)) and len(stored) == 3:
-                key = tuple(stored[:2])
+                key = (item.get("_jack_tool_name") or stored[0], stored[1])
                 prior_effect = item.get("_jack_recovery_effect",
                                         "MUTATION" if stored[2] else "UNKNOWN")
                 if (key in candidates and prior_effect != "READ"
@@ -6035,18 +6056,21 @@ def _recovery_replay_keys(
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "tool":
             call_id = item.get("tool_call_id")
             if isinstance(call_id, str):
-                returned[call_id] = _host_reported_tool_status(item)
+                returned[call_id] = item
         elif item.get("_jack_internal_tool_exchange") and item.get("role") == "assistant":
             calls = item.get("tool_calls")
             if isinstance(calls, list):
                 for call in calls:
-                    signature = _agentic_tool_action_signature(call)
-                    if (signature is not None and call.get("id") in returned
-                            and signature[:2] in candidates
-                            and _recovery_tool_effect(call) != "READ"
-                            and protected(returned[call["id"]], call["id"],
-                                          item.get("_jack_stage_key"), candidates[signature[:2]])):
-                        blocked.add(signature[:2])
+                    key = _recovery_operation_key(call)
+                    if key is None or key not in candidates or call.get("id") not in returned:
+                        continue
+                    evidence = returned[call["id"]]
+                    prior_effect = evidence.get("_jack_recovery_effect",
+                                                _recovery_tool_effect(call, historical=True))
+                    if (prior_effect != "READ"
+                            and protected(_host_reported_tool_status(evidence), call["id"],
+                                          item.get("_jack_stage_key"), candidates[key])):
+                        blocked.add(key)
     return blocked
 
 
@@ -6076,8 +6100,8 @@ def _partition_recovery_replays(history, calls, *, stage_key):
         return calls, []
     allowed, errors = [], []
     for call in calls:
-        signature = _agentic_tool_action_signature(call)
-        if signature is not None and signature[:2] in keys:
+        key = _recovery_operation_key(call)
+        if key is not None and key in keys:
             errors.append(_RECOVERY_REPLAY_NOTICE)
         elif _recovery_tool_effect(call) == "READ":
             allowed.append(call)
@@ -6220,9 +6244,10 @@ def _tool_evidence_receipts_from_group(group: List[Dict[str, Any]]) -> List[Dict
                 _agentic_tool_action_signature(next((call for call in assistant.get("tool_calls", [])
                     if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None))
             ),
-            "_jack_recovery_effect": _recovery_tool_effect(next(
+            "_jack_recovery_effect": item.get("_jack_recovery_effect", _recovery_tool_effect(next(
                 (call for call in assistant.get("tool_calls", [])
-                 if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None)),
+                 if isinstance(call, dict) and str(call.get("id") or "").strip() == call_id), None),
+                historical=True)),
             "_jack_tool_outcome": status,
             "_jack_tool_status": status,
             **({
@@ -14361,10 +14386,9 @@ class JackQwenKernel:
             deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
                 proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
-            recovery_pending = _TOOL_RECOVERY_PENDING.get()
             if (_stage_recovery_notice_seen(
                     history, stage_key, "_jack_internal_nonstream_empty_recovery")
-                    or getattr(recovery_pending, "interrupted_inference", False)):
+                    or _abrupt_recovery_scope(history, stage_key)):
                 allowed_calls, replay_notices = _partition_recovery_replays(
                     history, allowed_calls, stage_key=stage_key)
                 path_authorization_errors += replay_notices
@@ -15270,9 +15294,8 @@ class JackQwenKernel:
             deferred_policy_keys = ("",) * len(schema_rejection_errors) + _deferred_tool_policy_keys(
                 proposed_calls, path_authorization_errors)
             path_authorization_errors = schema_rejection_errors + path_authorization_errors
-            recovery_pending = _TOOL_RECOVERY_PENDING.get()
             if (empty_stream_retry_depth > 0
-                    or getattr(recovery_pending, "interrupted_inference", False)):
+                    or _abrupt_recovery_scope(history, stage_key)):
                 allowed_calls, replay_notices = _partition_recovery_replays(
                     history, allowed_calls, stage_key=stage_key)
                 path_authorization_errors += replay_notices
@@ -16740,6 +16763,10 @@ class JackQwenKernel:
 
         matched_messages = list(copy.deepcopy(state.accepted_tool_results))
         executor = state.accepted_executor_context
+        for item in matched_messages:
+            item["_jack_recovery_effect"] = _recovery_tool_effect(
+                admitted_calls.get(item["tool_call_id"]), historical=True,
+                executor_context=executor)
         if executor is not None and executor.cwd:
             for item in matched_messages:
                 item["_jack_executor_reported_cwd"] = executor.cwd
@@ -16776,6 +16803,7 @@ class JackQwenKernel:
                            "The prior conventional inference was interrupted. Continue the original "
                            "task from the authenticated results. Do not repeat completed or "
                            "unresolved external effects. Prior inference consumption is unknown.",
+                "_jack_internal_abrupt_inference_recovery": state.stage_key,
                 "_jack_internal_tool_validation_rejection": True,
                 **({"_jack_internal_coder_planner_advisory": True}
                    if state.stage_key == "coder_planner" else {})})
