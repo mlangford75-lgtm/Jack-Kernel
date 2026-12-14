@@ -218,7 +218,7 @@ class DurablePendingStore:
         record = json.loads(self._cipher.decrypt(sealed))
         if (record["scope"] != self._scope or record["resume"] != resume
                 or record["status"] not in {"awaiting", "accepted", "claimed", "frozen",
-                                            "retired", "retired_evidence", "retired_successor", "retired_terminal", "interrupted"}):
+                                            "retired", "retired_evidence", "retired_successor", "retired_terminal", "retired_incomplete", "interrupted"}):
             raise ValueError("durable owner or state mismatch")
         _ids(tuple(record["expected"]))
         _ids(tuple(record["withheld"]))
@@ -334,7 +334,7 @@ class DurablePendingStore:
             record = self._exact_record(db, ids)
             if record is None:
                 return None
-            retired = record["status"] in {"retired_evidence", "retired_successor", "retired_terminal"}
+            retired = record["status"] in {"retired_evidence", "retired_successor", "retired_terminal", "retired_incomplete"}
             if not retired and not self._interrupted_owner_absent(record):
                 raise ValueError("interrupted evidence unavailable")
             state = record["state"]
@@ -351,6 +351,7 @@ class DurablePendingStore:
                 "_evidence_disposition": (
                     "retired_successor_published" if record["status"] == "retired_successor"
                     else "retired_native_terminal" if record["status"] == "retired_terminal"
+                    else "retired_incomplete_evidence" if record["status"] == "retired_incomplete"
                     else "retired_frozen_answer" if retired else "interrupted_owner_absent")}
 
 
@@ -486,7 +487,8 @@ class DurablePendingStore:
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
 
-    def mark(self, resume, status, *, retain_frozen=False, terminal_answer=None):
+    def mark(self, resume, status, *, retain_frozen=False, terminal_answer=None,
+             retain_incomplete=False):
         with self._transaction() as db:
             row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
                              (resume,)).fetchone()
@@ -497,7 +499,7 @@ class DurablePendingStore:
                 raise ValueError("invalid durable transition")
             if record["boot"] != self._boot:
                 # Local expiry/cleanup must not erase a new boot's authority.
-                if status == "retired" and terminal_answer is None:
+                if status == "retired" and terminal_answer is None and not retain_incomplete:
                     return
                 raise ValueError("durable suspension ownership changed")
             if status == "interrupted" and record["status"] != "awaiting":
@@ -506,7 +508,7 @@ class DurablePendingStore:
             # already sealed A1. Generic retirement (expiry, authority loss,
             # successor handoff) never grants a new retention entitlement.
             if status == "retired" and record["status"] in {
-                    "retired_evidence", "retired_successor", "retired_terminal"}:
+                    "retired_evidence", "retired_successor", "retired_terminal", "retired_incomplete"}:
                 if terminal_answer is not None:
                     raise ValueError("durable terminal already retired")
                 return
@@ -533,6 +535,16 @@ class DurablePendingStore:
                     candidate = {**state, "terminal_answer": terminal_answer}
                     record["status"] = "retired_terminal" if self._permits(candidate) else "retired"
                     record["state"] = candidate if record["status"] == "retired_terminal" else None
+            elif retain_incomplete:
+                # Preserve only existing accepted evidence, never execution.
+                if (status != "retired" or retain_frozen
+                        or record["status"] not in {"claimed", "frozen", "accepted"}):
+                    raise ValueError("invalid incomplete evidence retirement")
+                if state is not None and state["results"] is not None and self._permits(state):
+                    record["status"] = "retired_incomplete"
+                else:
+                    record["status"] = "retired"
+                    record["state"] = None
             elif (status == "retired" and retain_frozen
                     and record["status"] in {"claimed", "frozen"}
                     and state is not None and state["results"] is not None
@@ -811,7 +823,8 @@ class PendingAuthority:
                 _LOG.warning("Expired durable tool checkpoint cleanup deferred; execution authority withdrawn")
         return expired
 
-    def retire(self, state, *, retain_frozen=False, terminal_answer=None):
+    def retire(self, state, *, retain_frozen=False, terminal_answer=None,
+               retain_incomplete=False):
         self._verify_index()
         entry = self._entries.get(id(state))
         if entry is not None and entry.state is state:
@@ -822,6 +835,11 @@ class PendingAuthority:
                             or state.stage_key != "thesis" or state.frozen_stage1_history is not None):
                         raise DynamicAuthorityUnavailable("pending terminal evidence unavailable")
                     self._durable.mark(entry.resume_id, "retired", terminal_answer=terminal_answer)
+                elif retain_incomplete:
+                    self.verify(state)
+                    if not state.in_flight or state.accepted_tool_results is None:
+                        raise DynamicAuthorityUnavailable("pending incomplete evidence unavailable")
+                    self._durable.mark(entry.resume_id, "retired", retain_incomplete=True)
                 elif retain_frozen:
                     self.verify(state)
                     self._durable.mark(entry.resume_id, "retired", retain_frozen=True)

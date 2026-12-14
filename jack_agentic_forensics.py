@@ -152,7 +152,7 @@ class AgenticForensicJournal:
         )
         # The ledger mirrors committed journal transitions in the SAME SQLite
         # transaction, so a crash cannot report a status from another stage.
-        terminal = status in {"complete", "stage1_failed", "memory_failed"}
+        terminal = status in {"complete", "stage1_failed", "memory_failed", "incomplete_handoff"}
         db.execute(
             "UPDATE turn_ledger SET status=?,completed_utc="
             "CASE WHEN ? THEN COALESCE(completed_utc,?) ELSE completed_utc END "
@@ -344,7 +344,7 @@ class AgenticForensicJournal:
         with self._write() as db:
             old = self._get(db, turn_id)
             if old is None or old["status"] in (
-                "complete", "stage1_failed", "memory_failed",
+                "complete", "stage1_failed", "memory_failed", "incomplete_handoff",
             ):
                 return
             if old["status"] in ("stage1_active", "awaiting_tool"):
@@ -362,6 +362,39 @@ class AgenticForensicJournal:
                 (state, str(reason)[:256], time.time(), turn_id),
             )
             self._event(db, turn_id, attempt, state)
+
+    def commit_incomplete_handoff(self, turn_id, attempt, request_hash, wire, host_report):
+        """Bind exact incomplete text to its failed owned attempt, not to success.
+        The journal stores fingerprints, never raw handoff or tool contents.
+        """
+        self._check(isinstance(wire, str) and bool(wire.strip())
+                    and isinstance(host_report, str) and wire.startswith(host_report),
+                    "invalid incomplete handoff")
+        fingerprint = sha256(wire)
+        with self._write() as db:
+            old = self._get(db, turn_id)
+            self._check(old is not None
+                        and old["status"] in {"stage1_failed", "memory_failed"}
+                        and old["request_sha256"] == request_hash
+                        and attempt == (old["stage2_attempt"] or old["stage1_attempt"]),
+                        "incomplete handoff requires its failed owned attempt")
+            db.execute(
+                "UPDATE turns SET status='incomplete_handoff',wire_sha256=?,tool_sha256=?,"
+                "receipt_chars=?,answer_chars=?,updated=? WHERE turn_id=?",
+                (fingerprint, sha256(host_report), len(host_report), len(wire),
+                 time.time(), turn_id),
+            )
+            self._event(db, turn_id, attempt, "incomplete_handoff", fingerprint)
+
+    def match_incomplete_handoff(self, request_hash, wire_hash):
+        """Exact unambiguous replay, scoped to the runtime/lane that minted H."""
+        with self._read() as db:
+            rows = db.execute(
+                "SELECT * FROM turns WHERE request_sha256=? AND wire_sha256=? "
+                "AND status='incomplete_handoff' AND runtime_id IS ? AND lane_id IS ? LIMIT 2",
+                (request_hash, wire_hash, self.runtime_id, self.lane_id),
+            ).fetchall()
+            return dict(rows[0]) if len(rows) == 1 else None
 
     def ledger(self, turn_id):
         """Host-only turn number, timestamps and evidence reference."""
