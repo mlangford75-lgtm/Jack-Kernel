@@ -1357,6 +1357,16 @@ def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, s
                 if profile.name == "Agentic native pass 1":
                     assert [t["function"]["name"] for t in tools] == ["read", "write"]
                     assert any(m.get("_jack_coder_plan") for m in messages)
+                    # Architect evidence is retained before Coder dispatch,
+                    # not dependent on successful execution or memory commit.
+                    retained = await kernel._recover_interrupted_task_evidence(frontier)
+                    assert retained["generation_authority"] is False
+                    assert retained["stage"] == "coder_planner"
+                    assert any(e["tool_call_id"] == call["id"] and e["content"] == "Static clock"
+                               for e in retained["evidence"])
+                    assert "frozen_answer" not in retained and "terminal_answer" not in retained
+                    with pytest.raises(k.DynamicAuthorityUnavailable):
+                        kernel._pending_authority._durable.load((call["id"],))
                     return response("Coder owns implementation.")
                 return response("Working knowledge")
 
@@ -1371,8 +1381,13 @@ def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, s
                 yield {"choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}],
                        "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}}
 
+        from cryptography.fernet import Fernet
         kernel = k.JackQwenKernel(Backend(), k.CFG)
+        kernel._pending_authority._durable = k.DurablePendingStore(
+            tmp_path / "architect-pending.sqlite3", Fernet.generate_key().decode("ascii"),
+            b"architect-handoff", lambda _: True)
         user = {"role": "user", "content": "Repair the existing clock."}
+        frontier = [user, {"role": "assistant", "tool_calls": [call]}]
         first = {"messages": [user], "tools": offered, "stream": stream}
         if stream:
             output = "".join([b.decode() async for b in kernel.stream(first)])
