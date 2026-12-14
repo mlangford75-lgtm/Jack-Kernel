@@ -272,7 +272,19 @@ def archived_result(manifest, archive, call_id, expected_hash):
         return None
 
 
-def _receipt(wire, sources, statuses, artifacts, index, recovery=None, archive=None):
+def ambiguous_recall_ids(messages):
+    """Match the receiving adapter's text-result identity scope."""
+    counts = Counter(
+        item["tool_call_id"] for item in messages
+        if isinstance(item, dict) and item.get("role") == "tool"
+        and isinstance(item.get("tool_call_id"), str) and item["tool_call_id"]
+        and isinstance(item.get("content"), str)
+    )
+    return {ident for ident, count in counts.items() if count > 1}
+
+
+def _receipt(wire, sources, statuses, artifacts, index, recovery=None, archive=None,
+             *, ambiguous_ids=()):
     refs = []
     for result, source, status in zip(wire["results"], sources, statuses):
         kind, locator = source
@@ -307,6 +319,8 @@ def _receipt(wire, sources, statuses, artifacts, index, recovery=None, archive=N
         else:
             return None
         if kind in ("durable", "archive"):
+            if result["id"] in ambiguous_ids:
+                return None
             location["recall_tool"] = RECALL_TOOL
             location["recall_arguments"] = {
                 "tool_call_id": result["id"], "sha256": _digest(content)}
@@ -370,7 +384,8 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None, arc
     return _json({"version": 2, "sequence": _sequence(groups), "entries": entries})
 
 
-def project(prior, current, artifacts, manifest, status, *, recovery=None, archive=None):
+def project(prior, current, artifacts, manifest, status, *, recovery=None, archive=None,
+            ambiguous_ids=None):
     """Next-turn only: authenticate exact replay; return original on uncertainty.
 
     No recovery I/O, tool execution, or data from another conversation.
@@ -390,6 +405,9 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                 or not isinstance(record["entries"], dict)):
             return current
         entries = record["entries"]
+        if ambiguous_ids is None:
+            ambiguous_ids = (ambiguous_recall_ids([*prior, *current])
+                             if recovery or archive else ())
         index = {}
         # Previously committed v1 receipts keep their exact original source
         # contract. New v2 manifests use only complete, surviving raw groups.
@@ -420,7 +438,8 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                         or any(status(result) not in ("UNKNOWN", expected)
                                for result, expected in zip(raw[1:], statuses))):
                     return current
-                receipt = _receipt(wire, sources, statuses, artifacts, index, recovery, archive)
+                receipt = _receipt(wire, sources, statuses, artifacts, index, recovery, archive,
+                                   ambiguous_ids=ambiguous_ids)
                 if receipt is None or not _smaller(wire, receipt):
                     if version == 1:
                         return current

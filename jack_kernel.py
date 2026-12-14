@@ -10876,7 +10876,8 @@ def _k8_commit_manifest(history, answer, memory, *, archive=None):
         return None
 
 
-def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_context=False):
+def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_context=False,
+                               ambiguous_ids=None):
     """Use only the existing authenticated U/M/A journal projection."""
     if user_index is None or not projected or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
         return
@@ -10915,7 +10916,8 @@ def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_con
                    and _k8_retirement.uses_archive(manifest) else None)
         compact = _k8_retirement.project(retained[:user_index], current, artifacts,
                                           manifest, _host_reported_tool_status,
-                                          recovery=recovery, archive=archive)
+                                          recovery=recovery, archive=archive,
+                                          ambiguous_ids=ambiguous_ids)
         if compact is not current:
             retained[user_index + 1:] = compact
             LOG.info("K8 authenticated historical tool retirement: %d to %d messages",
@@ -10950,6 +10952,11 @@ def _compact_agentic_completed_capsules(
     opaque_unattributable_messages = 0
     retained_tool_messages = 0
     pruned_reasoning_chars = 0
+
+    # Recall sees the entire original replay, including later turns, not the
+    # incrementally retired projection. One index; no result payload copies.
+    ambiguous_ids = (_k8_retirement.ambiguous_recall_ids(messages)
+                     if allow_off_context else ())
 
     # Retire only at an authenticated completed turn's closing artifact.
     # Never change the active user/tool continuation or the caller transcript.
@@ -11022,7 +11029,8 @@ def _compact_agentic_completed_capsules(
             # The durable artifact authenticates the historical turn. Only
             # now can its commit-bound lossless retirement be applied.
             _k8_project_completed_turn(retained, projected, historical_user_index,
-                                       allow_off_context=allow_off_context)
+                                       allow_off_context=allow_off_context,
+                                       ambiguous_ids=ambiguous_ids)
             retained.extend(projected)
         frozen_xml, frozen_answer = _split_prior_jack_output(text)
         if frozen_xml and frozen_answer is not None:

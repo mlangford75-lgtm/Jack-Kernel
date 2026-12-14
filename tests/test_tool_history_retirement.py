@@ -207,6 +207,17 @@ def test_missing_recovery_source_preserves_only_dependent_group():
     assert reduced[:2] == incoming[:2]
     assert len(reduced) == 3 and "local-copy" in reduced[-1]["content"]
     assert "durable-only" not in reduced[-1]["content"]
+    # The receiver rejects duplicate text IDs across the entire replay,
+    # including later turns. This must not block unrelated local retirement.
+    from jack_tool_history_retirement import ambiguous_recall_ids
+    for repeated in (current[1]["content"], "different historical text"):
+        duplicate = replay(exchange("durable-only", repeated))
+        for full_replay in (duplicate + incoming, incoming + duplicate):
+            projected = project([], incoming, artifacts, manifest, status,
+                                recovery=recovery,
+                                ambiguous_ids=ambiguous_recall_ids(full_replay))
+            assert projected[:2] == incoming[:2]
+            assert len(projected) == 3 and "local-copy" in projected[-1]["content"]
 
 
 def test_prior_authenticated_artifact_is_an_exact_source():

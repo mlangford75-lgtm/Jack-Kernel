@@ -44,6 +44,7 @@ let configuredSource = "unknown";
 let virtualModel = "test-model";
 let legacyHealthRequests = 0;
 let managedMetadata = false;
+let managedRecall = false;
 const metadataRequests = [];
 const lifecycleReports = [];
 const healthAuth = [];
@@ -84,6 +85,7 @@ const server = http.createServer(async (req, res) => {
         mode: activeMode === "inspector" ? "agentic" : activeMode,
         reasoning_profile: activeMode,
         inspector_local_mcp: managedMetadata,
+        historical_evidence_replay_recall: managedRecall,
         context_policy: {context_length: configuredContext, context_length_source: configuredSource},
         flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
         stage_controls: {
@@ -648,6 +650,28 @@ managedMetadata = false;
 for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
 assert(!selectedTools.includes(metadataName));
 await assert.rejects(() => definition.execute("stale", {path: "clock.html"}, undefined, undefined, managedCtx));
+// Exercise the actual managed recall registration, execution and refresh path.
+managedRecall = true;
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+const recall = managedTools.get("jack_recall_evidence");
+assert(recall && selectedTools.includes(recall.name));
+for (const fn of managedHandlers.get("agent_start") || []) await fn({}, managedCtx);
+for (const fn of managedHandlers.get("before_provider_request") || []) {
+  fn({payload: {messages: [{role: "tool", tool_call_id: "past", content: exactText}]}}, managedCtx);
+}
+const invokeRecall = ctx => recall.execute("recall-call", recallArgs, undefined, undefined, ctx);
+assert.equal((await invokeRecall(managedCtx)).content[0].text, exactText);
+identityStatus = 503;
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+await assert.rejects(() => invokeRecall(managedCtx));
+identityStatus = 200;
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
+assert.equal((await invokeRecall(managedCtx)).content[0].text, exactText);
+await assert.rejects(() => invokeRecall({...managedCtx, sessionManager: {getSessionId: () => "different-session"}}));
+for (const fn of managedHandlers.get("agent_end") || []) await fn({}, managedCtx);
+await assert.rejects(() => invokeRecall(managedCtx));
+managedRecall = false;
+for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
 // Integrate the actual two Jack extensions and exercise Pi's documented
 // transform chaining/handled short-circuit in both input hook orders.
 const bridgeModule = path.join(tempHome, "pi-control-bridge.mjs");

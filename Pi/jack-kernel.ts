@@ -489,11 +489,12 @@ export default async function (pi) {
         required: ["tool_call_id", "sha256"]},
       defaultActive: false,
       async execute(_callId, params, signal, _onUpdate, ctx) {
+        if (providerRefresh) await providerRefresh;
         const selected = recallBinding;
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
         const source = recallReplay;
         if (!selected || selected !== activeRuntimeBinding || !source ||
-            source.binding !== selected || !session || source.session !== session ||
+            source.binding !== outcomeObservationBinding || !session || source.session !== session ||
             String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted) {
           throw new Error("Historical evidence is unavailable for this session. Preserve uncertainty; do not repeat a completed effect.");
         }
@@ -536,6 +537,7 @@ export default async function (pi) {
         activeRuntimeBinding.runtimeId === runtimeId && activeRuntimeBinding.laneId === laneId);
       if (!verifiedSameBinding) activeRuntimeBinding = { root, token, runtimeId, laneId };
       if (!sameObservedRuntime(outcomeObservationBinding, activeRuntimeBinding)) {
+        clearRecallReplay();
         outcomeObservationBinding = activeRuntimeBinding;
       }
       // Optional model metadata must not retire independently reverified authority.
@@ -1017,10 +1019,10 @@ export default async function (pi) {
       }
       return message;
     });
-    if (recallRegistered && recallBinding === activeRuntimeBinding) {
+    if (recallRegistered && recallBinding && recallBinding === activeRuntimeBinding) {
       const incoming = indexReplayRecall(messages);
-      if (!recallReplay || recallReplay.binding !== recallBinding || recallReplay.session !== sessionId) {
-        recallReplay = {binding: recallBinding, session: sessionId, index: incoming};
+      if (!recallReplay || recallReplay.binding !== outcomeObservationBinding || recallReplay.session !== sessionId) {
+        recallReplay = {binding: outcomeObservationBinding, session: sessionId, index: incoming};
       } else {
         // A tool continuation can omit earlier replay. Retain this active
         // task's originally supplied evidence, but never accept substitution.
@@ -1029,9 +1031,10 @@ export default async function (pi) {
           else if (recallReplay.index.get(id) !== content) recallReplay.index.set(id, null);
         }
       }
-    } else {
-      clearRecallReplay();
     }
+    // A transient verification failure must not erase active-task evidence.
+    // Actual recall still requires current verified authority, and a positively
+    // different binding or task/session termination clears these references.
     if (tagged) return { ...payload, messages };
     return undefined;
   });
@@ -1076,9 +1079,11 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
-    if (toolName === REPLAY_RECALL_TOOL && recallRegistered &&
-        (!recallBinding || recallBinding !== activeRuntimeBinding)) {
-      return {block: true, reason: "Historical evidence recall is unavailable for this session."};
+    if (toolName === REPLAY_RECALL_TOOL && recallRegistered) {
+      if (providerRefresh) await providerRefresh;
+      if (!recallBinding || recallBinding !== activeRuntimeBinding) {
+        return {block: true, reason: "Historical evidence recall is unavailable for this session."};
+      }
     }
     if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered &&
         (!metadataBinding || metadataBinding !== activeRuntimeBinding)) {
