@@ -18826,25 +18826,20 @@ class JackQwenKernel:
                             state.resume_id,
                         )
                     else:
-                        # An interrupted optional archive or final publication
-                        # may leave the durable journal committed before the
-                        # request finishes its ordinary retirement. Preserve
-                        # the already-owned frozen evidence in that case.
-                        committed = False
-                        if (record is not None and state.accepted_tool_results is not None
-                                and state.frozen_stage1_answer is not None
-                                and not _one_shot_max_enabled()):
-                            try:
-                                row = _agentic_forensic_journal().get(record.turn_id)
-                                committed = bool(
-                                    row is not None and row["status"] == "complete"
-                                    and row["runtime_id"] == RUNTIME_ID and row["lane_id"] == LANE_ID
-                                    and row["stage1_attempt"] == state.durable_owner_attempt
-                                    and row["a1_sha256"] == _sha256_text(state.frozen_stage1_answer)
-                                )
-                            except (sqlite3.Error, OSError, UnicodeError):
-                                committed = False
-                        await self._retire_pending_tool_resume(state, retain_frozen=committed)
+                        # An interrupted archive or final publication may
+                        # leave the exact owned A1 sealed even if the journal
+                        # is unavailable. Retire execution; do not require a
+                        # successful task commit to retain independent evidence.
+                        # PendingAuthority verifies the local seal and store
+                        # ownership, and the store separately screens retention.
+                        # Recovering committed wire still requires its journal.
+                        retain_frozen = bool(
+                            state.accepted_tool_results is not None
+                            and state.frozen_stage1_history is not None
+                            and state.frozen_stage1_answer is not None
+                            and not _one_shot_max_enabled()
+                        )
+                        await self._retire_pending_tool_resume(state, retain_frozen=retain_frozen)
             elif state is not None and state.in_flight:
                 # Disconnect is not invalidation of accepted tool evidence.
                 # The backend stream is closed before this scope runs; re-arm

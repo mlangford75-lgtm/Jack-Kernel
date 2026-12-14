@@ -1443,4 +1443,50 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
         assert "committed_response" not in evidence2
         with pytest.raises(k.TaskContinuationUnavailable):
             await replacement._consume_pending_tool_resume(messages2)
+
+        # A disconnect after a successful publication but before optional
+        # archive/response delivery finishes must not erase sealed A1 just
+        # because a second, non-authoritative journal read is unavailable.
+        monkeypatch.setattr(journal2, "_event", original_event2)
+        history3 = [{"role": "user", "content": "Inspect a third clock."}]
+        k._agentic_begin_turn(history3, fresh=True)
+        call3 = {**call, "id": "flash-postcommit-interruption"}
+        await replacement._register_stage_tool_resume(
+            stage_key="extended_initial", history=history3, secondary_system="",
+            usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            tools=None, tool_choice="auto", data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call3]}}]})
+        messages3 = [
+            {"role": "user", "content": "Inspect a third clock."},
+            {"role": "assistant", "content": "", "tool_calls": [call3]},
+            {"role": "tool", "tool_call_id": call3["id"], "content": "third verified source"},
+        ]
+        original_get = journal2.get
+
+        def unavailable_get(*args, **kwargs):
+            raise sqlite3.OperationalError("simulated journal read outage")
+
+        async def interrupted_archive(*args, **kwargs):
+            monkeypatch.setattr(journal2, "get", unavailable_get)
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(k, "_archive_agentic_stage1_forensic_async", interrupted_archive)
+        backend3 = Backend()
+        replacement.backend = backend3
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                async for _ in replacement.stream({"messages": messages3, "stream": True}):
+                    pass
+        finally:
+            monkeypatch.setattr(journal2, "get", original_get)
+        assert backend3.calls == 1
+        assert call3["id"] not in replacement._pending_tool_resumes
+        evidence3 = await replacement._recover_interrupted_task_evidence(messages3[:-1])
+        assert evidence3["generation_authority"] is False
+        assert evidence3["frozen_answer"] == "Exact Flash answer"
+        assert evidence3["evidence"][-1]["content"] == "third verified source"
+        assert evidence3["committed_response"].startswith("Exact Flash answer")
+        assert evidence3["client_delivery"] == "unknown"
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await replacement._consume_pending_tool_resume(messages3)
     asyncio.run(run())
