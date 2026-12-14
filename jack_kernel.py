@@ -9475,11 +9475,19 @@ def append_extended_candidate_response(
             _agentic_forensic_freeze(history, candidate)
         else:
             # The journal validates its owner before publishing the encrypted
-            # answer. Do not mutate working history until both writes succeed.
+            # answer. Track the boundary between the two independent writes
+            # so a failed journal publication cannot rearm unfinished Stage 1.
+            scope = _AGENTIC_DELAY_R2_SCOPE.get()
+            def publish_frozen():
+                persist_frozen(history + [entry], candidate)
+                if scope is not None:
+                    scope["frozen_publication_pending"] = True
+
             _agentic_forensic_freeze(
-                history, candidate,
-                before_publish=lambda: persist_frozen(history + [entry], candidate),
+                history, candidate, before_publish=publish_frozen,
             )
+            if scope is not None:
+                scope.pop("frozen_publication_pending", None)
     history.append(entry)
     if AGENTIC_MODE:
         _agentic_turn_status(history, "response_frozen")
@@ -18540,6 +18548,44 @@ class JackQwenKernel:
         scope["settled"] = True
         try:
             state = scope.get("pending_state")
+            if (scope.get("frozen_publication_pending") and state is not None
+                    and state.in_flight and state.frozen_stage1_history is not None
+                    and state.frozen_stage1_answer is not None
+                    and not _one_shot_max_enabled()):
+                # A1 was sealed, but publication of its journal fingerprint
+                # did not return normally. Never retry Stage 1 from this
+                # ambiguous boundary or invent a successful task commit.
+                # If the exact journal commit did land, ordinary frozen
+                # continuation remains available under its existing fence.
+                record = _agentic_forensic_turn(state.history)
+                fingerprint = _sha256_text(state.frozen_stage1_answer)
+                row = None
+                if record is not None:
+                    try:
+                        row = _agentic_forensic_journal().get(record.turn_id)
+                    except (sqlite3.Error, OSError, UnicodeError):
+                        pass
+                corroborated = bool(
+                    record is not None and row is not None
+                    and row["runtime_id"] == RUNTIME_ID and row["lane_id"] == LANE_ID
+                    and row["request_sha256"] == record.user_request.sha256
+                    and row["stage1_attempt"] == record.stage1_attempt_id
+                    and (state.durable_owner_attempt is None
+                         or row["stage1_attempt"] == state.durable_owner_attempt)
+                    and row["status"] == "stage1_frozen"
+                    and row["stage2_attempt"] is None
+                    and row["a1_sha256"] == fingerprint
+                )
+                # Do not let generic forensic close write a contradictory
+                # shared disposition, including after ownership transfer.
+                _AGENTIC_ACTIVE_TURN.set(None)
+                if corroborated:
+                    record.status = "response_frozen"
+                    record.frozen_a1_sha256 = fingerprint
+                    await self._rearm_pending_tool_resume(state)
+                else:
+                    await self._retire_pending_tool_resume(state, retain_frozen=True)
+                return
             if scope.get("stage1_frozen"):
                 _agentic_retire_consumed_one_hop(scope.get("bridge_messages", []))
                 # Do not mutate sealed pending history. The working history
