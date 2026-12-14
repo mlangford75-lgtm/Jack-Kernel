@@ -16597,6 +16597,12 @@ class JackQwenKernel:
             if frozen is not None:
                 result["frozen_answer"] = frozen
                 result["recorded_frozen_usage"] = material["frozen_stage1_usage"]
+            terminal = material.get("terminal_answer")
+            if material["_evidence_disposition"] == "retired_native_terminal" and terminal is not None:
+                result["terminal_answer"] = terminal["content"]
+                result["terminal_finish_reason"] = terminal["finish_reason"]
+                result["recorded_terminal_usage"] = terminal["usage"]
+                result["client_delivery"] = "unknown"
             if material["_evidence_disposition"] == "retired_successor_published":
                 result["successor_delivery"] = "unknown"
                 result["successor_execution"] = "unknown"
@@ -17028,9 +17034,13 @@ class JackQwenKernel:
 
     async def _retire_pending_tool_resume(
         self, state: PendingToolResume, *, retain_frozen: bool = False,
+        terminal_answer: Optional[Dict[str, Any]] = None,
     ) -> None:
         async with self._pending_tool_resume_lock:
-            for call_id in self._pending_authority.retire(state, retain_frozen=retain_frozen):
+            options = {"retain_frozen": retain_frozen}
+            if terminal_answer is not None:
+                options["terminal_answer"] = terminal_answer
+            for call_id in self._pending_authority.retire(state, **options):
                 if self._pending_tool_resumes.get(call_id) is state:
                     self._pending_tool_resumes.pop(call_id, None)
             state.in_flight = False
@@ -17702,7 +17712,6 @@ class JackQwenKernel:
                 )
                 await self._retire_pending_tool_resume(state)
                 return successor
-        await self._retire_pending_tool_resume(state)
         choice = (stage.get("choices") or [{}])[0] or {}
         msg = choice.get("message") or {}
         reasoning = (
@@ -17713,6 +17722,16 @@ class JackQwenKernel:
         if _JSON_OBJECT_OUTPUT.get() and choice.get("finish_reason") not in {
                 "stop", "length", "max_tokens", "max_output_tokens", "content_filter"}:
             raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+        if choice.get("finish_reason") == "stop" and _native_json_object_compatible():
+            _require_json_object_output(content)
+            if isinstance(content, str) and content.strip():
+                await self._retire_pending_tool_resume(state, terminal_answer={
+                    "content": content, "finish_reason": "stop", "usage": normalize_usage(dict(usage)),
+                })
+            else:
+                await self._retire_pending_tool_resume(state)
+        else:
+            await self._retire_pending_tool_resume(state)
         return KernelResult(
             content=content,
             tool_calls=None,
@@ -19790,8 +19809,6 @@ class JackQwenKernel:
                         yield event({"reasoning_content": "\n[ULTRA — RE-VERIFY AND REALIGN]\n"})
                         continue
 
-                    if pending_state is not None and resume_stage_key == "thesis":
-                        await self._retire_pending_tool_resume(pending_state)
                     choice = (native_result.get("choices") or [{}])[0] or {}
                     if structured_parts is not None:
                         finish = choice.get("finish_reason")
@@ -19799,6 +19816,16 @@ class JackQwenKernel:
                             _require_json_object_output("".join(structured_parts))
                         elif finish not in {"length", "max_tokens", "max_output_tokens", "content_filter"}:
                             raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+                    if pending_state is not None and resume_stage_key == "thesis":
+                        content = ("".join(structured_parts) if structured_parts is not None
+                                   else (choice.get("message") or {}).get("content"))
+                        if (choice.get("finish_reason") == "stop" and _native_json_object_compatible()
+                                and isinstance(content, str) and content.strip()):
+                            await self._retire_pending_tool_resume(pending_state, terminal_answer={
+                                "content": content, "finish_reason": "stop", "usage": normalize_usage(dict(usage)),
+                            })
+                        else:
+                            await self._retire_pending_tool_resume(pending_state)
                     yield event({}, str(choice.get("finish_reason") or "stop"))
                     yield usage_event(usage_delta(usage, response_usage_baseline))
                     yield b"data: [DONE]\n\n"
