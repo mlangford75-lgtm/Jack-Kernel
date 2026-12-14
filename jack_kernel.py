@@ -12452,9 +12452,9 @@ class OpenAICompatibleBackend:
         unencoded_payload = payload
         if meter is not None:
             meter.require_receiving_accounting()
-            if meter.requires_preserved_controls():
-                # The optional auxiliary endpoint has not established these
-                # exact accounting controls. Use the qualified primary path.
+            if meter.requires_primary_route():
+                # An optional cache route cannot override independently
+                # qualified accounting, including the first dispatch.
                 url = primary_url
             if url == primary_url:
                 payload = await meter.prepare_request(payload, messages)
@@ -12490,6 +12490,8 @@ class OpenAICompatibleBackend:
             LOG.warning("Optional auxiliary cache endpoint unavailable; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
+            if meter is not None:
+                current_payload = await meter.prepare_request(unencoded_payload, messages)
             response = await post_primary_or_retry(current_payload)
         except Exception as exc:
             raise HTTPException(
@@ -12504,6 +12506,8 @@ class OpenAICompatibleBackend:
             LOG.warning("Optional auxiliary cache endpoint rejected access; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
+            if meter is not None:
+                current_payload = await meter.prepare_request(unencoded_payload, messages)
             response = await post_primary_or_retry(current_payload)
         # At most one removal per optional field; preserve every other
         # request field, including nonzero configured sampling parameters.
@@ -12610,9 +12614,9 @@ class OpenAICompatibleBackend:
         unencoded_payload = payload
         if meter is not None:
             meter.require_receiving_accounting()
-            if meter.requires_preserved_controls():
-                # The optional auxiliary endpoint has not established these
-                # exact accounting controls. Use the qualified primary path.
+            if meter.requires_primary_route():
+                # An optional cache route cannot override independently
+                # qualified accounting, including the first dispatch.
                 url = primary_url
             if url == primary_url:
                 payload = await meter.prepare_request(payload, messages)
@@ -12642,6 +12646,8 @@ class OpenAICompatibleBackend:
             LOG.warning("Optional auxiliary cache endpoint unavailable; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
+            if meter is not None:
+                current_payload = await meter.prepare_request(unencoded_payload, messages)
             response = await send_stream(current_payload)
         if (cache_decision.alternate_endpoint and url != primary_url and
                 (response.status_code == 404 or
@@ -12650,6 +12656,8 @@ class OpenAICompatibleBackend:
             LOG.warning("Optional auxiliary cache endpoint rejected access; falling back to primary backend")
             self._cache_router.disable_unavailable_aux()
             url = primary_url
+            if meter is not None:
+                current_payload = await meter.prepare_request(unencoded_payload, messages)
             response = await send_stream(current_payload)
         # Use the same field-specific, bounded compatibility rules as chat.
         # A removed stream_options field affects usage reporting, not SSE.
@@ -13078,6 +13086,16 @@ class GenerationBudgetMonitor:
         self.output_limit = status["output_limit"]
         self.adaptive = status["adaptive"]
         self.logical_limit = status["logical_sequence_limit"] or 0
+
+    def requires_primary_route(self) -> bool:
+        """Cache preference cannot override qualified inference accounting.
+
+        The optional endpoint is not covered by primary measurement/encoding
+        authority. Do not spend a qualified operation's allowance there,
+        even on its first attempt. Conventional operations remain eligible
+        for the existing operator-configured cache optimization.
+        """
+        return self._controls is not None or self.requires_preserved_controls()
 
     def requires_preserved_controls(self) -> bool:
         # Conventional fallback is valid before extended consumption. A

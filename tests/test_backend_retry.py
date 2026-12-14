@@ -245,6 +245,18 @@ def test_audit_auxiliary_auth_rejection_falls_back_without_leaking_credentials(m
             decision = SimpleNamespace(base_url=aux, primary_base_url=primary, alternate_endpoint=True)
             monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (dict(payload), decision))
             args = dict(messages=payload["messages"], secondary_system="", profile=m.STAGES["extended_initial"])
+            meter = m.GenerationBudgetMonitor()
+            meter.begin("extended_initial", True)
+            # No qualified controls: ordinary auxiliary fallback is allowed.
+            token = m._DYNAMIC_REASONING_TURN.set(meter)
+            preparations = []
+            prepare = meter.prepare_request
+
+            async def tracked_prepare(wire, history):
+                preparations.append((json.loads(json.dumps(wire)), history))
+                return await prepare(wire, history)
+
+            monkeypatch.setattr(meter, "prepare_request", tracked_prepare)
             try:
                 if streamed:
                     assert [chunk async for chunk in backend.chat_stream(**args)]
@@ -257,7 +269,34 @@ def test_audit_auxiliary_auth_rejection_falls_back_without_leaking_credentials(m
                 assert seen[1].headers["authorization"] == "Bearer synthetic"
                 assert seen[1].headers["x-secret"] == "synthetic"
                 assert json.loads(seen[0].content) == json.loads(seen[1].content) == payload
+                assert preparations == [(payload, args["messages"])]
+                # First dispatch with qualified primary controls must not use
+                # an auxiliary endpoint whose accounting is unqualified.
+                seen.clear()
+                preparations.clear()
+                meter.context = 8192
+                meter.reasoning_limit = 300
+                meter.output_limit = 400
+                async def measure(wire, stage, history, nominal):
+                    assert wire == payload
+                    assert history is args["messages"]
+                    return m.RequestMeasurement(100, 1, 1)
+                def encode(wire, budget):
+                    return dict(wire, test_reasoning=budget.reasoning, test_output=budget.output)
+                meter._controls = SimpleNamespace(measure=measure, encode=encode)
+                ledger = meter.accounting
+                if streamed:
+                    assert [chunk async for chunk in backend.chat_stream(**args)]
+                else:
+                    assert (await backend.chat(**args))["choices"][0]["message"]["content"] == "ok"
+                assert len(seen) == 1 and seen[0].url.host != "aux.invalid"
+                wire = json.loads(seen[0].content)
+                assert wire["test_reasoning"] == 300 and wire["test_output"] == 400
+                assert wire["messages"] == payload["messages"]
+                assert preparations == [(payload, args["messages"])]
+                assert meter.accounting is ledger
             finally:
+                m._DYNAMIC_REASONING_TURN.reset(token)
                 await backend.close()
     asyncio.run(run())
 
