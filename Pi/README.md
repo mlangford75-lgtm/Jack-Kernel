@@ -123,6 +123,8 @@ The final accepted bridge clears `controlRun` and `activeRun` **before** emittin
 
 This is a correctness repair discovered during live cancellation acceptance; it does not change the architecture or narrow valid behavior.
 
+Physical settlement is not itself proof of successful completion. Explicit incomplete assistant terminals, a reported abort, an unfinished final tool continuation, or settlement without an observed assistant result use the existing failed task disposition, preserving the exact available `final` result and permitting the next task after settlement. A successful later assistant result can still recover an earlier transient assistant failure. A bridge completion is a reported run outcome, not independent verification of the user's requested external effects.
+
 ### Cancellation
 
 Cancellation is best-effort and becomes visible immediately. Physical settlement is distinct. Until the cancelled control run reaches `agent_settled`, a new controlled task is rejected. A queued cancelled private marker is swallowed at the exact input boundary rather than beginning model cognition.

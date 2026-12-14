@@ -142,6 +142,48 @@ try {
   assert.equal(status.error, undefined);
   assert.equal(status.final?.content, "retry recovered");
 
+  // Physical settlement and answer completion are separate. A known
+  // incomplete response must not become success, but useful partial
+  // content remains accessible and the settled worker can accept new work.
+  for (const scenario of [
+    {message: {role: "assistant", content: "partial answer", stopReason: "length"},
+     settlement: {}, error: /incomplete: length/},
+    {message: {role: "assistant", content: "useful incomplete handoff", stopReason: "operational_incomplete"},
+     settlement: {}, error: /incomplete: operational_incomplete/},
+    {message: {role: "assistant", content: "partial", stopReason: "aborted"},
+     settlement: {}, error: /incomplete: aborted/},
+    {message: {role: "assistant", content: "tool proposal", stopReason: "toolUse"},
+     settlement: {}, error: /unfinished tool continuation/},
+    {message: {role: "assistant", content: "prior answer", stopReason: "stop"},
+     settlement: {aborted: true}, error: /controlled run was aborted/},
+    {message: null, settlement: {}, error: /without an observed assistant result/},
+    {message: {role: "assistant", content: "new independent task done", stopReason: "stop"},
+     settlement: {}, error: null},
+  ]) {
+    const reply = await fetch(`http://127.0.0.1:${port}/v1/tasks`, {
+      method: "POST", headers, body: JSON.stringify({prompt: "Exercise terminal settlement"}),
+    });
+    assert.equal(reply.status, 202);
+    const task = await reply.json();
+    const nextInput = await emit("input", {text: sent.at(-1).content, source: "extension"});
+    assert.equal(nextInput.action, "transform");
+    idle = false;
+    await emit("before_agent_start", {prompt: nextInput.text});
+    await emit("agent_start", {});
+    if (scenario.message) await emit("message_end", {message: scenario.message});
+    await emit("agent_end", {messages: []});
+    idle = true;
+    await emit("agent_settled", scenario.settlement);
+    const terminal = await (await fetch(`http://127.0.0.1:${port}/v1/status`, {headers})).json();
+    assert.equal(terminal.id, task.id);
+    assert.equal(terminal.status, scenario.error ? "failed" : "completed");
+    assert.equal(terminal.runOpen, false);
+    assert.ok(terminal.settledAt);
+    assert.deepEqual(terminal.final, scenario.message);
+    if (scenario.error) assert.match(terminal.error, scenario.error);
+    else assert.equal(terminal.error, undefined);
+  }
+
   console.log("PI CONTROL BRIDGE RETRY RECOVERY: PASS");
 } finally {
   await emit("session_shutdown", { reason: "test-complete" });

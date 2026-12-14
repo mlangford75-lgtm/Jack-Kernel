@@ -175,7 +175,24 @@ function assistantFailure(message) {
   if (message.errorMessage) return String(message.errorMessage);
   if (message.error) return typeof message.error === "string" ? message.error : JSON.stringify(message.error);
   if (message.stopReason === "error") return "assistant generation failed";
+  if (["length", "max_tokens", "max_output_tokens", "content_filter",
+       "operational_incomplete", "aborted"].includes(message.stopReason)) {
+    return "assistant generation incomplete: " + message.stopReason;
+  }
   return null;
+}
+
+function settledAssistantFailure(task, event) {
+  // Settlement proves the controlled run is closed, not that its last
+  // assistant response completed. Retain any observed answer/proposal in
+  // task.final for the supervisor; never invent successful completion.
+  if (task.error) return task.error;
+  if (event?.aborted === true) return "Pi reported that the controlled run was aborted";
+  if (!task.final) return "Pi settled without an observed assistant result";
+  if (["toolUse", "tool_calls", "function_call"].includes(task.final.stopReason)) {
+    return "Pi settled with an unfinished tool continuation";
+  }
+  return assistantFailure(task.final);
 }
 
 export default async function (pi) {
@@ -738,8 +755,9 @@ export default async function (pi) {
       if (controlledTask.status === "cancelled") {
         emitTask(settledRun);
       } else if (["running", "settling"].includes(controlledTask.status)) {
-        if (controlledTask.error) {
-          finishTask("failed", controlledTask.error);
+        const failure = settledAssistantFailure(controlledTask, event);
+        if (failure) {
+          finishTask("failed", failure);
         } else {
           finishTask("completed");
         }
