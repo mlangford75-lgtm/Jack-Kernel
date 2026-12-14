@@ -4,16 +4,16 @@ This is the active engineering governance section for Jack Kernel, not the histo
 
 Start with the permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOPHY.md). It applies to every branch, agent, contributor and build program. It must never be removed during build closure or documentation cleanup.
 
-## Current program — Omni v1.3, Priority 0
+## Current program — Omni v1.4, Priority 0
 
-**Binding owner directive (December 13, 2026):** Architectural Resilience and Proportional Enforcement is mandatory, highest-priority and release-blocking. Correct the failures discovered from unavailable vision onward before unrelated development or Inspector live qualification. The owner-directed [Omni v1.3 governing text edition](Jack_Kernel_Omni_Whitepaper_v1.3.md) is the current governing revision. It preserves v1.2 Priority 0 and all prior obligations while clarifying model-independent task continuity: Jack owns authenticated tasks and effects; model-specific identity is for inference provenance, capability and accounting, not task authority. Read v1.3 and its corrective audit before implementation or qualification. The v1.2 original formatted PDF remains pending publication; v1.3 is a revised text edition, not a new formatted PDF. This index is not a replacement whitepaper.
+**Binding owner directive (December 13, 2026):** Architectural Resilience and Proportional Enforcement is mandatory, highest-priority and release-blocking. Correct the failures discovered from unavailable vision onward before unrelated development or Inspector live qualification. The owner-directed [Omni v1.4 governing text edition](Jack_Kernel_Omni_Whitepaper_v1.4.md) is the current governing revision. It adds mandatory Universal Operational Stall Awareness, role-aware ACG and authenticated Incomplete-Handoff Continuity (R13-25–27), without removing any earlier work. It preserves v1.2 Priority 0 and all prior obligations while clarifying model-independent task continuity: Jack owns authenticated tasks and effects; model-specific identity is for inference provenance, capability and accounting, not task authority. Read v1.4, including its complete retained v1.3 body and corrective audit, before implementation or qualification. The v1.2 original formatted PDF remains pending publication; v1.4 is a revised text edition, not a new formatted PDF. This index is not a replacement whitepaper.
 
 | Package | Priority 0 requirements |
 | --- | --- |
 | A — Universal protocol resilience | R01 unavailable vision; R02 completion-reason semantics; R03 structured outputs and sequential tool restrictions; R04 restricted Responses tool catalogs |
 | B — Accurate command authority | R05 command-specific operand interpretation |
-| C — Durable task continuity | R06 model-independent task continuity, receiving inference qualification and model rediscovery; R07 orphaned tool evidence and restart continuity |
-| D — Proportional cognitive recovery | R08 Architect handoff; R09 tools-off stage recovery; R10 empty and incomplete generation; R11 tool-free Debugger |
+| C — Durable task continuity | R06 model-independent task continuity, receiving inference qualification and model rediscovery; R07 orphaned tool evidence and restart continuity; R13-27 authenticated incomplete-handoff continuity |
+| D — Proportional cognitive recovery | R08 Architect handoff; R09 tools-off stage recovery; R10 empty and incomplete generation; R11 tool-free Debugger; R13-25 operational stall awareness; R13-26 role-aware ACG |
 | E — Security configuration resilience | R12 short-credential/Canary collision resolution without weakening DLP |
 | System-wide closure | [R13 failure-path audit register](Omni_R13_Failure_Path_Register.md): inventory all fatal termination, discarded work, rejected continuations and capability restrictions; justify or correct each with evidence |
 
@@ -23,12 +23,15 @@ Start with the permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOP
 
 | Governing document | Scope | State |
 | --- | --- | --- |
-| [Jack Kernel Omni v1.2 — full text edition](Jack_Kernel_Omni_Whitepaper_v1.2.md) | Original 33-page P0 program; retained source and evidence | Superseded by v1.3; obligations remain binding as clarified |
+| [Jack Kernel Omni v1.3 — full text edition](Jack_Kernel_Omni_Whitepaper_v1.3.md) | Model-independent task continuity, original Priority 0 and corrective audit | Superseded by v1.4; entire text and all unfinished obligations retained |
+| [Jack Kernel Omni v1.2 — full text edition](Jack_Kernel_Omni_Whitepaper_v1.2.md) | Original 33-page P0 program; retained source and evidence | Superseded by v1.3 and v1.4; obligations remain binding as clarified |
 | [Jack Kernel Omni v1.1 — full text edition](Jack_Kernel_Omni_Whitepaper_v1.1.md) | Unified completion and release program; PR #188; SCI, PCA, BCI, ACG, K8, 15 backend families and all five harness families | Active; implementation and qualification outstanding |
 
 The full 25-page Omni v1.1 text is reproduced from the December 13, 2026 PDF. The PDF is the original formatted source; its binary is pending upload to this directory as `Jack_Kernel_Omni_Whitepaper_v1.1.pdf`. Source PDF SHA-256: `1508b86aba99955bf7596ef3601a7816e1d4654a1e3a14f21f33bbe7197c7288` (364,405 bytes). The text edition does not replace the source's visual formatting.
 
-Current deterministic candidate reference: [f22a5696](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/f22a56962eb8184b53d9aec91bf26ba2cfae92cd), [1,344 passed, 0 failed](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49169641124). The v1.3 model-independence corrective audit remains OPEN. Green CI does not establish live qualification.
+Current source deterministic reference: [bb332b46](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/bb332b465f1acd453e0d6f8c2f7d31ee81ecc13d), [1,370 passed, 0 failed, 2 warnings, 72.75 s](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49233306113). R13-25–27 are new OPEN implementation obligations, not qualified by that run. Combined security and live qualification remain outstanding.
+
+Historical deterministic candidate reference: [f22a5696](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/f22a56962eb8184b53d9aec91bf26ba2cfae92cd), [1,344 passed, 0 failed](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49169641124). The v1.3 model-independence corrective audit remains OPEN. Green CI does not establish live qualification.
 
 Earlier candidate reference: [c41e4d7e](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/c41e4d7e11246086057695e6db5916e365aa4974), 1,254 passing regression tests, six successful specialized workflows, two skipped audit workflows. This is a dated experimental baseline, not the current Main release and not live backend/harness qualification.
 
