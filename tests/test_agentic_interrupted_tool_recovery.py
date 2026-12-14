@@ -1263,4 +1263,16 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
         assert b"Exact Flash answer" not in path.read_bytes()
         with pytest.raises(k.TaskContinuationUnavailable):
             await replacement._consume_pending_tool_resume(messages)
+        # The successful host commit retires execution before sending the
+        # wire answer. A lost response acknowledgement must not erase A1.
+        evidence = await replacement._recover_interrupted_task_evidence(messages[:-1])
+        assert evidence["disposition"] == "retired_frozen_answer"
+        assert evidence["generation_authority"] is False
+        assert evidence["frozen_answer"] == "Exact Flash answer"
+        assert evidence["evidence"][-1]["content"] == "verified file contents"
+        with pytest.raises(k.TaskContinuationUnavailable):
+            await replacement._recover_interrupted_task_evidence(
+                [{**messages[0], "content": "Different task"}, messages[1]])
+        assert backend.calls == 1
+        assert "flash-frozen-retry" not in replacement._pending_tool_resumes
     asyncio.run(run())

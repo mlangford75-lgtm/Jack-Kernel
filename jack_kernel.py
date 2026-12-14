@@ -16544,6 +16544,7 @@ class JackQwenKernel:
                 frozen = None
             result = {
                 "status": "evidence_only", "task_sha256": target.sha256,
+                "disposition": material["_evidence_disposition"],
                 "stage": material["stage"], "generation_authority": False,
                 "interrupted_consumption_known": False,
                 "recorded_usage_before_interruption": material["usage"],
@@ -16977,9 +16978,11 @@ class JackQwenKernel:
                 history.append(notice)
         return history
 
-    async def _retire_pending_tool_resume(self, state: PendingToolResume) -> None:
+    async def _retire_pending_tool_resume(
+        self, state: PendingToolResume, *, retain_frozen: bool = False,
+    ) -> None:
         async with self._pending_tool_resume_lock:
-            for call_id in self._pending_authority.retire(state):
+            for call_id in self._pending_authority.retire(state, retain_frozen=retain_frozen):
                 if self._pending_tool_resumes.get(call_id) is state:
                     self._pending_tool_resumes.pop(call_id, None)
             state.in_flight = False
@@ -17584,7 +17587,7 @@ class JackQwenKernel:
                     scope["stage1_frozen"] = True
             if AGENTIC_FLASH_MODE:
                 completed = await self._complete_flash_stage1(history, usage, frozen_stage1_answer)
-                await self._retire_pending_tool_resume(state)
+                await self._retire_pending_tool_resume(state, retain_frozen=True)
                 return completed
             try:
                 xml_stage = await self._run_stage(
@@ -17624,7 +17627,7 @@ class JackQwenKernel:
                     history, usage, frozen_stage1_answer, detail,
                     capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
                 )
-            await self._retire_pending_tool_resume(state)
+            await self._retire_pending_tool_resume(state, retain_frozen=True)
             return completed
 
         if ULTRA_REVIEW_MODE and not _ultra_review_pending(history):
@@ -19092,7 +19095,7 @@ class JackQwenKernel:
                                 capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
                             )
                             if pending_state is not None:
-                                await self._retire_pending_tool_resume(pending_state)
+                                await self._retire_pending_tool_resume(pending_state, retain_frozen=True)
                             yield event({"reasoning_content": "\n" + (degraded.reasoning_content or "") + "\n"})
                             yield event({"content": degraded.content or ""})
                             yield event({}, "stop")
@@ -19188,7 +19191,7 @@ class JackQwenKernel:
                         )
                         yield event({"reasoning_content": "\n" + (completed.reasoning_content or "") + "\n"})
                     if pending_state is not None:
-                        await self._retire_pending_tool_resume(pending_state)
+                        await self._retire_pending_tool_resume(pending_state, retain_frozen=True)
                     yield event({"content": completed.content or ""})
                     yield event({}, "stop")
                     yield usage_event(usage_delta(usage, response_usage_baseline))
@@ -19282,7 +19285,7 @@ class JackQwenKernel:
                         capacity_notice=exc.message if isinstance(exc, GenerationBudgetExceeded) else None,
                     )
                     if pending_state is not None:
-                        await self._retire_pending_tool_resume(pending_state)
+                        await self._retire_pending_tool_resume(pending_state, retain_frozen=True)
                     yield event({"reasoning_content": "\n" + (degraded.reasoning_content or "") + "\n"})
                     yield event({"content": degraded.content or ""})
                     yield event({}, "stop")
@@ -19290,7 +19293,7 @@ class JackQwenKernel:
                     yield b"data: [DONE]\n\n"
                     return
                 if pending_state is not None:
-                    await self._retire_pending_tool_resume(pending_state)
+                    await self._retire_pending_tool_resume(pending_state, retain_frozen=True)
                 if not AGENTIC_FLASH_MODE:
                     yield event({"reasoning_content": "\n[END AGENTIC STAGE 2 — MEMORY COMPLETE; A1 COMMIT]\n"})
                 yield event({"content": committed_output})

@@ -153,7 +153,7 @@ class DurablePendingStore:
         """A different boot identifier is not evidence of process death."""
         state = record.get("state")
         pid = record.get("pid")
-        return bool(record["status"] == "claimed"
+        return bool(record["status"] in {"claimed", "frozen"}
                     and record["boot"] != self._boot
                     and record.get("host") == self._host
                     and type(pid) is int and pid > 0 and pid != os.getpid()
@@ -164,7 +164,8 @@ class DurablePendingStore:
     def _abrupt_conventional_retry(self, record):
         # Legacy/bounded attempts and retrospective work cannot grant
         # automatic restart inference, even when evidence is recoverable.
-        return bool(self._interrupted_owner_absent(record)
+        return bool(record["status"] == "claimed"
+                    and self._interrupted_owner_absent(record)
                     and record.get("dispatch_class") == "conventional_unmetered"
                     and record["state"]["frozen_stage1_history"] is None)
 
@@ -214,7 +215,8 @@ class DurablePendingStore:
     def _open(self, resume, sealed):
         record = json.loads(self._cipher.decrypt(sealed))
         if (record["scope"] != self._scope or record["resume"] != resume
-                or record["status"] not in {"awaiting", "accepted", "claimed", "frozen", "retired", "interrupted"}):
+                or record["status"] not in {"awaiting", "accepted", "claimed", "frozen",
+                                            "retired", "retired_evidence", "interrupted"}):
             raise ValueError("durable owner or state mismatch")
         _ids(tuple(record["expected"]))
         _ids(tuple(record["withheld"]))
@@ -314,18 +316,21 @@ class DurablePendingStore:
             record = self._exact_record(db, ids)
             if record is None:
                 return None
-            if not self._interrupted_owner_absent(record):
+            retired = record["status"] == "retired_evidence"
+            if not retired and not self._interrupted_owner_absent(record):
                 raise ValueError("interrupted evidence unavailable")
             state = record["state"]
-            if not self._permits(state):
+            if (state is None or state["results"] is None or not self._permits(state)):
                 raise ValueError("interrupted evidence unavailable")
             # Return only the material needed for host corroboration and
             # evidence projection. Deliberately omit all resume/accounting
             # controls, system framing, tool catalog and ownership fields.
-            return {field: state[field] for field in (
+            return {**{field: state[field] for field in (
                 "history", "calls", "results", "stage", "usage",
                 "frozen_stage1_answer", "frozen_stage1_history",
-                "frozen_stage1_usage")}
+                "frozen_stage1_usage")},
+                "_evidence_disposition": ("retired_frozen_answer" if retired
+                                          else "interrupted_owner_absent")}
 
 
     def claim(self, resume, material, *, new_accept, transfer_from=None):
@@ -460,7 +465,7 @@ class DurablePendingStore:
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
 
-    def mark(self, resume, status):
+    def mark(self, resume, status, *, retain_frozen=False):
         with self._transaction() as db:
             row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
                              (resume,)).fetchone()
@@ -476,8 +481,22 @@ class DurablePendingStore:
                 raise ValueError("durable suspension ownership changed")
             if status == "interrupted" and record["status"] != "awaiting":
                 raise ValueError("durable suspension already accepted")
-            record["status"] = status
-            record["state"] = None
+            # Only an explicit answer-completion retirement may retain the
+            # already sealed A1. Generic retirement (expiry, authority loss,
+            # successor handoff) never grants a new retention entitlement.
+            if status == "retired" and record["status"] == "retired_evidence":
+                return
+            state = record["state"]
+            if (status == "retired" and retain_frozen
+                    and record["status"] in {"claimed", "frozen"}
+                    and state is not None and state["results"] is not None
+                    and state.get("frozen_stage1_answer")
+                    and state.get("frozen_stage1_history")
+                    and self._permits(state)):
+                record["status"] = "retired_evidence"
+            else:
+                record["status"] = status
+                record["state"] = None
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
 
@@ -743,12 +762,14 @@ class PendingAuthority:
                 _LOG.warning("Expired durable tool checkpoint cleanup deferred; execution authority withdrawn")
         return expired
 
-    def retire(self, state):
+    def retire(self, state, *, retain_frozen=False):
         self._verify_index()
         entry = self._entries.get(id(state))
         if entry is not None and entry.state is state:
             if entry.durable:
-                self._durable.mark(entry.resume_id, "retired")
+                if retain_frozen:
+                    self.verify(state)
+                self._durable.mark(entry.resume_id, "retired", retain_frozen=retain_frozen)
             self._replace_index({key: value for key, value in self._entries.items()
                                  if key != id(state)})
             self._invalid.discard(id(state))

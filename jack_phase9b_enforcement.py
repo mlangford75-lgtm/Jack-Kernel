@@ -60,7 +60,7 @@ def _http_authority_scopes(scope: Any) -> tuple[str, ...]:
         # Both depend on authenticated Pi transport, not just observation.
         return ("orchestration", "authority")
     if method == "POST" and path in (
-        "/v1/chat/completions", "/v1/responses",
+        "/v1/chat/completions", "/v1/responses", "/jack/recovery/evidence",
     ):
         # Model result is permitted only after the protected tool-release
         # gate has separately verified executor authority for tool calls.
@@ -261,6 +261,7 @@ def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
         ("/health", "GET"): "health",
         ("/v1/models", "GET"): "models",
         ("/api/v1/models", "GET"): "backend-models",
+        ("/jack/recovery/evidence", "POST"): "recovery-evidence",
     }
     secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
     required.update(extended if secured else {
@@ -583,7 +584,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
 
     for label, route in _selected_required_routes(jk):
         scope = ("model" if label in ("chat", "responses", "tool-evidence",
-                                      "health", "models", "backend-models") else
+                                      "health", "models", "backend-models", "recovery-evidence") else
                  "executor" if label == "executor" else "orchestration")
         for attribute in ("endpoint", "app"):
             guard.register(name=f"route-{label}-{attribute}",
@@ -686,11 +687,17 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         if getattr(jk.KERNEL._pending_authority, "_durable", None) is not None:
             guard.register_holder(name="pending-durable-holder", owner=jk.KERNEL._pending_authority,
                                   attribute="_durable", scope="authority")
-            for method in ("publish", "load", "mark", "_seal", "_open", "_transaction", "_locator"):
+            for method in ("publish", "load", "load_interrupted_evidence", "_exact_record",
+                           "_interrupted_owner_absent", "_abrupt_conventional_retry",
+                           "mark", "_seal", "_open", "_transaction", "_locator"):
                 guard.register(name="pending-durable-" + method, owner=dynamic.DurablePendingStore,
                                attribute=method, scope="authority")
             guard.register(name="pending-durable-restore", owner=jk.KERNEL,
                            attribute="_restore_durable_tool_resume", scope="model")
+            guard.register(name="pending-durable-evidence", owner=jk.KERNEL,
+                           attribute="_recover_interrupted_task_evidence", scope="model")
+            guard.register(name="pending-durable-corroboration", owner=jk.KERNEL,
+                           attribute="_corroborate_durable_frontier", scope="model")
         for name, owner, attr in (
             ("canary-pattern-class", evidence, "CanaryPattern"),
             ("canary-set-class", evidence, "DeterministicCanarySet"),
