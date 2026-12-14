@@ -691,25 +691,48 @@ export default async function (pi) {
 
   // Universal Jack lifecycle protocol; Pi is one best-effort reporting adapter.
   // Never delay tool execution, alter its outcome, or infer failure from silence.
-  const lifecycleProgressAt = new Map();
+  // Retain positive START ownership in the existing bounded observation
+  // cache, including after END, so late/duplicate reports cannot be
+  // relabeled under a replacement runtime binding.
+  const lifecycleCallObservations = new Map();
   const lifecycleInFlight = new Set();
   const LIFECYCLE_MAX_IN_FLIGHT_REPORTS = 24;
+  function lifecycleCallKey(owner, callId) {
+    return JSON.stringify([owner, callId]);
+  }
   function reportToolLifecycle(event, ctx, kind) {
     const binding = activeRuntimeBinding;
     if (!binding || String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const owner = String(ctx?.sessionManager?.getSessionId?.() || "");
     const callId = String(event?.toolCallId || "");
     if (!owner || !callId) return;
-    const key = owner + ":" + callId;
+    const key = lifecycleCallKey(owner, callId);
     const now = Date.now();
-    if (kind === "PROGRESS") {
-      if (now - (lifecycleProgressAt.get(key) || 0) < 5000) return;
-      lifecycleProgressAt.set(key, now);
-      if (lifecycleProgressAt.size > 512) {
-        lifecycleProgressAt.delete(lifecycleProgressAt.keys().next().value);
+    let observation = lifecycleCallObservations.get(key);
+    if (kind === "START") {
+      observation = { binding, progressAt: 0 };
+      lifecycleCallObservations.delete(key);
+      lifecycleCallObservations.set(key, observation);
+    } else {
+      // Do not send old execution telemetry to a replacement runtime or
+      // reuse the old runtime's credentials. Native result delivery is
+      // independent and remains available to the harness.
+      if (observation?.binding && observation.binding !== binding) return;
+      if (kind === "PROGRESS") {
+        if (now - (observation?.progressAt || 0) < 5000) return;
+        if (!observation) {
+          // Progress alone does not prove START ownership.
+          observation = { binding: null, progressAt: 0 };
+          lifecycleCallObservations.set(key, observation);
+        }
+        observation.progressAt = now;
+      } else if (kind === "END" && observation) {
+        if (observation.binding) observation.progressAt = 0;
+        else lifecycleCallObservations.delete(key);
       }
-    } else if (kind === "END") {
-      lifecycleProgressAt.delete(key);
+    }
+    if (lifecycleCallObservations.size > 512) {
+      lifecycleCallObservations.delete(lifecycleCallObservations.keys().next().value);
     }
     if (lifecycleInFlight.size >= LIFECYCLE_MAX_IN_FLIGHT_REPORTS) return;
     const observed = kind === "END"
@@ -782,6 +805,13 @@ export default async function (pi) {
     const callId = String(event?.toolCallId || "");
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
     if (!callId || !sessionId) return;
+    const observedStart = lifecycleCallObservations.get(lifecycleCallKey(sessionId, callId));
+    if (observedStart?.binding && observedStart.binding !== activeRuntimeBinding) {
+      // An observed old START is not an outcome for the new binding.
+      // Do not enrich the next provider request with stale outcome flags
+      // or live media. The native result itself is not suppressed.
+      return;
+    }
     if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== activeRuntimeBinding) {
       failedToolCalls.clear();
       successfulToolCalls.clear();

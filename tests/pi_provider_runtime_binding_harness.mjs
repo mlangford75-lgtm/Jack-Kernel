@@ -302,6 +302,15 @@ assert.equal((handlers.get("before_provider_request") || [])
 // The matching model may not be registered if the runtime identity changes.
 
 const beforeWrongRuntime = registrations.length;
+// Keep an actual in-flight observation under the old binding, rather
+// than simulating a completion without provenance.
+for (const fn of handlers.get("tool_execution_start") || []) {
+  assert.equal(fn({toolCallId: "old-binding-in-flight"}, outcomeCtx), undefined);
+}
+for (let i = 0; i < 100 && !lifecycleReports.some(r => r.call_id === "old-binding-in-flight" && r.event === "START"); i++) {
+  await new Promise(resolve => setTimeout(resolve, 15));
+}
+assert.equal(lifecycleReports.filter(r => r.call_id === "old-binding-in-flight" && r.event === "START").length, 1);
 healthRuntimeId = "wrong-runtime";
 for (const fn of handlers.get("before_agent_start") || []) {
   await fn({});
@@ -343,6 +352,42 @@ for (const scenario of [
   assert.equal(model.maxTokens, scenario.output);
   assert.ok(model.maxTokens <= model.contextWindow);
 }
+
+// Late progress/END from the positively observed old binding must not
+// become telemetry or result flags for the re-established binding.
+for (const fn of handlers.get("tool_execution_update") || []) {
+  assert.equal(fn({toolCallId: "old-binding-in-flight"}, outcomeCtx), undefined);
+}
+for (const fn of handlers.get("tool_execution_end") || []) {
+  assert.equal(fn({toolCallId: "old-binding-in-flight", isError: false}, outcomeCtx), undefined);
+}
+const oldResult = {payload: {messages: [
+  {role: "tool", tool_call_id: "old-binding-in-flight", content: "native result"},
+]}};
+assert.equal((handlers.get("before_provider_request") || [])
+  .map(fn => fn(oldResult, outcomeCtx)).filter(Boolean).length, 0);
+assert.equal(oldResult.payload.messages[0].content, "native result");
+assert.equal(oldResult.payload.messages[0].is_error, undefined);
+// A new positively observed invocation retains ordinary status and
+// lifecycle reporting after the binding replacement.
+for (const fn of handlers.get("tool_execution_start") || []) {
+  assert.equal(fn({toolCallId: "new-binding-call"}, outcomeCtx), undefined);
+}
+for (const fn of handlers.get("tool_execution_end") || []) {
+  assert.equal(fn({toolCallId: "new-binding-call", isError: false}, outcomeCtx), undefined);
+}
+const newResult = {payload: {messages: [
+  {role: "tool", tool_call_id: "new-binding-call", content: "new native result"},
+]}};
+const taggedNew = (handlers.get("before_provider_request") || [])
+  .map(fn => fn(newResult, outcomeCtx)).filter(Boolean);
+assert.equal(taggedNew.length, 1);
+assert.equal(taggedNew[0].messages[0].is_error, false);
+for (let i = 0; i < 100 && !lifecycleReports.some(r => r.call_id === "new-binding-call" && r.event === "END"); i++) {
+  await new Promise(resolve => setTimeout(resolve, 15));
+}
+assert.equal(lifecycleReports.filter(r => r.call_id === "new-binding-call" && r.event === "END").length, 1);
+assert.deepEqual(lifecycleReports.filter(r => r.call_id === "old-binding-in-flight").map(r => r.event), ["START"]);
 
 // Missing both context measurements must fail closed.
 mockLoadedContext = 0;
