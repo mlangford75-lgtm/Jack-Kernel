@@ -125,6 +125,52 @@ def test_shared_resume_preserves_legacy_shape_and_marks_reported_failures():
     assert failed["_jack_failure_carry_hops"] == 1
     assert failed["content"] == "actual output"
 
+    # Mixed batches are not chronological executions. A reported successful
+    # sibling resets the existing global streak regardless of return order;
+    # the failed sibling remains in the exact-operation advisory tracker.
+    import copy
+    from types import SimpleNamespace
+    from jack_tool_recovery import HARD_ATTEMPTS
+    calls = [
+        {"id": "failed-sibling", "function": {"name": "edit", "arguments": '{"path":"a.txt"}'}},
+        {"id": "successful-sibling", "function": {"name": "read", "arguments": '{"path":"b.txt"}'}},
+        {"id": "unknown-sibling", "function": {"name": "read", "arguments": '{"path":"c.txt"}'}},
+    ]
+    batch_state = SimpleNamespace(history=[{"role": "assistant", "tool_calls": calls}],
+        expected_tool_call_ids=tuple(call["id"] for call in calls),
+        stage_key="thesis", accepted_executor_context=None)
+    prior = kernel.ToolRecoveryState()
+    for index in range(HARD_ATTEMPTS - 1):
+        prior.fail("edit:a.txt", "failed", call_id="earlier-" + str(index))
+    returns = [
+        {"tool_call_id": "failed-sibling", "content": "failed", "_jack_tool_outcome": FAILED},
+        {"tool_call_id": "successful-sibling", "content": "read result", "_jack_tool_outcome": SUCCESS},
+        {"tool_call_id": "unknown-sibling", "content": "opaque", "_jack_tool_outcome": UNKNOWN},
+    ]
+    forward = copy.deepcopy(prior)
+    reverse = copy.deepcopy(prior)
+    kernel._tool_recovery_record_results(batch_state, returns, tracker=forward)
+    kernel._tool_recovery_record_results(batch_state, list(reversed(returns)), tracker=reverse)
+    assert forward == reverse
+    assert forward.consecutive_failures == 0 and not forward.exhausted
+    assert len(forward.operation_observations) == 1
+    assert next(iter(forward.operation_observations.values()))["failures"] == 1
+    assert forward.successful_calls[-1]["call_id"] == "successful-sibling"
+    before = copy.deepcopy(forward)
+    kernel._tool_recovery_record_results(batch_state, returns, tracker=forward)
+    assert forward == before
+    # An all-failure batch still counts failed attempts against the existing
+    # ceiling, without inventing the last chronological operation.
+    all_failed = copy.deepcopy(prior)
+    kernel._tool_recovery_record_results(batch_state, [
+        returns[0], {**returns[1], "_jack_tool_outcome": FAILED},
+        returns[2],
+        {"tool_call_id": "not-admitted", "content": "not admitted", "_jack_tool_outcome": FAILED},
+    ], tracker=all_failed)
+    assert all_failed.consecutive_failures == HARD_ATTEMPTS + 1
+    assert all_failed.exhausted and all_failed.same_operation_failures == 0
+    assert "not-admitted" not in all_failed.seen_tool_ids
+
 
 def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     from pathlib import Path

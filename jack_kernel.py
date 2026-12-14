@@ -7759,12 +7759,25 @@ def _tool_recovery_record_results(
                     calls_by_id.setdefault(call["id"], call)
     observations: Dict[str, Dict[str, Any]] = {}
     context = getattr(state, "accepted_executor_context", None)
+    # This is one admitted batch, not an execution timeline. Process in
+    # stable proposal order for diagnostic reproducibility only. Apply
+    # reported successes after recording failures so a mixed batch cannot
+    # reach the consecutive-failure ceiling merely through return order.
+    admitted_order = {ident: index for index, ident in enumerate(state.expected_tool_call_ids)}
+    new_results = {}
     for item in results:
         if not isinstance(item, dict):
             continue
-        call_id = str(item.get("tool_call_id") or "")
+        ident = item.get("tool_call_id")
+        if (isinstance(ident, str) and ident in admitted_order
+                and ident in calls_by_id and ident not in tracker.seen_tool_ids):
+            new_results.setdefault(ident, item)
+    successes = []
+    failure_count = 0
+    for call_id in sorted(new_results, key=admitted_order.__getitem__):
+        item = new_results[call_id]
         status = item.get("_jack_tool_outcome") or TOOL_UNKNOWN
-        call = calls_by_id.get(call_id, {})
+        call = calls_by_id[call_id]
         op = operation_key(call)
         # The old abbreviated key remains appropriate for existing advice,
         # not equivalence or authority. The additional advisory tracker
@@ -7813,10 +7826,23 @@ def _tool_recovery_record_results(
                         pass
             tracker.fail(op, _content_to_text(item.get("content")), call_id=call_id,
                          native_edit_target=edit_target)
+            failure_count += 1
         elif status == TOOL_SUCCESS:
-            tracker.progress(op, call_id=call_id)
-        elif status == TOOL_UNKNOWN and call_id in state.expected_tool_call_ids and call_id in calls_by_id:
+            successes.append((op, call_id))
+        elif status == TOOL_UNKNOWN:
             tracker.observed_return(call_id=call_id)
+    # A mixed batch contains reported progress, but does not establish a
+    # sequence of consecutive failures after that progress. The independent
+    # exact-operation observations below still account for every failed
+    # sibling. The global ceiling continues to count actual failed attempts
+    # in all-failure batches; do not invent a same-operation streak within
+    # a batch or treat proposal order as physical chronology.
+    for op, call_id in successes:
+        tracker.progress(op, call_id=call_id)
+    if failure_count > 1 and not successes:
+        tracker.current_operation = ""
+        tracker.same_operation_failures = 0
+        tracker.last_error = ""
     return tracker.observe_operation_batch(observations)
 
 
