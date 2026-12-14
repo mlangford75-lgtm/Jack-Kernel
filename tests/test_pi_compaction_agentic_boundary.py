@@ -5,6 +5,7 @@ production-code modification. Pi's compactionSummary is converted to a
 user-role message containing the documented <summary> wrapper.
 """
 import asyncio
+import copy
 import importlib.util
 import json
 import sys
@@ -147,3 +148,41 @@ def test_compaction_discards_all_historical_r2_and_preserves_memory(monkeypatch)
     assert projected[6]["content"] == "recent A"
     assert projected[5]["content"] == MEMORY_PREFIX + "recent M"
     assert projected[6]["content"] == "recent A"
+
+
+
+@pytest.mark.parametrize("flash", [False, True])
+def test_k8_real_commit_and_next_turn_boundary(monkeypatch, tmp_path, flash):
+    k = load(monkeypatch)
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    monkeypatch.setattr(k, "AGENTIC_FLASH_MODE", flash)
+    monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
+    from test_tool_history_retirement import exchange, DATA, replay
+    current = exchange("read-current", DATA)
+    history = [{"role": "user", "content": "original request"}]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    answer = "Verified output:\\n" + DATA
+    frozen = k.append_extended_candidate_response(history, {"content": answer})
+    record = k._agentic_forensic_turn(history)
+    if flash:
+        result = asyncio.run(k.KERNEL._complete_flash_stage1(history, {}, frozen))
+        visible = result.content
+    else:
+        k._agentic_forensic_start_stage2(history)
+        result = asyncio.run(k.KERNEL._complete_commit(history, "", {}, frozen, "distilled memory"))
+        visible = k._format_agentic_completed_response(result.frozen_xml, result.frozen_answer,
+                                                        turn_id=record.turn_id)
+    assert k._agentic_forensic_journal().get(record.turn_id)["retirement_manifest"]
+    active = [{"role": "user", "content": "original request"}, *replay(current)]
+    assert any(m.get("role") == "tool" for m in k.compact_incoming_history(active))
+    incoming = active + [{"role": "assistant", "content": visible},
+                         {"role": "user", "content": "next request"}]
+    original = copy.deepcopy(incoming)
+    projected = k.compact_incoming_history(incoming)
+    assert incoming == original
+    assert not any(m.get("role") == "tool" for m in projected)
+    assert any("Jack host-recorded historical tool evidence" in m.get("content", "")
+               for m in projected)
+    assert any(m.get("content") == answer for m in projected)
+    assert projected[-1]["content"] == "next request"

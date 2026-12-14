@@ -81,6 +81,7 @@ import contextvars
 import json
 import logging
 from jack_agentic_forensics import AgenticForensicJournal, ForensicConflict, attempt_id as _new_forensic_attempt_id
+import jack_tool_history_retirement as _k8_retirement
 from jack_loop_detector import (ReasoningLoopDetector, RepeatedReasoningLoop, RepeatedLoopInterrupt, PartialOutputLoopInterrupt, LOOP_THRESHOLDS, MIN_CYCLE_WORDS)
 from jack_loop_shadow import LongCycleShadowDetector, LongCycleRepeatedReasoningLoop, source_texts_from_history
 from jack_tool_outcomes import reported_tool_outcome, SUCCESS as TOOL_SUCCESS, FAILED as TOOL_FAILED, UNKNOWN as TOOL_UNKNOWN
@@ -10262,8 +10263,8 @@ def _agentic_historical_memory_for_stage1(content: str) -> str:
 def _agentic_model_memory_view(memory: str, receipt: str) -> str:
     """Retain authenticated memory plus complete host receipt for next Stage 1.
 
-    Raw historical tool protocol remains available independently. Receipts
-    supplement that evidence; they never replace complete tool calls/results.
+    Raw historical tool protocol remains available unless exact lossless
+    retirement was bound to the completed turn and verified at replay.
     """
     carried = memory + receipt
     if AGENTIC_MODE and AGENTIC_TRANSACTION_LINKS_ENABLED:
@@ -10611,14 +10612,79 @@ def _agentic_context_report_request(
         LOG.warning("Agentic context accounting telemetry failed open: %s", type(exc).__name__)
 
 
+def _k8_commit_manifest(history, answer, memory):
+    """Establish lossless eligibility inside the existing durable commit path."""
+    if not AGENTIC_MODE or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
+        return None
+    try:
+        target = active_response_target(history)
+        if target is None:
+            return None
+        start = int(target["history_index"])
+        artifacts = {"U": history[start].get("content"), "M": memory, "A1": answer}
+        # The model-facing historical view must also retain the exact source.
+        # Exclude any artifact changed by existing historical sanitation.
+        if _agentic_historical_memory_for_stage1(memory) != memory:
+            artifacts.pop("M")
+        if _agentic_historical_answer_for_stage1(answer)[0] != answer:
+            artifacts.pop("A1")
+        def eligible(call, result):
+            return (result.get("_jack_internal_tool_exchange") is True
+                    and (result.get("_jack_recovery_effect")
+                         or _recovery_tool_effect(call, historical=True)) == "READ")
+        return _k8_retirement.establish(history[:start], history[start + 1:],
+                                        artifacts, eligible, _host_reported_tool_status)
+    except Exception as exc:
+        LOG.warning("K8 eligibility unavailable; retain original history (%s)", type(exc).__name__)
+        return None
+
+
+def _k8_project_completed_turn(retained, projected, user_index):
+    """Use only the existing authenticated U/M/A journal projection."""
+    if user_index is None or not projected or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
+        return
+    try:
+        user = retained[user_index]
+        turn_id = user.get("_jack_forensic_turn_id")
+        answer = projected[-1]
+        if (not turn_id or answer.get("_jack_forensic_turn_id") != turn_id
+                or answer.get("_jack_forensic_role") != "A1"):
+            return
+        record = _agentic_forensic_journal().get(turn_id)
+        if not record or record.get("status") != "complete" or not record.get("retirement_manifest"):
+            return
+        artifacts = {"U": user.get("content")}
+        a1 = answer["content"]
+        if _agentic_historical_answer_for_stage1(a1)[0] == a1:
+            artifacts["A1"] = a1
+        if len(projected) == 2 and projected[0].get("_jack_forensic_role") == "M":
+            n_m, n_r = record["memory_chars"], record["receipt_chars"]
+            view = projected[0]["content"]
+            if isinstance(view, str) and n_m > 0 and len(view) >= n_m + n_r:
+                memory = view[-(n_m + n_r):][:n_m]
+                if (_sha256_text(memory) == record["memory_sha256"]
+                        and _agentic_historical_memory_for_stage1(memory) == memory):
+                    artifacts["M"] = memory
+        current = retained[user_index + 1:]
+        compact = _k8_retirement.project(retained[:user_index], current, artifacts,
+                                          record["retirement_manifest"],
+                                          _host_reported_tool_status)
+        if compact is not current:
+            retained[user_index + 1:] = compact
+            LOG.info("K8 authenticated historical tool retirement: %d to %d messages",
+                     len(current), len(compact))
+    except Exception as exc:
+        LOG.warning("K8 projection unavailable; retain original history (%s)", type(exc).__name__)
+
+
 def _compact_agentic_completed_capsules(
     messages: List[Dict[str, Any]],
 ) -> Optional[List[Dict[str, Any]]]:
-    """Retain U/M/A plus baseline tool history; prune historical R1/R2.
+    """Retain U/M/E/A and unique tool evidence; prune historical R1/R2.
 
-    Full caller-replayed tool calls/results survive in original order without
-    a count, character, or token cap. Copy-on-write strips only native reasoning
-    and host-private metadata from prior turns.
+    K8 retirement is restricted to exact losslessly represented groups bound to
+    a successful commit, and runs only against authenticated historical turns.
+    The active tail and caller's canonical history remain unchanged.
     """
     compact = strip_secondary_system_messages(messages)
     latest_user_index: Optional[int] = None
@@ -10638,11 +10704,9 @@ def _compact_agentic_completed_capsules(
     retained_tool_messages = 0
     pruned_reasoning_chars = 0
 
-    # Downstream projection retains U/M/A and historical tool evidence,
-    # but prunes native R1/R2 without modifying caller-supplied history.
-
-    # Completed history: retain U/M/A and original tool protocol, prune
-    # only historical native reasoning (R1/R2).
+    # Retire only at an authenticated completed turn's closing artifact.
+    # Never change the active user/tool continuation or the caller transcript.
+    historical_user_index = None
     for history_index, raw in enumerate(compact[:latest_user_index]):
         if not isinstance(raw, dict):
             continue
@@ -10652,6 +10716,7 @@ def _compact_agentic_completed_capsules(
             for key in tuple(item.keys()):
                 if isinstance(key, str) and key.startswith("_jack_"):
                     item.pop(key, None)
+            historical_user_index = len(retained)
             retained.append(item)
             retained_user_turns += 1
             continue
@@ -10707,8 +10772,9 @@ def _compact_agentic_completed_capsules(
         else:
             if AGENTIC_CONTEXT_ACCOUNTING_ENABLED:
                 projected_pairs += 1
-            # M contains the completed turn's reusable knowledge. The R2 trace
-            # remains available only as current-turn stream output/forensics.
+            # The durable artifact authenticates the historical turn. Only
+            # now can its commit-bound lossless retirement be applied.
+            _k8_project_completed_turn(retained, projected, historical_user_index)
             retained.extend(projected)
         frozen_xml, frozen_answer = _split_prior_jack_output(text)
         if frozen_xml and frozen_answer is not None:
@@ -17586,11 +17652,12 @@ class JackQwenKernel:
         publisher = self._committed_wire_publisher(record, frozen_answer, wire, usage)
         try:
             journal = _agentic_forensic_journal()
-            if publisher is None:
-                journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire)
-            else:
-                journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire,
-                                     before_publish=publisher)
+            manifest = _k8_commit_manifest(history, frozen_answer, "")
+            options = {"retirement_manifest": manifest} if manifest is not None else {}
+            if publisher is not None:
+                options["before_publish"] = publisher
+            journal.commit_flash(record.turn_id, record.stage1_attempt_id, frozen_answer, wire,
+                                 **options)
         except (sqlite3.OperationalError, OSError):
             # A storage outage cannot justify losing the authenticated A1 or
             # starting another model call. Neither transport can advertise the
@@ -21495,11 +21562,12 @@ def _agentic_forensic_commit(
     if not record.stage2_attempt_id:
         raise ForensicConflict("Stage 2 was never started for frozen Stage 1")
     journal = _agentic_forensic_journal()
-    if before_publish is None:
-        journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt)
-    else:
-        journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
-                       before_publish=before_publish)
+    manifest = _k8_commit_manifest(history, answer, memory)
+    options = {"retirement_manifest": manifest} if manifest is not None else {}
+    if before_publish is not None:
+        options["before_publish"] = before_publish
+    journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
+                   **options)
     record.status = "complete"
 
 

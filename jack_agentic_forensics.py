@@ -67,6 +67,8 @@ class AgenticForensicJournal:
             for column in ("runtime_id", "lane_id"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {column} TEXT")
+            if "retirement_manifest" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN retirement_manifest TEXT")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -288,7 +290,8 @@ class AgenticForensicJournal:
             )
             self._event(db, turn_id, a2_attempt, "stage2_active", answer_hash)
 
-    def commit(self, turn_id, a2_attempt, answer, memory, receipt, *, before_publish=None):
+    def commit(self, turn_id, a2_attempt, answer, memory, receipt, *, before_publish=None,
+               retirement_manifest=None):
         self._check(isinstance(memory, str) and bool(memory.strip()),
                     "cannot commit an empty Agentic Memory")
         a1_hash = sha256(answer)
@@ -305,14 +308,15 @@ class AgenticForensicJournal:
                 before_publish()
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
-                "wire_sha256=?,memory_chars=?,receipt_chars=?,answer_chars=?,updated=? "
-                "WHERE turn_id=?",
+                "wire_sha256=?,memory_chars=?,receipt_chars=?,answer_chars=?,updated=?,"
+                "retirement_manifest=? WHERE turn_id=?",
                 (sha256(memory), sha256(receipt), sha256(wire), len(memory),
-                 len(receipt), len(answer), time.time(), turn_id),
+                 len(receipt), len(answer), time.time(), retirement_manifest, turn_id),
             )
             self._event(db, turn_id, a2_attempt, "complete", sha256(memory))
 
-    def commit_flash(self, turn_id, stage1_attempt, answer, wire, *, before_publish=None):
+    def commit_flash(self, turn_id, stage1_attempt, answer, wire, *, before_publish=None,
+                     retirement_manifest=None):
         """Commit Flash directly from a frozen Stage 1, without a Stage 2 attempt.
 
         The caller-visible wire includes a host-generated trailing Work ID; only
@@ -337,10 +341,10 @@ class AgenticForensicJournal:
                 before_publish()
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
-                "wire_sha256=?,memory_chars=0,receipt_chars=0,answer_chars=?,updated=? "
-                "WHERE turn_id=?",
+                "wire_sha256=?,memory_chars=0,receipt_chars=0,answer_chars=?,updated=?,"
+                "retirement_manifest=? WHERE turn_id=?",
                 (sha256(""), sha256(""), sha256(wire), len(answer),
-                 time.time(), turn_id),
+                 time.time(), retirement_manifest, turn_id),
             )
             self._event(db, turn_id, stage1_attempt, "complete", a1_hash)
 
