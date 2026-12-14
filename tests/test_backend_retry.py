@@ -643,9 +643,10 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
         key = Fernet.generate_key().decode("ascii")
         scope = b"native-terminal-owner"
         kernel._pending_authority._durable = native.DurablePendingStore(
-            store_path, key, scope, lambda _: True)
-        for streamed in (False, True):
-            call = {"id": f"native-terminal-{streamed}", "type": "function",
+            store_path, key, scope, lambda state: state.get("results") is None
+            or not any(item.get("content") == "privacy-ineligible source" for item in state["results"]))
+        for streamed, eligible in ((False, True), (True, True), (False, False), (True, False)):
+            call = {"id": f"native-terminal-{streamed}-{eligible}", "type": "function",
                     "function": {"name": "read", "arguments": '{"path":"result.json"}'}}
             token = native._JSON_OBJECT_OUTPUT.set(body["response_format"])
             try:
@@ -658,7 +659,8 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
             finally:
                 native._JSON_OBJECT_OUTPUT.reset(token)
             messages = [*body["messages"], {"role": "assistant", "content": "", "tool_calls": [call]},
-                        {"role": "tool", "tool_call_id": call["id"], "content": "returned source"}]
+                        {"role": "tool", "tool_call_id": call["id"],
+                         "content": "returned source" if eligible else "privacy-ineligible source"}]
             backend._client = JSONClient('{"value":42}')
             resume = {**body, "messages": messages}
             if streamed:
@@ -669,13 +671,17 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
             observer = native.JackQwenKernel(backend, native.CFG)
             observer._pending_authority._durable = native.DurablePendingStore(
                 store_path, key, scope, lambda _: True)
-            recovered = await observer._recover_interrupted_task_evidence(messages[:-1])
-            assert recovered["disposition"] == "retired_native_terminal"
-            assert recovered["terminal_answer"] == '{"value":42}'
-            assert recovered["terminal_finish_reason"] == "stop"
-            assert recovered["client_delivery"] == "unknown"
-            assert recovered["generation_authority"] is False
-            assert recovered["evidence"][-1]["content"] == "returned source"
+            if eligible:
+                recovered = await observer._recover_interrupted_task_evidence(messages[:-1])
+                assert recovered["disposition"] == "retired_native_terminal"
+                assert recovered["terminal_answer"] == '{"value":42}'
+                assert recovered["terminal_finish_reason"] == "stop"
+                assert recovered["client_delivery"] == "unknown"
+                assert recovered["generation_authority"] is False
+                assert recovered["evidence"][-1]["content"] == "returned source"
+            else:
+                with pytest.raises(native.TaskContinuationUnavailable):
+                    await observer._recover_interrupted_task_evidence(messages[:-1])
             with pytest.raises(native.TaskContinuationUnavailable):
                 await observer._consume_pending_tool_resume(messages)
             assert not observer._pending_tool_resumes

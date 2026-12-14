@@ -513,8 +513,6 @@ class DurablePendingStore:
                 # Atomically retain eligible authoritative answer bytes and
                 # retire the executable frontier. Recovery is evidence only.
                 if (status != "retired" or retain_frozen or record["status"] != "claimed"
-                        or state is None or state["stage"] != "thesis" or state["results"] is None
-                        or state["frozen_stage1_history"] is not None
                         or not isinstance(terminal_answer, dict)
                         or set(terminal_answer) != {"content", "finish_reason", "usage"}
                         or type(terminal_answer["content"]) is not str
@@ -522,9 +520,17 @@ class DurablePendingStore:
                         or terminal_answer["finish_reason"] != "stop"
                         or type(terminal_answer["usage"]) is not dict):
                     raise ValueError("invalid durable terminal evidence")
-                candidate = {**state, "terminal_answer": terminal_answer}
-                record["status"] = "retired_terminal" if self._permits(candidate) else "retired"
-                record["state"] = candidate if record["status"] == "retired_terminal" else None
+                # Claim may have screened the accepted result out of durable
+                # storage. That is not a reason to reject normal completion.
+                if state is None:
+                    record["status"] = "retired"
+                else:
+                    if (state["stage"] != "thesis" or state["results"] is None
+                            or state["frozen_stage1_history"] is not None):
+                        raise ValueError("invalid durable terminal owner")
+                    candidate = {**state, "terminal_answer": terminal_answer}
+                    record["status"] = "retired_terminal" if self._permits(candidate) else "retired"
+                    record["state"] = candidate if record["status"] == "retired_terminal" else None
             elif (status == "retired" and retain_frozen
                     and record["status"] in {"claimed", "frozen"}
                     and state is not None and state["results"] is not None
