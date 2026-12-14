@@ -942,6 +942,7 @@ export default async function (pi) {
       };
     }
 
+    const callId = String(event?.toolCallId || "");
     try {
       const decision = await postJson(
         `${binding.root}/jack/security/path-admission`,
@@ -950,7 +951,7 @@ export default async function (pi) {
           protocol_version: EXECUTOR_ADMISSION_PROTOCOL_VERSION,
           runtime_id: binding.runtimeId,
           lane_id: binding.laneId,
-          tool_call_id: String(event?.toolCallId || ""),
+          tool_call_id: callId,
           tool_name: toolName,
           arguments: event?.input && typeof event.input === "object" ? event.input : {},
           executor_cwd: String(ctx?.cwd || ""),
@@ -959,6 +960,19 @@ export default async function (pi) {
         },
       );
 
+      // Only the exact active runtime/lane and released invocation can
+      // supply this admission decision. A stale or mismatched response
+      // cannot authorize execution or interrupt a different task.
+      if (binding !== activeRuntimeBinding ||
+          decision?.protocol_version !== EXECUTOR_ADMISSION_PROTOCOL_VERSION ||
+          decision?.runtime_id !== binding.runtimeId ||
+          decision?.lane_id !== binding.laneId ||
+          !callId || decision?.tool_call_id !== callId) {
+        return {
+          block: true,
+          reason: "Jack executor admission decision could not be matched to this invocation. No execution authorized; continue independent authorized work.",
+        };
+      }
       const outcome = String(decision?.outcome || "");
       if (decision?.contract_applied !== true) {
         return {
@@ -968,7 +982,7 @@ export default async function (pi) {
       }
       if (outcome === "ALLOW") {
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
-        const id = String(event?.toolCallId || "");
+        const id = callId;
         const target = event?.input?.path;
         if (nativeAtProposal && nativeEditEnabled() && editToolOrigin() === "builtin" &&
             binding === activeRuntimeBinding && session && id &&

@@ -33,9 +33,17 @@ const server = http.createServer(async (req, res) => {
   } else if (req.url === "/jack/security/path-admission") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    admission.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    admission.push(body);
     res.statusCode = admissionStatus;
-    res.end(JSON.stringify({ outcome: admissionOutcome, contract_applied: true }));
+    res.end(JSON.stringify({
+      protocol_version: 1,
+      runtime_id: "runtime-edit-policy",
+      lane_id: "lane-edit-policy",
+      tool_call_id: body.tool_call_id,
+      outcome: admissionOutcome,
+      contract_applied: true,
+    }));
   } else { res.statusCode = 404; res.end("{}"); }
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
