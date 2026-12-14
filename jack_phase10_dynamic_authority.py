@@ -199,7 +199,7 @@ class DurablePendingStore:
             raise ValueError("durable call overlap")
         return record
 
-    def publish(self, material):
+    def publish(self, material, *, predecessor=None):
         state = json.loads(material.decode("utf-8", "surrogatepass"))
         if not self._permits(state):
             return False
@@ -209,6 +209,18 @@ class DurablePendingStore:
                   "expected": state["expected"], "withheld": state["withheld"],
                   "created": state["created_at"], "status": "awaiting", "state": state}
         with self._transaction() as db:
+            prior_record = None
+            if predecessor is not None:
+                row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                                 (predecessor,)).fetchone()
+                if row is None:
+                    raise ValueError("durable predecessor missing")
+                prior_record = self._open(predecessor, row[0])
+                if (prior_record["boot"] != self._boot
+                        or prior_record["status"] != "claimed"
+                        or prior_record["state"] is None
+                        or prior_record["state"]["results"] is None):
+                    raise ValueError("durable predecessor ownership changed")
             for call in record["expected"] + record["withheld"]:
                 locator = self._locator(call)
                 prior = db.execute(
@@ -224,6 +236,13 @@ class DurablePendingStore:
             db.executemany("INSERT INTO pending_calls VALUES(?,?)",
                            [(self._locator(call), record["resume"])
                             for call in record["expected"] + record["withheld"]])
+            if prior_record is not None:
+                # The successor and retirement share one SQLite commit. A
+                # process loss cannot leave two executable frontiers.
+                prior_record["status"] = "retired"
+                prior_record["state"] = None
+                db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                           (self._seal(prior_record), predecessor))
         return True
 
     def load(self, ids):
@@ -421,7 +440,7 @@ class PendingAuthority:
         except Exception:
             raise DynamicAuthorityUnavailable("pending authority unavailable") from None
 
-    def register(self, state, *, durable=False, restored=False):
+    def register(self, state, *, durable=False, restored=False, predecessor=None):
         self._verify_index()
         expected, withheld = _ids(state.expected_tool_call_ids), _ids(state.withheld_tool_call_ids)
         if id(state) in self._entries or any(e.resume_id == state.resume_id or
@@ -433,7 +452,15 @@ class PendingAuthority:
             if self._durable is None:
                 raise DynamicAuthorityUnavailable("durable state not configured")
             if not restored:
-                durable = self._durable.publish(_material(state, self._context_type))
+                prior = self._entries.get(id(predecessor)) if predecessor is not None else None
+                predecessor_id = None
+                if prior is not None and prior.durable:
+                    self.verify(predecessor)
+                    if not predecessor.in_flight or predecessor.accepted_tool_results is None:
+                        raise DynamicAuthorityUnavailable("durable predecessor not accepted")
+                    predecessor_id = prior.resume_id
+                durable = self._durable.publish(
+                    _material(state, self._context_type), predecessor=predecessor_id)
         entry = _Entry(state, state.resume_id, expected, withheld,
                        state.created_at, state.in_flight, digest, durable=durable)
         self._replace_index({**self._entries, id(state): entry})

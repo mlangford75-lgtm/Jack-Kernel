@@ -1106,8 +1106,27 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         k._AGENTIC_TURN_LIFECYCLES.clear()
         with pytest.raises(k.TaskContinuationUnavailable):
             await fifth._consume_pending_tool_resume(messages)
+        # A live exact-result retry can publish a successor. Verify the
+        # durable predecessor is retired before normal in-memory cleanup.
+        async with fourth._request_resume_scope(messages) as admitted:
+            assert admitted[2][0] is fourth_state
+            successor_history = fourth._pending_tool_resume_history(
+                fourth_state, admitted[2][1])
+            successor_call = {**call, "id": "durable-successor"}
+            await fourth._register_stage_tool_resume(
+                stage_key="extended_initial", history=successor_history,
+                secondary_system="", usage=dict(fourth_state.usage),
+                tools=None, tool_choice="auto", data={"choices": [{
+                    "finish_reason": "tool_calls", "message": {"role": "assistant",
+                    "content": "", "tool_calls": [successor_call]}}]})
+            observer = k.DurablePendingStore(path, key, scope, lambda _: True)
+            with pytest.raises(k.DynamicAuthorityUnavailable):
+                observer.load((call["id"],))
+            material = observer.load((successor_call["id"],))
+            assert material["history"][-2]["content"] == "exact returned source"
+            assert material["calls"][successor_call["id"]] == successor_call
+            await fourth._retire_pending_tool_resume(fourth_state)
         await third._retire_pending_tool_resume(resumed)
-        await fourth._retire_pending_tool_resume(fourth_state)
         await kernel.backend.close()
 
     asyncio.run(run())

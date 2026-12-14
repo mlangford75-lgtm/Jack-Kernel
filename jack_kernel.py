@@ -16199,7 +16199,16 @@ class JackQwenKernel:
                                 and owner.status == "awaiting_tool" and owner.stage1_attempt_id)))
             if durable and owner is not None:
                 state.durable_owner_attempt = owner.stage1_attempt_id
-            self._pending_authority.register(state, durable=durable)
+            # The current request, not caller history or matching IDs, owns
+            # any predecessor. A durable successor atomically supersedes it
+            # before the new call frontier can be released.
+            request_owner = _REQUEST_RESUME_OWNER.get()
+            predecessor = (request_owner.get("state") if request_owner is not None
+                           and request_owner["kernel"] is self
+                           and request_owner["task"] is asyncio.current_task() else None)
+            self._pending_authority.register(
+                state, durable=durable,
+                predecessor=predecessor if isinstance(predecessor, PendingToolResume) else None)
             for call_id in call_ids:
                 self._pending_tool_resumes[call_id] = state
         LOG.info(
