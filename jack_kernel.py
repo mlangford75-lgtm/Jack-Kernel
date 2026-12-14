@@ -18839,12 +18839,20 @@ class JackQwenKernel:
         """Authenticate an exact historical H, never a new execution grant."""
         if not AGENTIC_MODE or _one_shot_max_enabled() or not wire.strip():
             return
-        record = _AGENTIC_TURN_LIFECYCLES.get(_AGENTIC_ACTIVE_TURN.get() or "")
+        active_turn = _AGENTIC_ACTIVE_TURN.get()
+        record = _AGENTIC_TURN_LIFECYCLES.get(active_turn or "")
+        pending = _TOOL_RECOVERY_PENDING.get()
+        if (active_turn is None and pending is not None and not pending.in_flight
+                and pending.accepted_tool_results is not None):
+            # Accepted tool results can exhaust recovery before the next
+            # Stage-1 dispatch establishes its active-turn marker. The
+            # already retired, request-local frontier still owns the task.
+            # This is evidence publication only, not a renewed stage grant.
+            record = _agentic_forensic_turn(pending.history)
         if (record is None or record.status not in {"stage1_failed", "memory_failed"}
                 or any(_agentic_forensic_turn(state.history) is record
                        for state in self._pending_tool_resumes.values())):
             return
-        pending = _TOOL_RECOVERY_PENDING.get()
         request = _agentic_shadow_capture_user_request(history)
         if (request is None and pending is not None and not pending.in_flight
                 and pending.accepted_tool_results is not None
@@ -18899,12 +18907,15 @@ class JackQwenKernel:
         """Do not manufacture a new cognitive operation for terminal guidance."""
         if exc.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT:
             return False
-        if (_one_shot_max_enabled() or AGENTIC_FLASH_MODE
-                or exc.stage_key == "coder_planner"
-                or (AGENTIC_MODE and exc.stage_key == "extended_reflection")
-                or (CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(exc.stage_key) is not None)):
-            # These stages either own a different cognitive artifact or have
-            # an explicit no-extra-inference lifecycle. Host evidence remains.
+        if _one_shot_max_enabled() or AGENTIC_FLASH_MODE:
+            return False
+        if not (_unreleased_partial_answer(exc.stage_key, "answer", streamed=False)
+                or (DEEP_REASONING_MODE and exc.stage_key == "deep_reasoning_synthesis")):
+            # Optional public recovery text has the same answer authority
+            # boundary as ordinary incomplete generation. A tools-off
+            # summary cannot promote a plan, thesis, antithesis, intake,
+            # diagnostic pass or retrospective memory to a public answer.
+            # The deterministic host report remains available.
             return False
         meter = _DYNAMIC_REASONING_TURN.get()
         if meter is None:
