@@ -7109,10 +7109,19 @@ _JSON_OBJECT_OUTPUT: contextvars.ContextVar[Any] = contextvars.ContextVar(
 
 
 def _native_json_object_compatible() -> bool:
-    """Only an unwrapped, authoritative single native answer owns this wire."""
-    return not (SELF_ADVERSARIAL_MODE or AGENTIC_MODE or ULTRA_MODE
-                or ULTRA_REVIEW_MODE or DEEP_REASONING_MODE
-                or CODE_DEBUGGING_MODE or TRANSLATOR_MODE)
+    """Require an unwrapped authoritative answer channel, not a single stage."""
+    if AGENTIC_MODE or ULTRA_REVIEW_MODE or DEEP_REASONING_MODE or CODE_DEBUGGING_MODE or TRANSLATOR_MODE:
+        return False
+    # Legacy Deep Research already publishes only Synthesis as answer
+    # content. Thesis and Antithesis remain ordinary advisory cognition.
+    return ULTRA_MODE or not SELF_ADVERSARIAL_MODE
+
+
+def _structured_answer_profile(profile: "StageProfile") -> bool:
+    if not _native_json_object_compatible():
+        return False
+    stage = "extended_synthesis" if ULTRA_MODE else "thesis"
+    return profile.name == STAGES[stage].name
 
 
 _SCHEMA_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
@@ -7120,6 +7129,8 @@ _SCHEMA_COMPOSITIONS = ("anyOf", "oneOf", "allOf")
 _SCHEMA_FIELDS = frozenset({
     "type", "properties", "required", "additionalProperties", "items",
     "enum", "const", "title", "description", "default", "$defs", "$ref",
+    "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
     *_SCHEMA_COMPOSITIONS,
 })
 
@@ -7168,6 +7179,16 @@ def _validate_supported_output_schema(root: Any) -> Dict[str, Any]:
             raise ValueError("unsupported enum")
         if "const" in node and not scalar(node["const"]):
             raise ValueError("unsupported const")
+        # Simple local cardinality and numeric bounds are deterministic;
+        # no regex execution, remote resolution, or new schema engine.
+        for field in ("minLength", "maxLength", "minItems", "maxItems",
+                      "minProperties", "maxProperties"):
+            if field in node and (type(node[field]) is not int or node[field] < 0):
+                raise ValueError("invalid cardinality")
+        for field in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+            if field in node and (type(node[field]) not in (int, float, Decimal)
+                                  or not Decimal(str(node[field])).is_finite()):
+                raise ValueError("invalid numeric bound")
         if "properties" in node:
             properties = node["properties"]
             if not isinstance(properties, dict) or any(not isinstance(key, str) for key in properties):
@@ -7238,8 +7259,9 @@ def _native_output_contract(value: Any) -> Dict[str, Any]:
     except (TypeError, ValueError, OverflowError, RecursionError):
         raise HTTPException(status_code=400, detail=(
             "Jack Kernel Message: Unsupported or invalid native structured-output schema. "
-            "Use a bounded object schema with type, properties, required, boolean additionalProperties, "
-            "items, scalar enum/const, local acyclic $defs/$ref and anyOf/oneOf/allOf; "
+            "Use a bounded object schema with type, properties, required, additionalProperties, "
+            "items, scalar enum/const, local acyclic $defs/$ref, anyOf/oneOf/allOf, "
+            "numeric and cardinality bounds; "
             "remote references, recursive definitions and unsupported constraints are not supported."
         )) from None
 
@@ -7284,6 +7306,17 @@ def _output_schema_matches(schema: Dict[str, Any], value: Any) -> bool:
             return False
         if "const" in node and not equal(item, node["const"]):
             return False
+        if actual in ("object", "array", "string"):
+            suffix = {"object": "Properties", "array": "Items", "string": "Length"}[actual]
+            lower, upper = node.get("min" + suffix), node.get("max" + suffix)
+            if (lower is not None and len(item) < lower) or (upper is not None and len(item) > upper):
+                return False
+        if actual == "number":
+            if (("minimum" in node and item < node["minimum"])
+                    or ("maximum" in node and item > node["maximum"])
+                    or ("exclusiveMinimum" in node and item <= node["exclusiveMinimum"])
+                    or ("exclusiveMaximum" in node and item >= node["exclusiveMaximum"])):
+                return False
         if actual == "object":
             properties = node.get("properties", {})
             if any(key not in item for key in node.get("required", [])):
@@ -12745,8 +12778,7 @@ class OpenAICompatibleBackend:
 
         payload.update(tool_surface)
         output_contract = _active_output_contract()
-        if (output_contract is not None and _native_json_object_compatible()
-                and profile.name == STAGES["thesis"].name):
+        if output_contract is not None and _structured_answer_profile(profile):
             payload["response_format"] = copy.deepcopy(output_contract)
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
@@ -17285,6 +17317,8 @@ class JackQwenKernel:
         completed_answer = self._required_completed_answer_from_stage(
             stage, "Deep Research Synthesis"
         )
+        if choice.get("finish_reason") == "stop":
+            _require_json_object_output(completed_answer)
         return self._build_ultra_committed_result(
             history=history,
             usage=usage,
@@ -19217,6 +19251,8 @@ class JackQwenKernel:
                         (held_result.get("choices") or [{}])[0].get("message") or {}
                     )
 
+                    if held_choice.get("finish_reason") == "stop":
+                        _require_json_object_output(held_answer)
                     clean_history = _ultra_history_without_held_synthesis(history)
                     _archive_extended_forensic(clean_history, held_msg, held_answer)
                     if pending_state is not None and resume_stage_key == "extended_synthesis":

@@ -789,7 +789,9 @@ class PendingAuthority:
             if entry.durable:
                 if retain_frozen:
                     self.verify(state)
-                self._durable.mark(entry.resume_id, "retired", retain_frozen=retain_frozen)
+                    self._durable.mark(entry.resume_id, "retired", retain_frozen=True)
+                else:
+                    self._durable.mark(entry.resume_id, "retired")
             self._replace_index({key: value for key, value in self._entries.items()
                                  if key != id(state)})
             self._invalid.discard(id(state))

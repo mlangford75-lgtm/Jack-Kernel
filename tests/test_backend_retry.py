@@ -608,10 +608,10 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
         schema = {"type": "json_schema", "json_schema": {
             "name": "verified_result", "strict": True, "schema": {
                 "type": "object", "properties": {
-                    "value": {"type": "integer"},
-                    "tags": {"type": "array", "items": {"anyOf": [
+                    "value": {"type": "integer", "minimum": 0, "exclusiveMaximum": 100},
+                    "tags": {"type": "array", "maxItems": 2, "items": {"anyOf": [
                         {"$ref": "#/$defs/Tag"}, {"type": "null"}]}}},
-                "$defs": {"Tag": {"allOf": [{"type": "string"},
+                "$defs": {"Tag": {"allOf": [{"type": "string", "minLength": 2, "maxLength": 5},
                     {"oneOf": [{"const": "ok"}, {"const": "other"}]}]}},
                 "required": ["value", "tags"], "additionalProperties": False}}}
         structured = {**body, "response_format": schema}
@@ -625,7 +625,9 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
             assert backend._client.requests[-1]["response_format"] == schema
             for invalid in ('{"value":true,"tags":[]}', '{"value":42,"tags":[1]}', '{"value":42,"tags":["bad"]}',
                             '{"value":42}', '{"value":42,"tags":[],"extra":1}',
-                            '{"value":42,"value":43,"tags":[]}'):
+                            '{"value":42,"value":43,"tags":[]}',
+                            '{"value":-1,"tags":[]}', '{"value":100,"tags":[]}',
+                            '{"value":42,"tags":["ok","ok","ok"]}'):
                 backend._client = JSONClient(invalid)
                 with pytest.raises(native.HTTPException):
                     if streamed:
@@ -649,5 +651,41 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
         # silently converted to a native JSON-only response.
         with pytest.raises(m.HTTPException):
             m.sanitize_agent_request(body)
+
+        # The legacy staged research pipeline owns an unwrapped Synthesis
+        # answer. Its earlier reasoning stages must never inherit the JSON
+        # response format. Exercise actual stage payloads for both transports.
+        monkeypatch.setenv("JACK_REASONING_LEVEL", "deep-research")
+        research_name = "jack_research_json_" + uuid.uuid4().hex
+        research_spec = importlib.util.spec_from_file_location(research_name, SRC)
+        research = importlib.util.module_from_spec(research_spec)
+        monkeypatch.setitem(sys.modules, research_name, research)
+        research_spec.loader.exec_module(research)
+        assert research.ULTRA_MODE
+        contract = research.sanitize_agent_request(body)["response_format"]
+        research_backend = research.KERNEL.backend
+        research_backend._resolved_model = "test-model"
+        research_backend._model_metadata_checked = True
+        monkeypatch.setattr(research_backend, "refresh_loaded_model", refresh)
+        token = research._JSON_OBJECT_OUTPUT.set(contract)
+        try:
+            for stage in ("extended_initial", "extended_reflection", "extended_synthesis"):
+                for streamed in (False, True):
+                    client = JSONClient('{"value":42}' if stage == "extended_synthesis" else "advisory")
+                    research_backend._client = client
+                    args = dict(messages=body["messages"], secondary_system="",
+                                profile=research.STAGES[stage])
+                    if streamed:
+                        async for _ in research_backend.chat_stream(**args):
+                            pass
+                    else:
+                        await research_backend.chat(**args)
+                    assert client.requests
+                    if stage == "extended_synthesis":
+                        assert client.requests[-1]["response_format"] == contract
+                    else:
+                        assert "response_format" not in client.requests[-1]
+        finally:
+            research._JSON_OBJECT_OUTPUT.reset(token)
 
     asyncio.run(run())
