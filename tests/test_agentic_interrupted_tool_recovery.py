@@ -1213,12 +1213,13 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
         # owner is demonstrably absent. Observation must not claim that record.
         observer = k.JackQwenKernel(kernel.backend, k.CFG)
         observer._pending_authority._durable = k.DurablePendingStore(
-            path, key, scope, lambda _: True, owner_dead=lambda pid: pid == live_pid + 1)
+            path, key, scope, lambda _: True, owner_dead=lambda _: False)
         before = path.read_bytes()
         with pytest.raises(k.TaskContinuationUnavailable):
             await observer._recover_interrupted_task_evidence(next_messages[:-1])
         with monkeypatch.context() as probe:
             probe.setattr(store_os, "getpid", lambda: live_pid + 2)
+            observer._pending_authority._durable._owner_dead = lambda pid: pid == live_pid + 1
             accepted_work = await observer._recover_interrupted_task_evidence(next_messages[:-1])
         assert accepted_work["generation_authority"] is False
         assert accepted_work["evidence"][-1]["content"] == "new exact evidence"
