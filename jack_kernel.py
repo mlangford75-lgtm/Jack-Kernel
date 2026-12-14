@@ -15095,7 +15095,8 @@ class JackQwenKernel:
             if AGENTIC_MODE and stage_key == "extended_initial":
                 record = _agentic_forensic_turn(history)
                 if record is not None:
-                    _agentic_forensic_journal().fail(record.turn_id, record.stage1_attempt_id, "loop_detected")
+                    previous_attempt = record.stage1_attempt_id
+                    _agentic_forensic_journal().fail(record.turn_id, previous_attempt, "loop_detected")
                     record.status = "stage1_failed"
                     next_attempt = _new_forensic_attempt_id()
                     _agentic_forensic_journal().retry_stage1(
@@ -15103,6 +15104,20 @@ class JackQwenKernel:
                     )
                     record.stage1_attempt_id = next_attempt
                     record.status = "stage1_active"
+                    pending = _TOOL_RECOVERY_PENDING.get()
+                    if (pending is not None and pending.in_flight
+                            and pending.stage_key == "extended_initial"
+                            and pending.durable_owner_attempt is not None
+                            and _agentic_forensic_turn(pending.history) is record):
+                        # The journal has minted a new attempt on the same
+                        # task. Preserve its admitted tool frontier and ledger;
+                        # never dispatch with a stale durable attempt owner.
+                        async with self._pending_tool_resume_lock:
+                            try:
+                                self._pending_authority.rebind_stage1_attempt(
+                                    pending, previous_attempt, next_attempt)
+                            except DynamicAuthorityUnavailable:
+                                raise DurableContinuationFenceUnavailable() from None
             elif AGENTIC_MODE and stage_key == "extended_reflection":
                 record = _agentic_forensic_turn(history)
                 if record is not None and record.frozen_a1_sha256:
@@ -18437,7 +18452,16 @@ class JackQwenKernel:
             if pending is not None and self._pending_authority._durable is not None:
                 async with self._pending_tool_resume_lock:
                     try:
-                        self._pending_authority.start_inference(pending[0])
+                        state = pending[0]
+                        if state.durable_owner_attempt is not None:
+                            record = _agentic_forensic_turn(state.history)
+                            if (record is None
+                                    or record.stage1_attempt_id != state.durable_owner_attempt):
+                                # A journal/store retry publication may have
+                                # failed between commits. Do not renew execution
+                                # on a stale attempt. Existing evidence survives.
+                                raise DurableContinuationFenceUnavailable()
+                        self._pending_authority.start_inference(state)
                     except DynamicAuthorityUnavailable:
                         raise DurableContinuationFenceUnavailable() from None
             yield intake, clarification, pending

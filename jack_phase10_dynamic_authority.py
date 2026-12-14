@@ -533,6 +533,37 @@ class DurablePendingStore:
                 db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                            (self._seal(record), resume))
 
+    def rebind_stage1_attempt(self, resume, previous, successor):
+        """Carry an owned, accepted frontier across a host journal retry.
+
+        Only the inference attempt changes. The accepted material, original
+        task, generation accounting and current dispatch fence stay intact.
+        """
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if record["boot"] != self._boot or record["status"] != "claimed":
+                raise ValueError("durable retry ownership changed")
+            state = record["state"]
+            if state is None:
+                # Privacy-ineligible accepted material remains non-durable.
+                return
+            if (state["stage"] != "extended_initial" or state["results"] is None
+                    or state["frozen_stage1_history"] is not None
+                    or state.get("durable_owner_attempt") != previous):
+                raise ValueError("durable retry attempt mismatch")
+            candidate = {**state, "durable_owner_attempt": successor}
+            if not self._permits(candidate):
+                # Keep the existing screened evidence. The old attempt cannot
+                # restore execution against the successor journal identity.
+                return
+            record["state"] = candidate
+            db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                       (self._seal(record), resume))
+
     def freeze(self, resume, material):
         """Publish completed A1 before any retrospective operation begins.
 
@@ -848,6 +879,24 @@ class PendingAuthority:
         if not state.in_flight or state.accepted_tool_results is None:
             raise DynamicAuthorityUnavailable("pending inference not accepted")
         self._durable.note_dispatch(entry.resume_id, conventional=conventional)
+
+    def rebind_stage1_attempt(self, state, previous, successor):
+        self.verify(state)
+        entry = self._entries[id(state)]
+        if (not state.in_flight or state.accepted_tool_results is None
+                or state.stage_key != "extended_initial"
+                or state.frozen_stage1_history is not None
+                or state.durable_owner_attempt != previous
+                or not isinstance(successor, str) or not successor
+                or previous == successor):
+            raise DynamicAuthorityUnavailable("pending retry attempt unavailable")
+        candidate = copy.copy(state)
+        candidate.durable_owner_attempt = successor
+        digest = self._digest(candidate)
+        if entry.durable:
+            self._durable.rebind_stage1_attempt(entry.resume_id, previous, successor)
+        state.durable_owner_attempt = successor
+        self._replace_index({**self._entries, id(state): replace(entry, digest=digest)})
 
     def freeze(self, state, history, answer, *, usage=None):
         """Seal the completed Stage-1 checkpoint during its owned in-flight resume."""
