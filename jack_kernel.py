@@ -13225,23 +13225,21 @@ class OpenAICompatibleBackend:
             async for event_name, payload_text in iter_backend_sse_payloads(response.aiter_lines()):
                 data_text = payload_text.strip()
                 if event_name == "error":
-                    raise HTTPException(status_code=502, detail="Backend reported an SSE error event.")
+                    raise BackendStreamInterrupted("Backend reported an SSE error event.")
                 if data_text == "[DONE]":
                     if not terminal_seen:
-                        raise HTTPException(status_code=502, detail="Backend stream ended without a terminal finish reason.")
+                        raise BackendStreamInterrupted("Backend stream ended without a terminal finish reason.")
                     break
                 if not data_text or data_text == "ping":
                     continue
                 try:
                     chunk = json.loads(data_text)
                 except json.JSONDecodeError:
-                    raise HTTPException(
-                        status_code=502, detail="Malformed backend SSE chunk."
-                    ) from None
+                    raise BackendStreamInterrupted("Malformed backend SSE chunk.") from None
                 if not isinstance(chunk, dict):
-                    raise HTTPException(status_code=502, detail="Backend SSE chunk must be an object.")
+                    raise BackendStreamInterrupted("Backend SSE chunk must be an object.")
                 if chunk.get("error") is not None:
-                    raise HTTPException(status_code=502, detail="Backend reported an SSE error.")
+                    raise BackendStreamInterrupted("Backend reported an SSE error.")
                 choices = chunk.get("choices")
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     if choices[0].get("finish_reason") is not None:
@@ -13254,7 +13252,7 @@ class OpenAICompatibleBackend:
                     )
                 yield chunk
             if not terminal_seen:
-                raise HTTPException(status_code=502, detail="Backend stream disconnected before terminal finish.")
+                raise BackendStreamInterrupted("Backend stream disconnected before terminal finish.")
             self._observe_native_rolling(model, rolling_usage, primary=url == primary_url, terminal=True)
         finally:
             if AGENTIC_MODE and not cache_usage_reported:
@@ -13344,6 +13342,13 @@ def _unreleased_partial_answer(stage_key: Optional[str], content: str, *, stream
         ULTRA_MODE and stage_key == "extended_synthesis")
     public = public_stream_stage or (AGENTIC_MODE and stage_key == "extended_initial")
     return content if public and not (streamed and public_stream_stage) else ""
+
+
+class BackendStreamInterrupted(HTTPException):
+    """A backend SSE body ended or failed its transport contract."""
+
+    def __init__(self, detail: str):
+        super().__init__(status_code=502, detail=detail)
 
 
 class IncompleteStageOutput(RuntimeError):
@@ -14908,6 +14913,26 @@ class JackQwenKernel:
                 except StopAsyncIteration:
                     pending_next = None
                     break
+                except (BackendStreamInterrupted, httpx.RequestError):
+                    pending_next = None
+                    # A failed backend body is distinct from a client
+                    # detach. Keep answer-owned text already received, but
+                    # never admit incomplete tool proposals or private stages.
+                    if content_parts and (
+                            _structured_answer_profile(profile)
+                            or (AGENTIC_MODE and stage_key == "extended_initial")
+                            or (CODE_DEBUGGING_MODE and stage_key == "debug_summary")):
+                        partial = "".join(content_parts)
+                        if _active_output_contract() is not None:
+                            raise StructuredOutputIncomplete(
+                                "Structured output did not reach a recognized terminal state",
+                                content=partial, stage_key=stage_key, usage=dict(usage),
+                            ) from None
+                        raise IncompleteStageOutput(
+                            stage_key=stage_key, content=partial, usage=dict(usage),
+                            finish_reason=None, streamed=True,
+                        ) from None
+                    raise
                 pending_next = None
 
                 if chunk.get("_jack_keepalive"):
@@ -19005,13 +19030,17 @@ class JackQwenKernel:
             _agentic_mark_stage1_failure(type(exc).__name__)
             wire = exc.public_content()
             self._publish_incomplete_handoff(wire, history=sanitize_agent_request(request_body)["messages"])
+            pending = _TOOL_RECOVERY_PENDING.get()
             failure = {
                 "id": f"chatcmpl-jack-incomplete-{uuid.uuid4().hex}",
                 "object": "chat.completion.chunk", "created": int(time.time()),
                 "model": self.cfg.virtual_model,
                 "choices": [{"index": 0, "delta": {"content": wire},
                              "finish_reason": exc.finish_reason}],
-                "usage": normalize_usage(exc.usage or {}),
+                "usage": usage_delta(
+                    normalize_usage(exc.usage or {}),
+                    normalize_usage(dict(pending.usage)) if pending is not None else {},
+                ),
             }
             yield ("data: " + json.dumps(failure) + "\n\n").encode("utf-8")
             yield b"data: [DONE]\n\n"
