@@ -7366,7 +7366,26 @@ def _output_schema_matches(schema: Dict[str, Any], value: Any) -> bool:
     return match(schema, value)
 
 
-def _require_json_object_output(content: Any) -> None:
+class StructuredOutputIncomplete(HTTPException):
+    """Operational format failure; evidence is private to the owning request.
+
+    Keep the existing HTTP contract and never certify invalid JSON as a
+    successful answer. The accepted tool frontier can still be retired with
+    independently eligible evidence instead of replaying the inference.
+    """
+
+    def __init__(self, detail: str, *, content: Any = None, stage_key: Optional[str] = None,
+                 usage: Optional[Dict[str, Any]] = None):
+        super().__init__(status_code=502, detail=detail)
+        self.stage_key = stage_key
+        self.evidence_content = (
+            content if isinstance(content, str) and stage_key in {"thesis", "extended_synthesis"} else ""
+        )
+        self.usage = usage
+        self.finish_reason = "operational_incomplete"
+
+
+def _require_json_object_output(content: Any, *, usage: Optional[Dict[str, Any]] = None) -> None:
     """Check exact answer bytes, without extracting, rewriting or logging them."""
     contract = _active_output_contract()
     if contract is None:
@@ -7399,9 +7418,12 @@ def _require_json_object_output(content: Any) -> None:
     except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
         valid = False
     if not valid:
-        raise HTTPException(status_code=502, detail=(
+        raise StructuredOutputIncomplete(
             "Jack Kernel Message: Backend did not produce the requested JSON object or supported schema. "
-            "The output is not certified as complete; completed tool effects are not replayed."))
+            "The output is not certified as complete; completed tool effects are not replayed.",
+            content=content, stage_key="extended_synthesis" if ULTRA_MODE else "thesis",
+            usage=usage,
+        )
 
 _SEQUENTIAL_WITHHELD_NOTICE = (
     "Caller requested sequential tool calls. Additional proposed calls were not executed. "
@@ -14335,7 +14357,11 @@ class JackQwenKernel:
             # Structured contracts keep their explicit failure semantics, but
             # ordinary safe partial content remains available to the caller.
             if _active_output_contract() is not None and reason != "content_filter":
-                raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+                raise StructuredOutputIncomplete(
+                    "Structured output did not reach a recognized terminal state",
+                    content=_content_to_text(msg.get("content")) if _structured_answer_profile(profile) else None,
+                    stage_key=stage_key, usage=dict(usage),
+                )
             raise IncompleteStageOutput(stage_key=stage_key, content=_content_to_text(msg.get("content")),
                                         usage=dict(usage), finish_reason=reason, streamed=False)
         if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
@@ -15089,7 +15115,11 @@ class JackQwenKernel:
         if (finish_reason not in {"stop", "tool_calls", "length", "max_tokens", "max_output_tokens"}
                 or (finish_reason == "tool_calls" and not tool_state)):
             if _active_output_contract() is not None and finish_reason != "content_filter":
-                raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+                raise StructuredOutputIncomplete(
+                    "Structured output did not reach a recognized terminal state",
+                    content=message["content"] if _structured_answer_profile(profile) else None,
+                    stage_key=stage_key, usage=dict(usage),
+                )
             raise IncompleteStageOutput(stage_key=stage_key, content=message["content"],
                                         usage=dict(usage), finish_reason=finish_reason, streamed=True)
         if (AGENTIC_MODE and stage_key == "extended_initial" and not _one_shot_max_enabled()
@@ -17865,12 +17895,15 @@ class JackQwenKernel:
         content = msg.get("content")
         if _JSON_OBJECT_OUTPUT.get() and choice.get("finish_reason") not in {
                 "stop", "length", "max_tokens", "max_output_tokens", "content_filter"}:
-            raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+            raise StructuredOutputIncomplete(
+                "Structured output did not reach a recognized terminal state",
+                content=content, stage_key="thesis", usage=dict(usage),
+            )
         finish = choice.get("finish_reason")
         if _native_json_object_compatible() and finish in {
                 "stop", "length", "max_tokens", "max_output_tokens", "content_filter", "operational_incomplete"}:
             if finish == "stop":
-                _require_json_object_output(content)
+                _require_json_object_output(content, usage=dict(usage))
             if isinstance(content, str) and content.strip():
                 await self._retire_pending_tool_resume(state, terminal_answer={
                     "content": content, "finish_reason": finish, "usage": normalize_usage(dict(usage)),
@@ -18227,7 +18260,10 @@ class JackQwenKernel:
         content = msg.get("content")
         if _JSON_OBJECT_OUTPUT.get() and choice.get("finish_reason") not in {
                 "stop", "length", "max_tokens", "max_output_tokens", "content_filter"}:
-            raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+            raise StructuredOutputIncomplete(
+                "Structured output did not reach a recognized terminal state",
+                content=content, stage_key="thesis", usage=dict(usage),
+            )
         return KernelResult(
             content=content,
             tool_calls=None,
@@ -18360,7 +18396,7 @@ class JackQwenKernel:
                 )
                 terminal = (
                     isinstance(failure, ToolRecoveryExhausted)
-                    or isinstance(failure, IncompleteStageOutput)
+                    or isinstance(failure, (IncompleteStageOutput, StructuredOutputIncomplete))
                     or (isinstance(failure, GenerationBudgetExceeded)
                         and (not admission_blocked or _one_shot_max_enabled()))
                     or (isinstance(failure, Exception) and checkpoint_retiring_failure(failure))
@@ -18395,20 +18431,21 @@ class JackQwenKernel:
                             and state.accepted_tool_results is not None
                             and isinstance(failure, (ToolRecoveryExhausted, RepeatedToolCycleInterrupt,
                                                      RepeatedLoopInterrupt, IncompleteStageOutput,
-                                                     GenerationBudgetExceeded))
+                                                     StructuredOutputIncomplete, GenerationBudgetExceeded))
                             and public_security_failure(failure) is None
                             and not (isinstance(failure, ToolRecoveryExhausted)
                                      and failure.state.consecutive_policy_denials >= POLICY_REPEAT_LIMIT)
                         )
                         if (retain_incomplete and state.stage_key == "thesis"
                                 and _native_json_object_compatible()
-                                and isinstance(failure, (IncompleteStageOutput, GenerationBudgetExceeded))
+                                and isinstance(failure, (IncompleteStageOutput, StructuredOutputIncomplete,
+                                                         GenerationBudgetExceeded))
                                 and failure.stage_key == "thesis"
                                 and failure.evidence_content.strip()):
                             await self._retire_pending_tool_resume(state, terminal_answer={
                                 "content": failure.evidence_content,
-                                "finish_reason": (failure.finish_reason if isinstance(failure, IncompleteStageOutput)
-                                                  else "length"),
+                                "finish_reason": (failure.finish_reason if isinstance(
+                                    failure, (IncompleteStageOutput, StructuredOutputIncomplete)) else "length"),
                                 "usage": normalize_usage(dict(failure.usage or {})),
                             })
                         elif retain_incomplete:
@@ -18496,7 +18533,25 @@ class JackQwenKernel:
                             state.resume_id,
                         )
                     else:
-                        await self._retire_pending_tool_resume(state)
+                        # An interrupted optional archive or final publication
+                        # may leave the durable journal committed before the
+                        # request finishes its ordinary retirement. Preserve
+                        # the already-owned frozen evidence in that case.
+                        committed = False
+                        if (record is not None and state.accepted_tool_results is not None
+                                and state.frozen_stage1_answer is not None
+                                and not _one_shot_max_enabled()):
+                            try:
+                                row = _agentic_forensic_journal().get(record.turn_id)
+                                committed = bool(
+                                    row is not None and row["status"] == "complete"
+                                    and row["runtime_id"] == RUNTIME_ID and row["lane_id"] == LANE_ID
+                                    and row["stage1_attempt"] == state.durable_owner_attempt
+                                    and row["a1_sha256"] == _sha256_text(state.frozen_stage1_answer)
+                                )
+                            except (sqlite3.Error, OSError, UnicodeError):
+                                committed = False
+                        await self._retire_pending_tool_resume(state, retain_frozen=committed)
             elif state is not None and state.in_flight:
                 # Disconnect is not invalidation of accepted tool evidence.
                 # The backend stream is closed before this scope runs; re-arm
@@ -20111,9 +20166,12 @@ class JackQwenKernel:
                     if structured_parts is not None:
                         finish = choice.get("finish_reason")
                         if finish == "stop":
-                            _require_json_object_output("".join(structured_parts))
+                            _require_json_object_output("".join(structured_parts), usage=dict(usage))
                         elif finish not in {"length", "max_tokens", "max_output_tokens", "content_filter"}:
-                            raise HTTPException(status_code=502, detail="Structured output did not reach a recognized terminal state")
+                            raise StructuredOutputIncomplete(
+                                "Structured output did not reach a recognized terminal state",
+                                content="".join(structured_parts), stage_key="thesis", usage=dict(usage),
+                            )
                     if pending_state is not None and resume_stage_key == "thesis":
                         content = ("".join(structured_parts) if structured_parts is not None
                                    else (choice.get("message") or {}).get("content"))
@@ -21058,6 +21116,7 @@ def _agentic_forensic_commit(
     else:
         journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
                        before_publish=before_publish)
+    record.status = "complete"
 
 
 def _agentic_forensic_fail_memory(history: List[Dict[str, Any]], reason: str) -> None:

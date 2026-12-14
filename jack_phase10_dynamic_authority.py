@@ -623,13 +623,20 @@ class DurablePendingStore:
                 else:
                     record["status"] = "retired"
                     record["state"] = None
-            elif (status == "retired" and retain_frozen
-                    and record["status"] in {"claimed", "frozen"}
-                    and state is not None and state["results"] is not None
-                    and state.get("frozen_stage1_answer")
-                    and state.get("frozen_stage1_history")
-                    and self._permits(state)):
-                record["status"] = "retired_evidence"
+            elif status == "retired" and retain_frozen:
+                if record["status"] not in {"claimed", "frozen"}:
+                    raise ValueError("invalid frozen evidence retirement")
+                if state is not None and state["results"] is not None and self._permits(state):
+                    # A1 may have been privacy-ineligible when frozen. Keep
+                    # only the already screened accepted evidence rather than
+                    # deleting it merely because another artifact is absent.
+                    record["status"] = (
+                        "retired_evidence" if state.get("frozen_stage1_answer")
+                        and state.get("frozen_stage1_history") else "retired_incomplete"
+                    )
+                else:
+                    record["status"] = "retired"
+                    record["state"] = None
             else:
                 record["status"] = status
                 record["state"] = None
