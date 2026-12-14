@@ -648,8 +648,9 @@ def test_coder_stage2_uses_coder_outcome_without_planner_reasoning(monkeypatch, 
             canonical_history=h,
         )
         text = wire[-1]["content"]
-        assert "CODER_COMPLETED" in text
-        assert "CODER_R1_UNIQUE" in text
+        assert "coder_frozen_response (frozen Coder answer, historical evidence):\nCODER_COMPLETED" in text
+        assert "FROZEN NATIVE REASONING (executor):\nCODER_R1_UNIQUE" in text
+        assert "jack_stage1_frozen_working_evidence" not in text
         assert "SPEC_UNIQUE" not in text
         assert "PLANNER_R1_UNIQUE" not in text
     assert h[1]["content"] == "SPEC_UNIQUE: verify saved clock."
@@ -1431,7 +1432,8 @@ def test_image_tool_wire_projection_preserves_batch_and_source(monkeypatch, tmp_
     capsule = {"events": [{"type": "returned_result", "call_id": "a", "content": source[2]["content"]}]}
     memory = k._working_evidence_capsule_content(capsule)
     assert memory[-1] == image
-    assert '"attached_image_reference"' in memory[0]["text"]
+    assert "Attached evidence image 1 (see attachment)." in memory[0]["text"]
+    assert "screenshot" in memory[0]["text"]
     assert "data:image" not in memory[0]["text"]
     assert capsule["events"][0]["content"] == source[2]["content"]
 

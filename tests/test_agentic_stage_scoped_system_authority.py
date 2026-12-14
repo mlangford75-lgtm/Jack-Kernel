@@ -46,11 +46,13 @@ def assert_memory_wire(k, messages, *, user, answer, reasoning):
     suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
     text = messages[1]["content"]
     assert text.startswith(prefix) and text.endswith(suffix)
-    capsule = json.loads(text[len(prefix):-len(suffix)])
-    assert capsule["scope"] == "authenticated_current_turn_only"
-    assert capsule["events"] == ([] if reasoning is None else [
-        {"type": "reasoning_segment", "phase": "initial", "content": reasoning}
-    ])
+    body = text[len(prefix):-len(suffix)]
+    expected = "Scope: authenticated current turn only.\n"
+    if reasoning is None:
+        expected += "No current-turn reasoning or tool evidence was recorded."
+    else:
+        expected += "FROZEN NATIVE REASONING (initial):\n" + reasoning + "\nEND FROZEN NATIVE REASONING"
+    assert body == expected
     wire = json.dumps(messages, ensure_ascii=False)
     assert user not in wire and answer not in wire
     assert all(not any(field in m for field in ("reasoning_content", "reasoning", "thinking"))

@@ -126,7 +126,10 @@ def test_muse_uses_its_template_max_without_generic_effort(monkeypatch, tmp_path
         prefix = "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
         suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
         assert source.startswith(prefix) and source.endswith(suffix)
-        assert json.loads(source[len(prefix):-len(suffix)])["events"] == []
+        assert source[len(prefix):-len(suffix)] == (
+            "Scope: authenticated current turn only.\n"
+            "No current-turn reasoning or tool evidence was recorded."
+        )
         assert "Build a clock" not in json.dumps(p["messages"])
         assert "Frozen answer" not in json.dumps(p["messages"])
     if stage == "extended_initial":

@@ -2108,30 +2108,119 @@ def _normalize_backend_finish_reason(reason: Any, structured_calls: Any = None) 
 
 
 def _working_evidence_capsule_content(capsule: Dict[str, Any]) -> Any:
-    """Carry image evidence as actual media, not token-expensive quoted base64."""
+    """Render owned evidence as readable chronological source, not a JSON ledger.
+
+    The collector, canonical history, receipts and journal remain unchanged.
+    An exact duplicate text body may be referenced only when the same bytes
+    of source text remain in a later result in this projection. Neither a
+    tool name nor reported success establishes filesystem recoverability.
+    """
     media: List[Dict[str, Any]] = []
-    events = []
-    for event in capsule["events"]:
-        parts = (_tool_image_content_parts(event.get("content"))
-                 if event.get("type") == "returned_result" else None)
-        if parts is None:
-            events.append(event)
-            continue
-        # Keep the result's text and ordered image references in its original
-        # chronological position. The actual image blocks accompany the JSON.
-        blocks = []
-        for block in event["content"]:
-            if block["type"] == "image_url":
-                media.append(block)
-                blocks.append({"type": "attached_image_reference", "index": len(media)})
+    events = capsule["events"]
+    lines = [
+        "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.",
+        "Scope: authenticated current turn only.",
+    ]
+
+    def source_text(value: Any) -> str:
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+    def unique_fields(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        fields: Dict[str, Any] = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError("ambiguous duplicate argument field")
+            fields[key] = value
+        return fields
+
+    # Index only exact string results; no guessed path alias, partial match,
+    # reported-success shortcut or filesystem access is needed for deduplication.
+    later_results = {
+        event["content"]: (position, event["call_id"])
+        for position, event in enumerate(events)
+        if event.get("type") == "returned_result"
+        and isinstance(event.get("content"), str)
+        and isinstance(event.get("call_id"), str) and event["call_id"]
+    }
+    for position, event in enumerate(events):
+        kind = event.get("type")
+        if kind == "reasoning_segment":
+            lines.extend((
+                "FROZEN NATIVE REASONING (" + str(event.get("phase") or "stage1") + "):",
+                event["content"],
+                "END FROZEN NATIVE REASONING",
+            ))
+        elif kind == "issued_calls":
+            for call in event["calls"]:
+                fn = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(fn, dict):
+                    lines.extend(("TOOL CALL (record):", source_text(call)))
+                    continue
+                lines.extend((
+                    "TOOL CALL: " + source_text(fn.get("name"))
+                    + " | id=" + source_text(call.get("id")),
+                    "Call metadata: " + source_text({k: v for k, v in call.items()
+                                                    if k not in {"id", "function"}}),
+                ))
+                extra = {k: v for k, v in fn.items() if k not in {"name", "arguments"}}
+                if extra:
+                    lines.append("Function metadata: " + source_text(extra))
+                args = fn.get("arguments")
+                try:
+                    parsed = (json.loads(args, object_pairs_hook=unique_fields)
+                              if isinstance(args, str) else args)
+                except (ValueError, TypeError, RecursionError):
+                    parsed = None
+                if isinstance(parsed, dict) and isinstance(parsed.get("content"), str):
+                    body = parsed["content"]
+                    lines.append("Other arguments: " + source_text({
+                        k: v for k, v in parsed.items() if k != "content"
+                    }))
+                    lines.append("Argument content:")
+                    repeated = later_results.get(body)
+                    if repeated is not None and repeated[0] > position:
+                        lines.append("Exact content retained in later tool result id="
+                                     + repeated[1] + " (source text equality only).")
+                    else:
+                        lines.append(body)
+                    lines.append("END ARGUMENT CONTENT")
+                else:
+                    lines.extend(("Arguments:", source_text(args)))
+        elif kind in {"returned_result", "host_retired_tool_receipt", "host_tool_rejection"}:
+            label = {
+                "returned_result": "TOOL RESULT",
+                "host_retired_tool_receipt": "HOST RETIRED TOOL RECEIPT",
+                "host_tool_rejection": "HOST TOOL REJECTION (not executed)",
+            }[kind]
+            lines.append(label + ":")
+            for key, value in event.items():
+                if key not in {"type", "content"}:
+                    lines.append(key + ": " + source_text(value))
+            content = event.get("content")
+            parts = _tool_image_content_parts(content) if kind == "returned_result" else None
+            if parts is None:
+                lines.append(source_text(content))
             else:
-                blocks.append(block)
-        events.append({**event, "content": blocks})
-    text = (
-        "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
-        + json.dumps({**capsule, "events": events}, ensure_ascii=False, default=str)
-        + "\nEND JACK WORKING-STATE SOURCE DATA."
-    )
+                for block in content:
+                    if block["type"] == "image_url":
+                        media.append(block)
+                        lines.append("Attached evidence image " + str(len(media)) + " (see attachment).")
+                    else:
+                        lines.append(block["text"])
+            lines.append("END " + label)
+        else:
+            # Preserve unrecognized evidence instead of silently dropping it.
+            lines.extend(("OTHER HISTORICAL EVIDENCE:", source_text(event)))
+    if not events:
+        lines.append("No current-turn reasoning or tool evidence was recorded.")
+    if "coder_frozen_response" in capsule:
+        lines.extend((
+            "coder_frozen_response (frozen Coder answer, historical evidence):",
+            capsule["coder_frozen_response"],
+            "END FROZEN CODER RESPONSE",
+        ))
+    lines.append("END JACK WORKING-STATE SOURCE DATA.")
+    text = "\n".join(lines)
     if not media:
         return text
     return [{"type": "text", "text": text},
@@ -2145,7 +2234,7 @@ def _agentic_stage2_project_historical_evidence(
     prepared_messages: List[Dict[str, Any]],
     canonical_history: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """Model-facing Stage 2 source contains chronological R1/tool evidence, never A1.
+    """Model-facing Stage 2 contains chronological R1/tool evidence and Coder A1 only.
 
     Authenticated U/A1 and their ownership remain preserved in canonical history
     and the forensic journal; the capsule has no active tool authority.
@@ -2189,8 +2278,8 @@ def _agentic_stage2_project_historical_evidence(
         # A1 is copied to this memory request; only R1 and real tool evidence.
         if canonical_history is None:
             raise ForensicConflict("Agentic memory requires owned tool history")
-        # The same source-only capsule is used for Balanced and Thorough;
-        # only their Stage-2 native-thinking settings differ.
+        # All profiles share the readable source projection; their native
+        # thinking and ownership contracts remain unchanged.
         observed_events = _agentic_stage2_chronological_source(canonical_history)
         source_capsule = {
             "kind": "jack_stage1_frozen_working_evidence",
