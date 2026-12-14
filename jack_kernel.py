@@ -588,7 +588,8 @@ def _configure_durable_checkpoint_store() -> None:
     filename = "pending-" + hashlib.sha256(
         json.dumps([RUNTIME_ID, LANE_ID]).encode("utf-8")).hexdigest() + ".sqlite3"
     KERNEL._pending_authority._durable = DurablePendingStore(
-        root / filename, keys[0].value, owner, _diagnostic_archive_allowed)
+        root / filename, keys[0].value, owner, _diagnostic_archive_allowed,
+        owner_dead=lambda pid: _pid_liveness(pid) is False)
 
 
 RUNTIME_STARTED_AT_UNIX = time.time()
@@ -5923,6 +5924,7 @@ def _recovery_repeats_completed_mutation(
     frontier_ids = set()
     pending = _TOOL_RECOVERY_PENDING.get() if stage_key is not None else None
     if (pending is not None and pending.in_flight and pending.stage_key == stage_key
+            and not getattr(pending, "interrupted_inference", False)
             and pending.history and pending.accepted_tool_results and pending.expected_tool_call_ids):
         expected = set(pending.expected_tool_call_ids)
         accepted = {item.get("tool_call_id"): item for item in pending.accepted_tool_results}
@@ -12652,6 +12654,28 @@ class OpenAICompatibleBackend:
             emit_tas_context_report(stage_messages, payload, profile.name, LOG)
         return payload, cache_decision
 
+    def _note_durable_backend_dispatch(self, payload, meter, profile):
+        # Streaming iterator tasks inherit the exact request context, not
+        # independent execution authority.
+        owner = _REQUEST_RESUME_OWNER.get()
+        state = _TOOL_RECOVERY_PENDING.get()
+        if (owner is None or state is None or owner.get("state") is not state
+                or owner["kernel"].backend is not self
+                or state.frozen_stage1_history is not None
+                or meter is None or meter.stage_key != state.stage_key):
+            return
+        conventional = (meter.context is None and meter._controls is None
+                        and not meter._extended_controls_prepared
+                        and profile.max_tokens is None
+                        and not any(key in payload for key in (
+                            "max_tokens", "max_completion_tokens", "max_output_tokens",
+                            "reasoning_budget", "reasoning_budget_tokens",
+                            "max_reasoning_tokens", "thinking_budget", "budget_tokens")))
+        try:
+            owner["kernel"]._pending_authority.note_dispatch(state, conventional=conventional)
+        except DynamicAuthorityUnavailable:
+            raise DurableContinuationFenceUnavailable() from None
+
     async def chat(
         self,
         *,
@@ -12679,6 +12703,7 @@ class OpenAICompatibleBackend:
             if url == primary_url:
                 payload = await meter.prepare_request(payload, messages)
         async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
+            self._note_durable_backend_dispatch(current_payload, meter, profile)
             try:
                 if self._same_backend_origin(url):
                     return await self._client.post(url, headers=self._headers(), json=current_payload)
@@ -12842,6 +12867,7 @@ class OpenAICompatibleBackend:
                 payload = await meter.prepare_request(payload, messages)
 
         async def send_stream(current_payload: Dict[str, Any], *, allow_aux_fallback: bool = False) -> httpx.Response:
+            self._note_durable_backend_dispatch(current_payload, meter, profile)
             try:
                 req = self._completion_backend_request(url, current_payload)
                 if self._same_backend_origin(url):
@@ -13629,6 +13655,7 @@ class PendingToolResume:
     restored_after_restart: bool = False
     durable_restore_boot: Optional[str] = field(default=None, repr=False)
     durable_retry_accounting: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    interrupted_inference: bool = False
 
 
 class RuntimeActivityTracker:
@@ -14286,7 +14313,9 @@ class JackQwenKernel:
                 msg["_jack_phase4_withheld_tool_call_ids"] = withheld_ids
                 msg["_jack_private_deferred_tool_policy_keys"] = deferred_policy_keys
 
-        if (_stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery")
+        recovery_pending = _TOOL_RECOVERY_PENDING.get()
+        if ((_stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery")
+                or getattr(recovery_pending, "interrupted_inference", False))
                 and msg.get("tool_calls")
                 and _recovery_repeats_completed_mutation(history, msg["tool_calls"], stage_key=stage_key)):
             history[:] = _tool_recovery_check(
@@ -15222,7 +15251,10 @@ class JackQwenKernel:
 
         # The empty-stream retry may propose tools, but must not replay an
         # already completed mutation under a fresh tool-call ID.
-        if (empty_stream_retry_depth > 0 and message.get("tool_calls")
+        recovery_pending = _TOOL_RECOVERY_PENDING.get()
+        if ((empty_stream_retry_depth > 0
+                or getattr(recovery_pending, "interrupted_inference", False))
+                and message.get("tool_calls")
                 and _recovery_repeats_completed_mutation(history, message["tool_calls"], stage_key=stage_key)):
             repair_history = _tool_recovery_check(
                 history, message,
@@ -16383,6 +16415,16 @@ class JackQwenKernel:
             recovery = dict(recovery)
             recovery["seen_tool_ids"] = set(recovery["seen_tool_ids"])
             recovery = ToolRecoveryState(**recovery)
+        interrupted = bool(material.get("_abrupt_conventional") or material.get("interrupted_inference"))
+        meter = GenerationBudgetMonitor.restore_durable_retry(material.get("durable_retry_accounting"))
+        if interrupted:
+            # Recover task/evidence, not a new extended allowance. Conventional
+            # wire dispatch had no independent kernel budget to renew.
+            if meter.context is not None or meter._extended_controls_prepared:
+                raise TaskContinuationUnavailable("receiver_accounting")
+            meter.stage_key = material["stage"]
+            meter.accounting.total_known = meter.accounting.reasoning_known = False
+            meter._policy_resolved = True
         restored = PendingToolResume(
             resume_id=material["resume"], stage_key=material["stage"],
             history=history, secondary_system=material["secondary_system"],
@@ -16393,9 +16435,9 @@ class JackQwenKernel:
             deferred_tool_policy_keys=tuple(material["deferred_policy_keys"]),
             deferred_tool_retry_payload=material["deferred_retry_payload"],
             tool_recovery=recovery,
-            generation_budget=GenerationBudgetMonitor.restore_durable_retry(
-                material.get("durable_retry_accounting")),
+            generation_budget=meter,
             durable_retry_accounting=material.get("durable_retry_accounting"),
+            interrupted_inference=interrupted,
             sequential_tools=material["sequential_tools"],
             json_object_output=material["json_object_output"],
             backend_binding=tuple(material["backend_binding"]) if material["backend_binding"] else None,
@@ -16416,14 +16458,15 @@ class JackQwenKernel:
             turn = history[index].get("_jack_agentic_turn_id")
             row = _agentic_forensic_journal().get(turn) if isinstance(turn, str) else None
             if (row is None or row["runtime_id"] != RUNTIME_ID or row["lane_id"] != LANE_ID
-                    or row["status"] != ("stage1_frozen" if frozen else "awaiting_tool")
+                    or row["status"] not in ({"stage1_frozen"} if frozen else
+                        {"awaiting_tool", "stage1_active"} if interrupted else {"awaiting_tool"})
                     or row["request_sha256"] != target.sha256
                     or row["stage1_attempt"] != restored.durable_owner_attempt
                     or row["stage2_attempt"] is not None
                     or (frozen and row["a1_sha256"] != _sha256_text(restored.frozen_stage1_answer))):
                 raise TaskContinuationUnavailable("unbound_tool")
             lifecycle = AgenticTurnLifecycle(
-                turn, target, status="response_frozen" if frozen else "awaiting_tool",
+                turn, target, status="response_frozen" if frozen else row["status"],
                 stage1_attempt_id=row["stage1_attempt"],
                 frozen_a1_sha256=row["a1_sha256"] if frozen else "")
             existing = _AGENTIC_TURN_LIFECYCLES.get(turn)
@@ -16644,6 +16687,15 @@ class JackQwenKernel:
         _tool_recovery_record_results(state, tool_messages, tracker=tracker)
         history = copy.deepcopy(state.history)
         history.extend(tool_messages)
+        if state.interrupted_inference:
+            history.append({"role": "user",
+                "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+                           "The prior conventional inference was interrupted. Continue the original "
+                           "task from the authenticated results. Do not repeat completed or "
+                           "unresolved external effects. Prior inference consumption is unknown.",
+                "_jack_internal_tool_validation_rejection": True,
+                **({"_jack_internal_coder_planner_advisory": True}
+                   if state.stage_key == "coder_planner" else {})})
         if tracker.exhausted:
             raise ToolRecoveryExhausted(
                 state=tracker, history=history, stage_key=state.stage_key,

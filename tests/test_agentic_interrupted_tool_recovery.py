@@ -1133,6 +1133,36 @@ def test_omni_durable_clean_suspension_recovery(monkeypatch, tmp_path):
             assert material["history"][-2]["content"] == "exact returned source"
             assert material["calls"][successor_call["id"]] == successor_call
             await fourth._retire_pending_tool_resume(fourth_state)
+        # A conventional attempt is interrupted after dispatch. A different
+        # boot ID alone is insufficient to recover a claimed frontier.
+        next_messages = [*messages, {"role": "assistant", "content": "",
+            "tool_calls": [successor_call]}, {"role": "tool",
+            "tool_call_id": successor_call["id"], "content": "new exact evidence"}]
+        accepted, _ = await fourth._consume_pending_tool_resume(next_messages)
+        fourth._pending_authority.start_inference(accepted)
+        fourth._pending_authority.note_dispatch(accepted, conventional=True)
+        dead = k.JackQwenKernel(kernel.backend, k.CFG)
+        dead._pending_authority._durable = k.DurablePendingStore(
+            path, key, scope, lambda _: True, owner_dead=lambda _: False)
+        from jack_phase10_dynamic_authority import os as store_os
+        live_pid = store_os.getpid()
+        with monkeypatch.context() as probe:
+            probe.setattr(store_os, "getpid", lambda: live_pid + 1)
+            with pytest.raises(k.TaskContinuationUnavailable):
+                await dead._consume_pending_tool_resume(next_messages)
+            dead._pending_authority._durable._owner_dead = lambda pid: pid == live_pid
+            k._AGENTIC_TURN_LIFECYCLES.clear()
+            recovered, evidence = await dead._consume_pending_tool_resume(next_messages)
+        assert recovered.interrupted_inference and recovered.restored_after_restart
+        assert recovered.history == accepted.history
+        assert evidence[0]["content"] == "new exact evidence"
+        assert not recovered.generation_budget.accounting.total_known
+        assert not recovered.generation_budget.accounting.reasoning_known
+        assert recovered.generation_budget._policy_resolved
+        assert recovered.generation_budget.context is None
+        with pytest.raises(k.DynamicAuthorityUnavailable):
+            fourth._pending_authority.start_inference(accepted)
+        await dead._retire_pending_tool_resume(recovered)
         await third._retire_pending_tool_resume(resumed)
         await kernel.backend.close()
 

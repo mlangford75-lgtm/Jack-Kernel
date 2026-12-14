@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import time
 import os
+import socket
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -115,6 +116,7 @@ def _material(state, context_type):
         "restored_after_restart": getattr(state, "restored_after_restart", False),
         "durable_restore_boot": getattr(state, "durable_restore_boot", None),
         "durable_retry_accounting": getattr(state, "durable_retry_accounting", None),
+        "interrupted_inference": getattr(state, "interrupted_inference", False),
         "debugging_run_id": state.debugging_run_id,
         "deferred_rejections": state.deferred_tool_rejection_errors,
         "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
@@ -135,7 +137,7 @@ class DurablePendingStore:
     An active or uncertain claimed record never renews allowance.
     The host must protect storage against external rollback.
     """
-    def __init__(self, path, key, scope, permits):
+    def __init__(self, path, key, scope, permits, *, owner_dead=None):
         from cryptography.fernet import Fernet
         self._path = path
         self._cipher = Fernet(key.encode("ascii"))
@@ -144,6 +146,23 @@ class DurablePendingStore:
                                      hashlib.sha256).digest()
         self._boot = secrets.token_hex(32)
         self._permits = permits
+        self._owner_dead = owner_dead
+        self._host = socket.gethostname()
+
+    def _abrupt_conventional_retry(self, record):
+        # The store is operator-provisioned private local storage. A boot
+        # identifier alone does not prove death. Legacy and bounded attempts
+        # and retrospective work cannot grant automatic restart inference.
+        state = record.get("state")
+        pid = record.get("pid")
+        return bool(record["status"] == "claimed"
+                    and record.get("dispatch_class") == "conventional_unmetered"
+                    and record.get("host") == self._host
+                    and type(pid) is int and pid > 0 and pid != os.getpid()
+                    and self._owner_dead is not None
+                    and self._owner_dead(pid) is True
+                    and state is not None and state["results"] is not None
+                    and state["frozen_stage1_history"] is None)
 
     def _locator(self, call_id):
         return hmac.new(self._locator_key, call_id.encode("utf-8", "surrogatepass"),
@@ -206,6 +225,7 @@ class DurablePendingStore:
         if state["in_flight"] or state["results"] is not None or state["frozen_stage1_history"] is not None:
             raise DynamicAuthorityUnavailable("invalid durable suspension")
         record = {"scope": self._scope, "boot": self._boot, "resume": state["resume"],
+                  "pid": os.getpid(), "host": self._host,
                   "expected": state["expected"], "withheld": state["withheld"],
                   "created": state["created_at"], "status": "awaiting", "state": state}
         with self._transaction() as db:
@@ -261,13 +281,15 @@ class DurablePendingStore:
             record = next(iter(rows.values()))
             if record["created"] < time.time() - 6 * 60 * 60:
                 return None
-            if (record["status"] not in {"awaiting", "accepted", "frozen"}
+            abrupt = self._abrupt_conventional_retry(record)
+            if ((record["status"] not in {"awaiting", "accepted", "frozen"} and not abrupt)
                     or record["boot"] == self._boot or record["state"] is None
                     or len(ids) != len(set(ids)) or set(ids) != set(record["expected"])):
                 raise ValueError("durable suspension not recoverable")
             # A load is observational. Ownership changes only in the atomic
             # claim transaction after caller evidence has been corroborated.
-            return {**record["state"], "_restore_boot": record["boot"]}
+            return {**record["state"], "_restore_boot": record["boot"],
+                    "_abrupt_conventional": abrupt}
 
     def claim(self, resume, material, *, new_accept, transfer_from=None):
         state = json.loads(material.decode("utf-8", "surrogatepass"))
@@ -287,8 +309,12 @@ class DurablePendingStore:
             elif own and record["status"] in {"accepted", "claimed", "frozen"}:
                 # Same-process transport retry keeps the live generation ledger.
                 return
-            elif (record["status"] not in {"accepted", "frozen"} or not transfer
-                  or record["state"] is None
+            elif ((record["status"] not in {"accepted", "frozen"}
+                   and not (state.get("interrupted_inference") is True
+                            and self._abrupt_conventional_retry(record)))
+                  or not transfer or record["state"] is None
+                  or (record["state"].get("interrupted_inference", False)
+                      and state.get("interrupted_inference") is not True)
                   or any(record["state"].get(field) != state.get(field) for field in (
                       "results", "context", "frozen_stage1_history",
                       "frozen_stage1_answer", "frozen_stage1_usage",
@@ -297,6 +323,8 @@ class DurablePendingStore:
             if record["status"] != "frozen":
                 record["status"] = "accepted"
             record["boot"] = self._boot
+            record["pid"] = os.getpid()
+            record["host"] = self._host
             record["state"] = state if self._permits(state) else None
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
@@ -347,8 +375,27 @@ class DurablePendingStore:
             if record["status"] == "claimed":
                 return
             record["status"] = "claimed"
+            record["dispatch_class"] = None
             db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
                        (self._seal(record), resume))
+
+    def note_dispatch(self, resume, *, conventional):
+        """Record actual wire class before a backend request can start."""
+        with self._transaction() as db:
+            row = db.execute("SELECT sealed FROM pending_records WHERE resume=?",
+                             (resume,)).fetchone()
+            if row is None:
+                raise ValueError("durable suspension missing")
+            record = self._open(resume, row[0])
+            if record["boot"] != self._boot or record["status"] != "claimed":
+                raise ValueError("durable dispatch ownership changed")
+            kind = ("conventional_unmetered" if conventional
+                    and record.get("dispatch_class") in (None, "conventional_unmetered")
+                    else "bounded_or_unknown")
+            if record.get("dispatch_class") != kind:
+                record["dispatch_class"] = kind
+                db.execute("UPDATE pending_records SET sealed=? WHERE resume=?",
+                           (self._seal(record), resume))
 
     def freeze(self, resume, material):
         """Publish completed A1 before any retrospective operation begins.
@@ -586,6 +633,15 @@ class PendingAuthority:
             raise DynamicAuthorityUnavailable("pending inference not accepted")
         if entry.durable:
             self._durable.start_inference(entry.resume_id)
+
+    def note_dispatch(self, state, *, conventional):
+        entry = self._entries.get(id(state))
+        if entry is None or not entry.durable:
+            return
+        self.verify(state)
+        if not state.in_flight or state.accepted_tool_results is None:
+            raise DynamicAuthorityUnavailable("pending inference not accepted")
+        self._durable.note_dispatch(entry.resume_id, conventional=conventional)
 
     def freeze(self, state, history, answer, *, usage=None):
         """Seal the completed Stage-1 checkpoint during its owned in-flight resume."""
