@@ -86,7 +86,9 @@ from jack_loop_shadow import LongCycleShadowDetector, LongCycleRepeatedReasoning
 from jack_tool_outcomes import reported_tool_outcome, SUCCESS as TOOL_SUCCESS, FAILED as TOOL_FAILED, UNKNOWN as TOOL_UNKNOWN
 from jack_tool_recovery import ToolRecoveryState, ToolRecoveryExhausted, operation_key, POLICY_REPEAT_LIMIT
 from jack_tool_lifecycle import ToolLifecycleObserver
-from jack_phase10_dynamic_authority import PendingAuthority, DynamicAuthorityUnavailable, DurablePendingStore
+from jack_phase10_dynamic_authority import (
+    PendingAuthority, DynamicAuthorityUnavailable, DurablePendingStore, PendingTransactionExpired,
+)
 from jack_cache_orchestrator import CacheDecision, CacheOrchestrator
 from jack_cache_prefix_diagnostics import CacheBytePrefixProbe
 from jack_stage1_cache_stability import Stage1CacheStabilizer
@@ -12793,6 +12795,11 @@ class TaskContinuationUnavailable(HTTPException):
             "submit an explicit new user request with the relevant result as unverified historical data. "
             "Jack cannot certify execution or resume the lost stage."
         ),
+        "expired_tool": (
+            "Jack Kernel Message: The tool continuation checkpoint has expired. "
+            "Preserve the returned result and do not repeat completed effects. "
+            "Submit an explicit new user request with relevant results as unverified historical data."
+        ),
         "durable_state": (
             "Jack Kernel Message: Durable tool continuation is unavailable or no longer safely recoverable. "
             "Preserve the tool result and do not repeat completed effects. "
@@ -15907,6 +15914,8 @@ class JackQwenKernel:
             await self._expire_pending_tool_resumes_locked()
             try:
                 withheld = self._pending_authority.verify_request((call_id,), self._pending_tool_resumes)
+            except PendingTransactionExpired:
+                raise HTTPException(status_code=409, detail="Executor admission checkpoint expired") from None
             except DynamicAuthorityUnavailable:
                 raise HTTPException(status_code=503, detail="Pending tool authority unavailable") from None
             if call_id in withheld:
@@ -16152,6 +16161,8 @@ class JackQwenKernel:
                 returned_withheld = self._pending_authority.verify_request(
                     ids_in_request, self._pending_tool_resumes
                 )
+            except PendingTransactionExpired:
+                raise TaskContinuationUnavailable("expired_tool") from None
             except DynamicAuthorityUnavailable:
                 raise HTTPException(status_code=503, detail="Pending tool authority unavailable") from None
             if returned_withheld:
@@ -16174,6 +16185,8 @@ class JackQwenKernel:
                     self._restore_durable_tool_resume(messages, ids_in_request)
                     returned_withheld = self._pending_authority.verify_request(
                         ids_in_request, self._pending_tool_resumes)
+                except PendingTransactionExpired:
+                    raise TaskContinuationUnavailable("expired_tool") from None
                 except DynamicAuthorityUnavailable:
                     raise TaskContinuationUnavailable("durable_state") from None
                 if returned_withheld:

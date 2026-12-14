@@ -5,6 +5,7 @@ substituted or altered pending binding without trusting mutable state to find it
 """
 import copy
 import hashlib
+import logging
 import hmac
 import json
 import secrets
@@ -12,7 +13,7 @@ import sqlite3
 import time
 import os
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from jack_tool_recovery import ToolRecoveryState
@@ -20,6 +21,14 @@ from jack_tool_recovery import ToolRecoveryState
 
 class DynamicAuthorityUnavailable(RuntimeError):
     pass
+
+
+class PendingTransactionExpired(DynamicAuthorityUnavailable):
+    """An expired transaction is unavailable, not a security violation."""
+
+
+_LOG = logging.getLogger(__name__)
+_EXPIRY_RETRY_SECONDS = 30
 
 
 def _ids(value):
@@ -346,6 +355,7 @@ class _Entry:
     digest: bytes
     interrupted: bool = False
     durable: bool = False
+    expired: bool = False
 
 
 class PendingAuthority:
@@ -357,6 +367,7 @@ class PendingAuthority:
         self._index_invalid = False
         self._invalid = set()
         self._durable = None
+        self._expiry_retry_after = 0.0
 
     def _verify_index(self):
         if self._entries is not self._current_entries:
@@ -398,6 +409,8 @@ class PendingAuthority:
         entry = self._entries.get(key)
         if key in self._invalid or entry is None or entry.state is not state:
             raise DynamicAuthorityUnavailable("pending authority integrity unavailable")
+        if entry.expired:
+            raise PendingTransactionExpired("pending transaction expired")
         if not hmac.compare_digest(entry.digest, self._digest(state)):
             self._invalid.add(key)
             raise DynamicAuthorityUnavailable("pending authority integrity compromised")
@@ -412,6 +425,10 @@ class PendingAuthority:
         for entry in self._entries.values():
             if not ids.intersection(entry.expected + entry.withheld):
                 continue
+            if entry.expired:
+                # Expiry already removed executable bindings. Retained sealed
+                # IDs are a tombstone until durable retirement can be written.
+                raise PendingTransactionExpired("pending transaction expired")
             self.verify(entry.state, allow_interrupted=True)
             if any(live.get(call_id) is not entry.state for call_id in entry.expected):
                 self._invalid.add(id(entry.state))
@@ -517,16 +534,38 @@ class PendingAuthority:
         self._replace_index({**self._entries, id(state): successor})
 
     def expire(self, cutoff, live):
-        """Use sealed lifecycle facts rather than attacker-controlled expiry fields."""
+        """Withdraw stale execution authority even if durable cleanup is unavailable.
+
+        A failed store write retains a sealed, non-executable tombstone. It
+        cannot be resumed or reused as a fresh call. Retry cleanup at a bounded
+        cadence; ordinary requests and independent checkpoints do not depend
+        on the successful retirement of unrelated expired transactions.
+        """
         self._verify_index()
         stale = [entry for entry in self._entries.values()
-                 if entry.created_at < cutoff and not entry.in_flight]
+                 if entry.expired or (entry.created_at < cutoff and not entry.in_flight)]
+        expired = 0
         for entry in stale:
-            self.retire(entry.state)
-            for call_id in entry.expected:
-                if live.get(call_id) is entry.state:
-                    live.pop(call_id, None)
-        return len(stale)
+            if not entry.expired:
+                entry = replace(entry, expired=True)
+                self._replace_index({**self._entries, id(entry.state): entry})
+                for call_id in entry.expected:
+                    if live.get(call_id) is entry.state:
+                        live.pop(call_id, None)
+                expired += 1
+            if entry.durable and time.monotonic() < self._expiry_retry_after:
+                continue
+            try:
+                self.retire(entry.state)
+            except DynamicAuthorityUnavailable:
+                # The index itself is still mandatory authority. Only a
+                # failure to retire this durable record may be deferred.
+                self._verify_index()
+                if not entry.durable:
+                    raise
+                self._expiry_retry_after = time.monotonic() + _EXPIRY_RETRY_SECONDS
+                _LOG.warning("Expired durable tool checkpoint cleanup deferred; execution authority withdrawn")
+        return expired
 
     def retire(self, state):
         self._verify_index()

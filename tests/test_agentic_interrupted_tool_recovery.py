@@ -30,7 +30,7 @@ def load(monkeypatch, tmp_path, reasoning_level="agentic", profile="balanced"):
     return module
 
 
-async def install_pending(k, call_id, *, created_at=None):
+async def install_pending(k, call_id, *, created_at=None, durable=False):
     history = [{"role": "user", "content": "Read the clock source."}]
     k._agentic_begin_turn(history, fresh=True)
     k._agentic_turn_status(history, "awaiting_tool")
@@ -50,7 +50,7 @@ async def install_pending(k, call_id, *, created_at=None):
             "name": "read", "arguments": '{"path":"clock.py"}'},
     }], "_jack_internal_tool_exchange": True})
     async with k.KERNEL._pending_tool_resume_lock:
-        k.KERNEL._pending_authority.register(state)
+        k.KERNEL._pending_authority.register(state, durable=durable)
         k.KERNEL._pending_tool_resumes[call_id] = state
     return state
 
@@ -426,8 +426,21 @@ def test_omni_idle_discovery_expires_only_stale_unowned_checkpoints(monkeypatch,
             return "new-model"
 
         monkeypatch.setattr(backend, "refresh_loaded_model", refresh)
+        from cryptography.fernet import Fernet
+        authority = k.KERNEL._pending_authority
+        authority._durable = k.DurablePendingStore(
+            tmp_path / "expired.sqlite3", Fernet.generate_key().decode("ascii"),
+            b"expiry-owner", lambda _: True)
         stale = await install_pending(k, "expired", created_at=time.time() - 7 * 60 * 60)
+        durable = await install_pending(k, "expired-durable",
+                                        created_at=time.time() - 7 * 60 * 60, durable=True)
         live = await install_pending(k, "live")
+        mark = authority._durable.mark
+        attempts = []
+        def unavailable(resume, status):
+            attempts.append((resume, status))
+            raise k.DynamicAuthorityUnavailable("simulated storage failure")
+        monkeypatch.setattr(authority._durable, "mark", unavailable)
         k.KERNEL._model_discovery_active = 1
         try:
             assert await k.KERNEL._resolve_discovery_model(backend) == "old-model"
@@ -439,7 +452,27 @@ def test_omni_idle_discovery_expires_only_stale_unowned_checkpoints(monkeypatch,
         assert "expired" not in k.KERNEL._pending_tool_resumes
         assert k.KERNEL._pending_tool_resumes["live"] is live
         assert refreshed == [True]
+        assert "expired-durable" not in k.KERNEL._pending_tool_resumes
+        assert attempts == [(durable.resume_id, "retired")]
+        # No durable cleanup failure can revive a stale call or block
+        # discovery for another task. The backoff prevents a write per request.
+        with pytest.raises(k.TaskContinuationUnavailable) as exc:
+            await k.KERNEL._consume_pending_tool_resume([
+                {"role": "tool", "tool_call_id": "expired-durable", "content": "late result"}])
+        assert exc.value.reason == "expired_tool"
+        with pytest.raises(k.HTTPException) as exc:
+            await k.KERNEL._phase4_pending_tool_call_snapshot("expired-durable")
+        assert exc.value.status_code == 409
+        assert await k.KERNEL._resolve_discovery_model(backend) == "new-model"
+        assert attempts == [(durable.resume_id, "retired")]
+        assert k.KERNEL._pending_tool_resumes["live"] is live
+        monkeypatch.setattr(authority._durable, "mark", mark)
+        authority._expiry_retry_after = 0
+        await k.KERNEL._resolve_discovery_model(backend)
+        assert id(durable) not in authority._entries
+        assert "expired-durable" not in k.KERNEL._pending_tool_resumes
         await k.KERNEL._retire_pending_tool_resume(live)
+        await backend.close()
     asyncio.run(run())
 
 
