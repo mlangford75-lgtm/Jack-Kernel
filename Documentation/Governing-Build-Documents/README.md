@@ -10,6 +10,8 @@ Start with the permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOP
 
 Current verified production checkpoint: [08deb5c6](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/08deb5c6964979917daf5ff90114a0ca1e6a304f), all three existing qualification workflows passed ([deterministic](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49422559665), [combined security](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49422559794), [independent Pi](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49422559714)). This is not live qualification or release approval.
 
+**K8 live-evidence amendment:** The active v1.6 section C now governs memory-assisted retirement of successful ordinary local work using existing committed M/E, with Flash lossless and unique/uncertain evidence protected. Candidate [3449580c](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/3449580cbb5228f494abfc87313696eea58fc0ab): [deterministic](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49429462673) IN PROGRESS; [combined security](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49429462666) FAILURE; [independent Pi](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49429462878) PASS. Status IMPLEMENTED — VALIDATE; repeat the existing Agentic and Inspector workloads before claiming closure. No new recovery infrastructure or broader scope.
+
 | Package | Priority 0 requirements |
 | --- | --- |
 | A — Universal protocol resilience | R01 unavailable vision; R02 completion-reason semantics; R03 structured outputs and sequential tool restrictions; R04 restricted Responses tool catalogs |

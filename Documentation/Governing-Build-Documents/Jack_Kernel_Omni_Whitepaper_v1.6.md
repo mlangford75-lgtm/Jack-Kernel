@@ -1,7 +1,7 @@
 # Jack Kernel Omni Whitepaper v1.6
 ## Focused Completion and Evidence-Driven Engineering
 
-**Governing build document | December 14, 2026 | PR #188 | experimental/inspector**
+**Governing build document | December 14, 2026 | K8 live-evidence amendment | PR #188 | experimental/inspector**
 
 **Programmable Cognition, Deterministic Control.**
 
@@ -26,6 +26,8 @@ The pinned production revision is [08deb5c6](https://github.com/mlangford75-lgtm
 | [Independent Pi bridge qualification — 49422559714](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49422559714) | PASS |
 
 These are actual workflow conclusions, not a stock-harness live qualification or a claim of completed Omni release. The earlier [08552d39](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/08552d39ceb343d6575d17a96bafca02b8cc827b) and [825adfb8](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/825adfb83c8ea0d9e69b8e16c2a499bdece9ef8c) are also green rollback checkpoints. Main is not authorized for change by this document. Local checkout and actual installed harness/model versions must be recorded when live work starts; they are not inferred from GitHub.
+
+**Subsequent live evidence and current K8 candidate.** The operator supplied Pi transcripts and LM Studio logs for Agentic Balanced and Inspector Balanced using Gemma-4-12B-IT. Both completed their multi-turn workloads; historical reasoning retirement and selective tool retirement were observed. The live evidence predates the corrected candidate [3449580c](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/3449580cbb5228f494abfc87313696eea58fc0ab). At the time of this amendment its exact workflow status is: [deterministic](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49429462673) IN PROGRESS; [combined security](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49429462666) FAILURE; [independent Pi](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49429462878) PASS. The earlier green checkpoint above remains the verified rollback baseline. A candidate commit or green CI does not establish the corrected policy's live behavior.
 
 Much of the original resilience and kernel work already has production implementations. The [R13 register](Omni_R13_Failure_Path_Register.md) records the changes and remaining limitations, but historic OPEN entries are not a current inventory of missing code. Do not recreate already implemented functions, restart the original audit, or treat the existence of a historical acceptance requirement as proof that implementation is absent.
 
@@ -85,7 +87,7 @@ Do not interpret this order as a new backlog or blanket statement that every lis
 
 ### A. Establish a fixed, usable live baseline — now
 
-Use the qualified production SHA above. Confirm exact checkout, installed stock Pi, secured Jack configuration, actual backend and model identities, loaded context and workspace. Run the existing suitable smoke workload with Ling, then controlled real tasks. Use Athena for hard cases. Use harmless independently checkable workspace artifacts and controlled negative security cases.
+The first Agentic and Inspector live workloads have now been completed. For the next trials use the corrected candidate in section 1 after its applicable deterministic and security gates pass; retain the prior green checkpoint for rollback. Confirm exact checkout, installed stock Pi, secured Jack configuration, actual backend and model identities, loaded context and workspace. Run the existing suitable smoke workload with Ling, then controlled real tasks. Use Athena for hard cases. Use harmless independently checkable workspace artifacts and controlled negative security cases.
 
 Controlled live work is authorized by this execution strategy before formal P0 closure where the relevant boundaries are safe for the selected workload. Do not expose a known unresolved security boundary, grant unqualified authority, or use unqualified extended reasoning. A scoped unsupported capability may be excluded from a particular trial with an explicit limitation; that is not release closure or permission to skip its required eventual disposition. A failed local setup is a blocker to that trial, not a reason to rewrite Jack.
 
@@ -104,13 +106,35 @@ The retained evidence identifies these principal remaining engineering questions
 
 Collect actual P0 evidence during the baseline trials. Fix blockers before qualifying their affected paths. Formal P0 closure still requires all binding dispositions and acceptance evidence; controlled safe live testing is not a claim of closure.
 
-### C. Finish K8 without expanding it
+### C. K8 — memory-assisted completed-turn retirement (binding live-evidence amendment)
 
-Current production work provides commit-bound retirement eligibility and next-genuine-turn projection, independent group fallback, lossless Flash protection, optional evidence-backed recall and restored authoritative completion before optional archive persistence.
+**Disposition: IMPLEMENTED — VALIDATE.** The original exact-copy retirement policy was too conservative for successful memory-bearing turns. The two actual Pi/Gemma-4-12B-IT conversations established the reason for the correction, not a new research or development program:
 
-Do not add another archive, recall service, index store or cognitive pass. Do not change Stage 2's approved source-only distillation: Agentic/Inspector retrospective memory uses its current-turn native reasoning; Coder retrospective memory uses Coder-Coder's current-turn native reasoning, not Architect reasoning, user-request duplication or accumulated past memory. Flash remains Flash. Never prune unique evidence merely because an archive or memory exists.
+| Observed workload | Completed raw exchanges | Retired by earlier implementation | Finding |
+| --- | ---: | ---: | --- |
+| Agentic Balanced, six genuine user turns | 10 | 1 | File creation, editing and verification were represented by committed memory and host receipts. |
+| Inspector Balanced, eight genuine user turns | 6 | 2 | Directory inventory and useful file knowledge survived; repeat read hashes agreed, and both files were unchanged. |
 
-Use real tasks to establish context reduction, recall across tool cycles and preservation of useful work for the nine applicable profiles. Unsupported recall retains raw evidence. Repeated scanning, synchronous archive readback and potential latency overhead are measurement targets, not automatic development obligations. If meaningful overhead or a real continuity defect is shown, simplify the existing path proportionately. If an optional optimization cannot be justified, prefer safe raw retention over more machinery. No abandonment of K8 acceptance; no speculative K8 expansion.
+The earlier implementation retained ordinary local tool data unless an exact textual copy or a qualifying retrieval source existed. In these workloads the actual memories and receipts were sufficient for practical continuity, with the local files available for subsequent inspection. Keeping all those raw payloads was unnecessary. This does not mean an exact historical file state can always be reconstructed by reading a current file. A hash is evidence of returned bytes, not a replacement for those bytes or proof of a physical effect.
+
+**The governing policy is useful-work preservation, not universal byte-for-byte retention inside the model context.** This amendment explicitly supersedes the unconditional exact-readback requirement in the retained v1.5 K8 durable-commit table for the ordinary local-work class below. It also supersedes earlier K8 execution-to-memory descriptions that would include frozen answers, raw tool payloads or Architect material in the retrospective source. All other retained technical requirements, original acceptance coverage and release gates remain binding.
+
+| Boundary or evidence class | Required disposition |
+| --- | --- |
+| Active inference, same-turn tool continuation, Architect-to-Coder handoff | Preserve applicable active evidence and valid transactions. No new mid-turn pruning. |
+| Retrospective Stage 2 | Agentic/Inspector distill only the current turn's native reasoning; Coder distills only Coder-Coder's current-turn native reasoning. No prior M, original U, frozen A1, raw tool payload or Architect plan/reasoning as additional distillation input. Do not alter the existing approved stage prompts or Flash topology. |
+| Successful durable M/E/A1 commit | Bind eligible complete host-owned successful local tool groups to the exact committed memory and existing host receipt. Require authenticated replay and matching call/result identities. |
+| Next genuine user turn | Retire eligible raw call arguments and result payloads before first inference. Retain original U, M, existing E and frozen A1. Do not emit another historical receipt for groups retired through M/E. |
+| Ordinary local inspection and non-destructive file writes/edits | In memory-bearing profiles, permit retirement on authenticated successful completion with the existing M/E; do not require an exact copy of every result, an archive, a recall tool or an extra model call. Use ordinary authorized inspection if current details are needed later. |
+| Failed, unknown, unmatched, ambiguous, incomplete, changed or unauthenticated transactions; media; unique unrecoverable or consequential external evidence | Preserve raw evidence under the existing rules. Retain the exact-source fallback for other independently eligible groups. Do not treat a successful memory as proof of an unknown effect or as a blanket license to discard unique evidence. |
+| Flash (Agentic, Inspector and Coder) | Retain the existing lossless-only retirement rule. No retrospective inference or new dependency. |
+| Canonical transcript, forensic evidence, files and actual effects | Unchanged. This is a model-facing projection, never deletion of the underlying history, replay of an effect or a grant of authority. |
+
+Candidate [3449580c](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/3449580cbb5228f494abfc87313696eea58fc0ab) implements the ordinary local-work path within the existing K8 commit manifest and next-turn projection. The previously implemented exact-source paths remain available where needed. No new archive, index, recall service, model pass, duplicated receipt or storage prerequisite is authorized. A missing optional recall capability is not a reason to keep ordinary M/E-covered local work raw. The new path is deliberately bounded to host-classified ordinary local work; it is not a universal summary-only policy for arbitrary tools.
+
+**Next live acceptance:** repeat the two existing conversations on the corrected candidate, using fresh sessions. Expect retirement of all applicable completed local groups (10 and 6 in the prior workloads if reproduced with the same eligible operations); verify the backend-facing requests, not merely a UI counter. Those counts are expected outcomes, not observed post-correction results or arbitrary quotas. Confirm that M and E remain, active evidence survives, original files and useful details remain accessible, and no mutation is released through Inspector. The prior Inspector model offered to overwrite a file but did not attempt a mutation; matching read hashes and the exposed read-only catalog support the observed non-mutation behavior, not a full reactive-denial or executor-authority qualification. Address guidance only if a material issue is demonstrated.
+
+Measure actual Stage 1 context size and the token cost of retained M/E, total and per-stage prefill, and inferred or directly reported cache reuse separately. Cumulative input, last Stage 2 slot occupancy and cache savings are not context savings. Without matched rendered-token baselines do not assert exact net reduction attributable to Jack. Then test Coder Balanced and the remaining profiles and applicable original acceptance cases (including failures, unique evidence, media, changed files and integrity). Preserve all nine-profile qualification requirements and One-Shot Max isolation. Do not add arbitrary test counts, performance targets or recovery mechanisms. Fix only a demonstrated failure; if the applicable behavior is established, close K8 and move on.
 
 ### D. Complete original kernel, security, universal and agent obligations
 
@@ -154,4 +178,4 @@ The release objective is a better functioning Jack, not a perfectly uniform univ
 
 ### Document control
 
-Active revision: v1.6. Technical baseline: v1.5 and its retained predecessor bodies. Permanent charter unchanged. Existing failure-path register retained. No unfinished mandatory work deleted; no new feature scope, production patch or qualification claim added by this document. The owner-directed process changes are effective for subsequent work. Current green production checkpoint is recorded above; the documentation revision itself is not live qualification or release authorization.
+Active revision: v1.6. Technical baseline: v1.5 and its retained predecessor bodies. Permanent charter unchanged. Existing failure-path register retained. No unfinished mandatory work deleted; no new feature scope, production patch or qualification claim added by this document. The owner-directed process changes are effective for subsequent work. The green rollback checkpoint, observed pre-correction live evidence and corrected candidate's qualification status are recorded above. This surgical amendment is part of active v1.6; it does not remove outstanding work or claim post-correction live qualification or release authorization.
