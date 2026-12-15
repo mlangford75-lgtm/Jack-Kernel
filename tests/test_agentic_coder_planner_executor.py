@@ -618,7 +618,7 @@ def test_planner_reasoning_retired_immediately_but_spec_and_tool_evidence_surviv
 
 
 @pytest.mark.parametrize("planner_profile", ["flash"])
-def test_coder_stage2_uses_coder_outcome_without_planner_reasoning(monkeypatch, tmp_path, planner_profile):
+def test_coder_stage2_uses_only_coder_native_reasoning(monkeypatch, tmp_path, planner_profile):
     k = load(monkeypatch, tmp_path, planner=planner_profile)
     h = [{"role": "user", "content": "Build clock"}]
     k._coder_append_plan(h, response("SPEC_UNIQUE: verify saved clock.", "PLANNER_R1_UNIQUE"))
@@ -631,8 +631,7 @@ def test_coder_stage2_uses_coder_outcome_without_planner_reasoning(monkeypatch, 
     assert all("PLANNER_R1_UNIQUE" not in str(e) for e in events)
     assert sum(bool(item.get("_jack_coder_plan")) for item in h) == 1
 
-    # Test the source-only wire projection directly. Coder's final result
-    # replaces Planner's temporary specification without modifying canon.
+    # Test the reasoning-only wire projection without modifying canon.
     if k.AGENTIC_SOURCE_ONLY_WORKING_STATE:
         user_wire = {"role": "user", "content": "Build clock"}
         frozen_wire = {"role": "assistant", "content":
@@ -648,14 +647,14 @@ def test_coder_stage2_uses_coder_outcome_without_planner_reasoning(monkeypatch, 
             canonical_history=h,
         )
         text = wire[-1]["content"]
-        assert "CODER_COMPLETED" in text
+        assert "CODER_COMPLETED" not in text
         assert "CODER_R1_UNIQUE" in text
         assert "SPEC_UNIQUE" not in text
         assert "PLANNER_R1_UNIQUE" not in text
     assert h[1]["content"] == "SPEC_UNIQUE: verify saved clock."
 
 
-def test_stage2_deduplicates_matching_host_receipt_but_keeps_orphan(monkeypatch, tmp_path):
+def test_stage2_excludes_tool_payloads_and_receipts_without_changing_canon(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     h = [{"role": "user", "content": "Inspect the workspace"}]
     k._coder_append_plan(h, response("Inspect the workspace"))
@@ -675,11 +674,11 @@ def test_stage2_deduplicates_matching_host_receipt_but_keeps_orphan(monkeypatch,
          "_jack_extended_candidate_response": True,
          "reasoning_content": "Coder reviewed result"},
     ])
+    before = json.dumps(h, sort_keys=True)
     events = k._agentic_stage2_chronological_source(h)
-    assert any(e["type"] == "returned_result" and e["call_id"] == "a" for e in events)
-    receipts = [e for e in events if e["type"] == "host_retired_tool_receipt"]
-    assert [e["call_id"] for e in receipts] == ["orphan"]
-    assert any(e.get("content") == "Coder reviewed result" for e in events)
+    assert events == [{"type": "reasoning_segment", "phase": "executor",
+                       "content": "Coder reviewed result"}]
+    assert json.dumps(h, sort_keys=True) == before
     assert h[4]["content"] == "redundant read receipt"
 
 
@@ -1168,8 +1167,8 @@ def test_tool_receipt_reports_cwd_only_when_authentically_supplied(monkeypatch, 
     assert "cwd_source=EXECUTOR_TRANSPORT_UNVERIFIED" in note
     assert "resolved on-disk identity are NOT verified" in note
     source = k._agentic_stage2_chronological_source(h)
-    assert next(x for x in source if x["type"] == "returned_result")[
-        "executor_reported_cwd"] == "/tmp/workspace"
+    assert all(x["type"] == "reasoning_segment" for x in source)
+    assert "/tmp/workspace" not in json.dumps(source)
     assert not any(x.get("content") == "PLANNER_R1" for x in source)
     assert next(x for x in source if x["type"] == "reasoning_segment"
                 and x["content"] == "Inspect directory")["phase"] == "executor"
