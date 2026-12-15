@@ -1506,11 +1506,13 @@ def test_k8_committed_unique_result_uses_existing_encrypted_recovery(monkeypatch
         path = tmp_path / "k8-pending.sqlite3"
         kernel._pending_authority._durable = k.DurablePendingStore(
             path, key, b"k8-owner", lambda _: True)
-        user = {"role": "user", "content": "Inspect the exact clock source."}
+        # A unique external observation still requires exact recoverability.
+        # Ordinary completed local reads now have a separate M/E policy.
+        user = {"role": "user", "content": "Inspect the external source snapshot."}
         history = [dict(user)]
         turn = k._agentic_begin_turn(history, fresh=True)
         call = {"id": "k8-unique-result", "type": "function",
-                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+                "function": {"name": "web_fetch", "arguments": '{"url":"https://example.invalid/snapshot"}'}}
         proposal = {"role": "assistant", "content": "", "tool_calls": [call]}
         await kernel._register_stage_tool_resume(
             stage_key="extended_initial", history=history, secondary_system="",
@@ -1525,8 +1527,8 @@ def test_k8_committed_unique_result_uses_existing_encrypted_recovery(monkeypatch
             calls = 0
             async def chat_stream(self, **kwargs):
                 self.calls += 1
-                content = ("The clock has been inspected." if self.calls == 1
-                           else "The clock source was inspected and its design was established.")
+                content = ("The external source has been inspected." if self.calls == 1
+                           else "The external observation was inspected and its useful findings established.")
                 assert self.calls <= (1 if profile == "flash" else 2)
                 yield {"choices": [{"index": 0, "delta": {"content": content},
                                     "finish_reason": "stop"}],
