@@ -349,11 +349,17 @@ def test_audit_m9_recovery_checkpoint_survives_stage_return(
         else:
             message = result["choices"][0]["message"]
             h.append({**message, "_jack_extended_candidate_response": True})
+            # Recovery evidence remains canonical; retrospective input is R1 only.
+            before = [dict(item) for item in h]
             events = k._agentic_stage2_chronological_source(h)
-            assert any(e["type"] == "reasoning_segment"
-                       and e["content"] == "Initial inspection reasoning." for e in events)
-            assert any(e["type"] == "host_tool_rejection"
-                       and "not_advertised" in e["content"] for e in events)
+            assert events == [
+                {"type": "reasoning_segment", "phase": "initial",
+                 "content": "Initial inspection reasoning."},
+                {"type": "reasoning_segment", "phase": "initial",
+                 "content": "Corrected inspection reasoning."},
+            ]
+            assert h == before
+            assert notice in h and checkpoint in h
 
     asyncio.run(run())
 
