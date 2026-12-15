@@ -10,7 +10,7 @@ Inspector is an Agentic-derived agent with read-only local file authority. It an
 
 Select **3 — Agents → 9 — Inspector**, then a profile. The server uses `JACK_REASONING_LEVEL=inspector` and `JACK_AGENTIC_PROFILE=flash|balanced|thorough`. Translated and Coder are not Inspector profiles.
 
-Inspector removes known native local mutation and general execution tools from the advertised catalog. The remaining native definitions pass through unchanged. The same restriction is checked before tool release and cooperating executor admission. The universal host-authored Jack Kernel Message begins Inspector's tool-stage system instruction with `Jack Kernel Message: Read-Only Mode Enabled`, identifies the stage and bound filesystem policy, instructs the model to decline local mutations, and lists only tools available in the effective backend request. Concise trusted usage hints supplement native schemas; unfamiliar tool names defer to their advertised descriptions. It preserves permitted investigation, web, MCP and session interactions. Existing rejection guidance reinforces the same message.
+Inspector removes known native local mutation and general execution tools from the advertised catalog. The remaining native definitions pass through unchanged. The same restriction is checked before tool release and cooperating executor admission. The universal host-authored Jack Kernel Message begins Inspector's tool-stage system instruction with `Jack Kernel Message: Read-Only Mode Enabled`, identifies the stage and bound filesystem policy, instructs the model to decline local mutations, and lists only tools available in the effective backend request. Concise trusted usage hints supplement native schemas; unfamiliar capabilities require positive host-owned contracts; advertised descriptions do not grant authority. It preserves permitted investigation, web, MCP and session interactions. Existing rejection guidance reinforces the same message.
 
 | Harness | Examples retained | Examples withheld |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Inspector removes known native local mutation and general execution tools from t
 | Jan CLI | read, ls, find, grep, web_search, web_fetch, skill_list, skill_read, memory view/search | shell, write, edit, skill_write, memory mutation |
 | Jan Desktop | shared native inspection tools and screenshot | shared local mutation and execution tools |
 
-Web, MCP and unfamiliar capabilities retain ordinary Jack policy. Jan's mixed memory tool retains its native definition, with view/search permitted and mutation operations withheld. No tool is synthesized. The restriction applies to known local mutation and execution capabilities, including registered local mutation contracts, not an exhaustive allowlist of inspection schemas.
+Supported native web/MCP retrieval and goal/clarification tools retain ordinary Jack policy. Custom research/inspection and mixed capabilities require registered host-owned contracts and matching advertised schemas. Jan's mixed memory tool retains its native definition, with view/search permitted and mutation operations withheld. Unknown effects are not released based on a name or namespace. No tool is synthesized.
 
 ### Native capability coverage
 
@@ -36,11 +36,11 @@ A reported EISDIR during Inspector file-read recovery now triggers immediate gui
 
 A prohibited proposal is rejected before execution, with corrective read-only guidance in the existing same-stage recovery mechanism. Authorized siblings and completed work are preserved. Existing bounded recovery and hard security interruption remain unchanged.
 
-These are source-reviewed capability examples, not live qualification of every installed harness. OpenCode integration and installed Jan Desktop qualification remain outstanding. Unknown and external tools can have effects outside the native tool filter; Inspector is not a universal OS sandbox.
+These are source-reviewed capability examples, not live qualification of every installed harness. OpenCode integration and installed Jan Desktop qualification remain outstanding. Unqualified capabilities are withheld by the shared selector; independent external executor behavior remains outside a represented call filter. Inspector is not a universal OS sandbox.
 
 The boundary governs calls released by Jack, not independent harness or OS behavior. Existing path, credential, evidence, code and policy integrity controls remain in force. Internal kernel memory and forensic bookkeeping are permitted. A mode change takes effect through a new server startup; pending call authority is runtime/lane-bound.
 
-**Status:** experimental implementation; deterministic, live and performance qualification required before release.
+**Status:** available on Main v0.5.0-dev.1. [Deterministic qualification](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789245) passed on the exact versioned checkpoint, including [Inspector authority tests](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/a0408d5af32524ea3ef1d85089563b69e54f3ee9/tests/test_inspector_authority.py). Installed-harness actual executor authority, negative mutations, web/MCP, lifecycle and performance qualification remain outstanding where applicable. The native sandbox investigation below is an operator report, not a reproducible published result. Dedicated Inspector roles exclude caller system/developer/Responses instructions; users specify tasks through user requests.
 
 ### Codex native sandbox evidence
 

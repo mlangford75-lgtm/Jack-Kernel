@@ -1,6 +1,6 @@
 # Cognition and Context Management
 
-This guide describes Main. Experimental Inspector and One-Shot Max are tracked in [Release Status](RELEASE_STATUS.md).
+This guide describes Main. Inspector and One-Shot Max development and qualification are tracked in [Release Status](RELEASE_STATUS.md).
 
 ### Native reasoning
 
@@ -22,11 +22,11 @@ Agentic separates substantive reasoning and execution from long-horizon working-
 | Thorough | On | Thinking-on memory inference |
 | Translated | On, plus translation extension | Thinking-on memory inference |
 
-The current retrospective receives a source-only projection of Stage-1 reasoning and authenticated tool evidence. Canonical user request and frozen answer ownership remain host-controlled; neither is replayed as a new task into the memory request. Stage 2 uses its own dedicated instructions, cannot execute tools or revise the completed answer, and does not inherit prior native Stage-2 reasoning. The host projects authenticated working knowledge into later turns, preserving consequential evidence and retiring redundant cognition.
+The current retrospective receives only the current turn's native reasoning, including observations the model itself recorded. It receives no separately supplied raw tool evidence, receipts, prior memory, user request or frozen answer; Coder distills Coder-Coder reasoning only. Canonical user request and frozen answer ownership remain host-controlled; neither is replayed as a new task into the memory request. Stage 2 uses its own dedicated instructions, cannot execute tools or revise the completed answer, and does not inherit prior native Stage-2 reasoning. The host projects authenticated working knowledge into later turns, preserving consequential evidence and retiring redundant cognition.
 
 ![Simple FIFO versus Jack-managed Agentic context](../assets/agentic-context.svg)
 
-Historical native reasoning is retired from the active projection. Caller-replayed tool calls and results are preserved in original order, without a Jack-imposed count, character or token cap in this compaction path. The backend still has finite context, and model-authored memory is not a guarantee of perfect recall.
+Historical native reasoning is retired from the active projection. Eligible authenticated completed-turn raw tool groups are retired before the next genuine user turn under K8, while active, failed, uncertain, unique or otherwise ineligible evidence remains intact. Canonical history and forensics remain unchanged; Flash retirement is lossless only. The backend still has finite context, and model-authored memory is not a guarantee of perfect recall.
 
 Tool-result continuations use host-owned checkpoints rather than caller-selected stage identifiers. Recovery preserves valid completed work, subject to the active evidence and authority boundaries. A tool result is evidence of a reported outcome, not independent proof of an external effect.
 
