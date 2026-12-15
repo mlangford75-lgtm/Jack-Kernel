@@ -67,6 +67,8 @@ class ToolRecoveryState:
     # records reported failures, not a finding of no substantive progress.
     operation_observations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     operation_observation_clock: int = 0
+    # Separate bounded evidence observations never reset or evict failure tracking.
+    unchanged_return_observations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def observe_operation_batch(self, observations: Dict[str, Dict[str, Any]]) -> str:
         """Observe accepted outcomes without inferring parallel execution order.
@@ -74,10 +76,43 @@ class ToolRecoveryState:
         Unrelated successes never erase an observation. A success for the
         same represented operation clears it; a mixed success/failure for
         that operation does not establish a chronological repeat streak.
+        Non-failed returns with identical represented operation, outcome and
+        evidence can separately warrant advisory guidance, without asserting
+        execution success, lack of progress or physical effects.
         This method cannot exhaust recovery or change policy authority.
         """
         level = 0
+        return_level = 0
         for key, batch in sorted(observations.items()):
+            if "returned" in batch:
+                # Count at most one observation per admitted batch. Different
+                # or unavailable results, including mixed failed returns,
+                # cannot establish a stable evidence pattern.
+                digests = set(batch["returned"])
+                if len(digests) == 1 and None not in digests:
+                    digest = next(iter(digests))
+                    self.operation_observation_clock += 1
+                    prior_return = self.unchanged_return_observations.get(key, {})
+                    count = (prior_return.get("count", 0) + 1
+                             if digest == prior_return.get("digest") else 1)
+                    previous_return_level = prior_return.get("level", 0)
+                    current_return_level = (2 if count >= STRONG_ATTEMPTS else
+                                            1 if count >= SOFT_ATTEMPTS else 0)
+                    self.unchanged_return_observations[key] = {
+                        "digest": digest, "count": count,
+                        "level": max(previous_return_level, current_return_level),
+                        "last_seen": self.operation_observation_clock,
+                    }
+                    if current_return_level > previous_return_level:
+                        return_level = max(return_level, current_return_level)
+                    if len(self.unchanged_return_observations) > _OPERATION_OBSERVATION_LIMIT:
+                        oldest = min(self.unchanged_return_observations, key=lambda item: (
+                            self.unchanged_return_observations[item]["last_seen"], item))
+                        del self.unchanged_return_observations[oldest]
+                else:
+                    # Ambiguous or failed returns break this evidence sequence;
+                    # reported failures are handled by the unchanged path below.
+                    self.unchanged_return_observations.pop(key, None)
             if batch["success"]:
                 self.operation_observations.pop(key, None)
                 continue
@@ -109,20 +144,32 @@ class ToolRecoveryState:
                 oldest = min(self.operation_observations, key=lambda item: (
                     self.operation_observations[item]["last_seen"], item))
                 del self.operation_observations[oldest]
-        if not level:
+        if not level and not return_level:
             return ""
-        notice = (
-            "Jack Kernel Message: Operational Recovery Guidance. A represented operation "
-            "has repeatedly reported failure despite other tool activity. Reassess the "
-            "underlying cause and relevant state before repeating an unsuccessful method. "
-            "Equal errors alone do not establish that your work has stalled. "
-            "Continue any viable authorized approach and preserve completed work."
-        )
-        if level == 2:
-            notice += (" If no viable authorized method remains, preserve completed work and "
-                       "record the unresolved blocker, supported progress and what is needed "
-                       "next. Do not fabricate completion or bypass security restrictions.")
-        return notice
+        notices = []
+        if level:
+            notices.append(
+                "A represented operation has repeatedly reported failure despite other "
+                "tool activity. Reassess the underlying cause and relevant state before "
+                "repeating an unsuccessful method. Equal errors alone do not establish "
+                "that your work has stalled. Continue any viable authorized approach "
+                "and preserve completed work."
+            )
+        if return_level:
+            notices.append(
+                "A represented operation has repeatedly returned the same evidence. "
+                "Reassess whether more repetition will advance the task; consider "
+                "another authorized approach where useful. Unchanged evidence does not "
+                "establish a failure or stall. Continue necessary inspection, polling "
+                "or verification, and preserve completed work."
+            )
+        if max(level, return_level) == 2:
+            notices.append(
+                "If no viable authorized method remains, preserve completed work and "
+                "record the unresolved blocker, supported progress and what is needed "
+                "next. Do not fabricate completion or bypass security restrictions."
+            )
+        return "Jack Kernel Message: Operational Recovery Guidance. " + " ".join(notices)
 
     def fail(self, operation: str, error: str, *, call_id: str = "",
              policy_denial: bool = False, policy_key: str = "",

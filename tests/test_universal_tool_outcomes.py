@@ -211,6 +211,57 @@ def test_shared_resume_preserves_legacy_shape_and_marks_reported_failures():
             read_state, [{**returns[1], "_jack_tool_outcome": FAILED}])
         assert not any("not proof that no changes occurred" in str(item.get("content"))
                        for item in read_history)
+
+        # Repeated accepted non-failed evidence is advisory regardless of
+        # reported outcome or tool name. Exercise the actual shared history
+        # projection and checkpoint material, not a separate model call.
+        from jack_tool_recovery import SOFT_ATTEMPTS, STRONG_ATTEMPTS
+        from jack_phase10_dynamic_authority import _recovery_material
+        for status, name in ((SUCCESS, "read"), (UNKNOWN, "custom_inspect")):
+            tracker = kernel.ToolRecoveryState()
+            notices = []
+            for index in range(1, STRONG_ATTEMPTS + 2):
+                call_id = f"repeat-{status}-{index}"
+                call = {"id": call_id, "function": {
+                    "name": name, "arguments": '{"path":"same.txt"}'}}
+                probe = copy.deepcopy(read_state)
+                probe.expected_tool_call_ids = (call_id,)
+                probe.history = [
+                    {"role": "user", "content": "Inspect until ready"},
+                    {"role": "assistant", "tool_calls": [call],
+                     "_jack_internal_tool_exchange": True},
+                ]
+                probe.tool_recovery = tracker
+                result = {"role": "tool", "tool_call_id": call_id,
+                          "content": "unchanged", "_jack_tool_outcome": status}
+                projected = kernel.JackQwenKernel._pending_tool_resume_history(
+                    probe, [result])
+                current = kernel._TOOL_RECOVERY_STATE.get()
+                assert not current.exhausted and current.consecutive_failures == 0
+                assert result["content"] == projected[2]["content"]
+                assert len(probe.history) == 2
+                if len(projected) > 3:
+                    notices.append(index)
+                    assert "repeatedly returned the same evidence" in projected[-1]["content"]
+                    assert "Continue necessary inspection, polling" in projected[-1]["content"]
+                    assert projected[-1]["_jack_internal_tool_validation_rejection"] is True
+                assert _recovery_material(current)["unchanged_return_observations"]
+                # A duplicate return cannot add another observation.
+                snapshot = copy.deepcopy(current)
+                assert not kernel._tool_recovery_record_results(
+                    probe, [result], tracker=current)
+                assert current == snapshot
+                tracker = current
+            assert notices == [SOFT_ATTEMPTS, STRONG_ATTEMPTS]
+            # New evidence breaks the same-return count, not the task.
+            call_id = "changed-" + status
+            probe.history[-1]["tool_calls"][0]["id"] = call_id
+            probe.expected_tool_call_ids = (call_id,)
+            assert not kernel._tool_recovery_record_results(
+                probe, [{**result, "tool_call_id": call_id, "content": "changed"}],
+                tracker=tracker)
+            assert next(iter(tracker.unchanged_return_observations.values()))["count"] == 1
+            assert not tracker.exhausted
     finally:
         kernel._TOOL_RECOVERY_PENDING.reset(pending_token)
         kernel._TOOL_RECOVERY_STATE.reset(recovery_token)

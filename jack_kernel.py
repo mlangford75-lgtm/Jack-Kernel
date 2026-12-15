@@ -7738,7 +7738,7 @@ def _tool_recovery_record_results(
         # keys the exact represented call and available executor context.
         if (call_id and call_id not in tracker.seen_tool_ids
                 and call_id in state.expected_tool_call_ids and call
-                and status in (TOOL_FAILED, TOOL_SUCCESS)):
+                and status in (TOOL_FAILED, TOOL_SUCCESS, TOOL_UNKNOWN)):
             function = call.get("function")
             if isinstance(function, dict) and isinstance(function.get("name"), str):
                 raw = function.get("arguments")
@@ -7754,11 +7754,25 @@ def _tool_recovery_record_results(
                     material = None
                 if material is not None:
                     key = _sha256_text(material)
-                    batch = observations.setdefault(key, {"success": False, "errors": []})
+                    batch = observations.setdefault(
+                        key, {"success": False, "errors": [], "returned": []})
+                    digest = None
                     if status == TOOL_SUCCESS:
                         batch["success"] = True
-                    else:
+                    elif status == TOOL_FAILED:
                         batch["errors"].append(_content_to_text(item.get("content")))
+                    if status != TOOL_FAILED and "content" in item:
+                        # The accepted return is evidence, not necessarily a
+                        # verified execution outcome or a proof of progress.
+                        # Preserve status and content type in the fingerprint;
+                        # do not interpret shell output or tool-specific text.
+                        try:
+                            digest = _sha256_text(json.dumps(
+                                [status, item["content"]], sort_keys=True,
+                                ensure_ascii=True, allow_nan=False))
+                        except (ValueError, TypeError, RecursionError):
+                            pass
+                    batch["returned"].append(digest)
         if status == TOOL_FAILED:
             # Match only the exact represented target of an admitted single
             # native edit. Multi-tool result order cannot prove consecutiveness.
