@@ -10284,8 +10284,8 @@ def _agentic_historical_memory_for_stage1(content: str) -> str:
 def _agentic_model_memory_view(memory: str, receipt: str) -> str:
     """Retain authenticated memory plus complete host receipt for next Stage 1.
 
-    Raw historical tool protocol remains available unless exact lossless
-    retirement was bound to the completed turn and verified at replay.
+    Raw historical tool protocol remains available unless retirement was
+    bound to the completed turn and verified at replay.
     """
     carried = memory + receipt
     if AGENTIC_MODE and AGENTIC_TRANSACTION_LINKS_ENABLED:
@@ -10839,8 +10839,8 @@ def _k8_committed_archive(record):
         return None
 
 
-def _k8_commit_manifest(history, answer, memory, *, archive=None):
-    """Establish lossless or verified-recoverable eligibility at durable commit."""
+def _k8_commit_manifest(history, answer, memory, *, archive=None, receipt=""):
+    """Bind completed local work to M/receipts; preserve exact-source fallback."""
     if not AGENTIC_MODE or AGENTIC_TRANSLATED_MODE or _one_shot_max_enabled():
         return None
     try:
@@ -10859,6 +10859,33 @@ def _k8_commit_manifest(history, answer, memory, *, archive=None):
             return (result.get("_jack_internal_tool_exchange") is True
                     and (result.get("_jack_recovery_effect")
                          or _recovery_tool_effect(call, historical=True)) == "READ")
+        def memory_eligible(call, result):
+            # Retirement policy, not execution authority. Ordinary local file
+            # work can be inspected again; arbitrary external/ephemeral outputs
+            # and destructive or uncertain operations keep the exact-source rule.
+            if result.get("_jack_internal_tool_exchange") is not True:
+                return False
+            fn = call["function"]
+            name, args = fn["name"], fn["arguments"]
+            effect = result.get("_jack_recovery_effect") or _recovery_tool_effect(call, historical=True)
+            if effect == "READ":
+                local = (_read_only_capability(name) == "native_inspect"
+                         or _coder_registered_inspection_contract(name) is not None)
+                if not local:
+                    import jack_path_policy as policy
+                    command, error = policy._command_text_from_arguments(args) if policy.is_command_capability_tool_name(name) else (None, True)
+                    local = not error and _coder_planner_safe_inspection_command(command)
+            else:
+                local = (effect == "MUTATION" and name in {"write", "edit", "create_file", "update_file"}
+                         and _artifact_target_from_arguments(args) != "UNKNOWN")
+            if not local:
+                return False
+            # The existing host note must actually account for this exchange.
+            ident = html.escape(" ".join(call["id"].split()), quote=True)
+            result_hash = _sha256_text(result["content"])
+            args_hash = _sha256_text(args)
+            return any(row.startswith(f"- id={ident}; ") and f"result_sha256={result_hash}; " in row
+                       and f"args_sha256={args_hash}" in row for row in receipt.splitlines())
         current = history[start + 1:]
         artifacts.update(_k8_prior_artifacts(history[:start]))
         turn = _agentic_forensic_turn(history)
@@ -10866,7 +10893,9 @@ def _k8_commit_manifest(history, answer, memory, *, archive=None):
                     if memory and turn is not None and not AGENTIC_FLASH_MODE else None)
         return _k8_retirement.establish(history[:start], current, artifacts,
                                         eligible, _host_reported_tool_status,
-                                        recovery=recovery, archive=archive)
+                                        recovery=recovery, archive=archive,
+                                        memory_eligible=None if AGENTIC_FLASH_MODE else memory_eligible,
+                                        memory_receipt=receipt)
     except Exception as exc:
         LOG.warning("K8 eligibility unavailable; retain original history (%s)", type(exc).__name__)
         return None
@@ -10891,6 +10920,7 @@ def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_con
         a1 = answer["content"]
         if _agentic_historical_answer_for_stage1(a1)[0] == a1:
             artifacts["A1"] = a1
+        memory_receipt = ""
         if len(projected) == 2 and projected[0].get("_jack_forensic_role") == "M":
             n_m, n_r = record["memory_chars"], record["receipt_chars"]
             view = projected[0]["content"]
@@ -10899,6 +10929,8 @@ def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_con
                 if (_sha256_text(memory) == record["memory_sha256"]
                         and _agentic_historical_memory_for_stage1(memory) == memory):
                     artifacts["M"] = memory
+                    if n_r > 0 and not AGENTIC_FLASH_MODE:
+                        memory_receipt = view[-n_r:]
         current = retained[user_index + 1:]
         artifacts.update(_k8_prior_artifacts(retained[:user_index]))
         manifest = record["retirement_manifest"]
@@ -10913,7 +10945,7 @@ def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_con
         compact = _k8_retirement.project(retained[:user_index], current, artifacts,
                                           manifest, _host_reported_tool_status,
                                           recovery=recovery, archive=archive,
-                                          ambiguous_ids=ambiguous_ids)
+                                          ambiguous_ids=ambiguous_ids, memory_receipt=memory_receipt)
         if compact is not current:
             retained[user_index + 1:] = compact
             LOG.info("K8 authenticated historical tool retirement: %d to %d messages",
@@ -10927,8 +10959,8 @@ def _compact_agentic_completed_capsules(
 ) -> Optional[List[Dict[str, Any]]]:
     """Retain U/M/E/A and unique tool evidence; prune historical R1/R2.
 
-    K8 retirement is restricted to exact losslessly represented groups bound to
-    a successful commit, and runs only against authenticated historical turns.
+    K8 retires committed local work represented by M and its host receipt,
+    or exact-source groups; only authenticated historical turns qualify.
     The active tail and caller's canonical history remain unchanged.
     """
     compact = strip_secondary_system_messages(messages)
@@ -10971,8 +11003,8 @@ def _compact_agentic_completed_capsules(
             retained_user_turns += 1
             continue
         if role == "tool" or raw.get("tool_calls"):
-            # Preserve baseline agent execution history without lossy reduction.
-            # Only historical native reasoning and host-private metadata may go.
+            # Carry the exchange until its completed-turn commit is authenticated.
+            # Historical native reasoning and host-private metadata may go now.
             item = dict(raw)
             for key in ("reasoning_content", "reasoning", "thinking", "_jack_prior_stage2_reasoning"):
                 value = item.pop(key, None)
@@ -11023,7 +11055,7 @@ def _compact_agentic_completed_capsules(
             if AGENTIC_CONTEXT_ACCOUNTING_ENABLED:
                 projected_pairs += 1
             # The durable artifact authenticates the historical turn. Only
-            # now can its commit-bound lossless retirement be applied.
+            # now can its commit-bound retirement be applied.
             _k8_project_completed_turn(retained, projected, historical_user_index,
                                        allow_off_context=allow_off_context,
                                        ambiguous_ids=ambiguous_ids)
@@ -21858,7 +21890,7 @@ def _agentic_forensic_commit(
                     snapshot.get("tool_trajectory"), _host_reported_tool_status, record.turn_id)
         except Exception as exc:
             LOG.warning("K8 optional archive candidate unavailable (%s)", type(exc).__name__)
-    manifest = _k8_commit_manifest(history, answer, memory, archive=archive)
+    manifest = _k8_commit_manifest(history, answer, memory, archive=archive, receipt=receipt)
     options = {"retirement_manifest": manifest} if manifest is not None else {}
     if before_publish is not None:
         options["before_publish"] = before_publish

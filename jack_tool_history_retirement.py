@@ -1,10 +1,11 @@
-"""K8 lossless completed-turn tool retirement.
+"""K8 completed-turn tool retirement.
 
 Pure projection helpers: no filesystem, inference, execution, or new authority.
 A durable turn commit owns the manifest. A later caller replay must reproduce
 the exact ordered protocol and its lossless sources before anything is retired.
-Unique results without an authorized durable source, non-text media, ambiguous
-groups and uncertain effects remain raw.
+Memory-bearing turns may retire ordinary local work using their existing
+committed M and host receipt. Flash remains lossless; unique external evidence,
+non-text media, ambiguous groups and uncertain effects remain raw.
 """
 from collections import Counter
 import hashlib
@@ -342,7 +343,8 @@ def _smaller(wire, receipt):
     return len(_json(receipt).encode("utf-8")) < len(_json(wire).encode("utf-8"))
 
 
-def establish(prior, current, artifacts, eligible, status, *, recovery=None, archive=None):
+def establish(prior, current, artifacts, eligible, status, *, recovery=None, archive=None,
+              memory_eligible=None, memory_receipt=""):
     """Commit-time eligibility: retain only hashes/locators, never payloads.
 
     eligible() receives a host-owned call and result. status() is the host's
@@ -354,12 +356,25 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None, arc
     index, by_content = {}, {}
     _add_prior_sources(index, prior, by_content)
     entries = {}
+    memory = artifacts.get("M")
+    memory_binding = (_digest(_json([memory, memory_receipt]))
+                      if memory_eligible and isinstance(memory, str) and memory.strip()
+                      and memory_receipt else None)
     for number, (i, j, wire) in enumerate(groups):
         if "unretirable" in wire:
             continue
         raw = current[i:j]
         calls = {call["id"]: call for call in wire["calls"]}
         statuses = [status(result) for result in raw[1:]]
+        # M plus the already committed host receipt are the replacement, not
+        # another model-facing copy of arguments, hashes or result metadata.
+        if (memory_binding and raw[0].get("_jack_internal_tool_exchange") is True
+                and all(s == "SUCCESS" for s in statuses)
+                and all(memory_eligible(calls[result["tool_call_id"]], result)
+                        for result in raw[1:])):
+            entries[str(number)] = {"sources": [["memory", memory_binding]] * len(statuses),
+                                    "statuses": statuses}
+            continue
         allowed = all(eligible(calls[result["tool_call_id"]], result)
                       for result in raw[1:]) and raw[0].get("_jack_internal_tool_exchange") is True
         sources = ([_source(result["content"], artifacts, index, by_content)
@@ -385,7 +400,7 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None, arc
 
 
 def project(prior, current, artifacts, manifest, status, *, recovery=None, archive=None,
-            ambiguous_ids=None):
+            ambiguous_ids=None, memory_receipt=""):
     """Next-turn only: authenticate exact replay; return original on uncertainty.
 
     No recovery I/O, tool execution, or data from another conversation.
@@ -415,6 +430,9 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
             _add_sources(index, prior)
         else:
             _add_prior_sources(index, prior)
+        memory = artifacts.get("M")
+        memory_binding = (_digest(_json([memory, memory_receipt]))
+                          if isinstance(memory, str) and memory.strip() and memory_receipt else None)
         output = []
         cursor = 0
         retired = 0
@@ -438,6 +456,11 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                         or any(status(result) not in ("UNKNOWN", expected)
                                for result, expected in zip(raw[1:], statuses))):
                     return current
+                if version == 2 and memory_binding and all(
+                        source == ["memory", memory_binding] for source in sources):
+                    retired += 1
+                    cursor = j
+                    continue
                 receipt = _receipt(wire, sources, statuses, artifacts, index, recovery, archive,
                                    ambiguous_ids=ambiguous_ids)
                 if receipt is None or not _smaller(wire, receipt):

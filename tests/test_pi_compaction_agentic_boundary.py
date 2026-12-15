@@ -182,8 +182,14 @@ def test_k8_real_commit_and_next_turn_boundary(monkeypatch, tmp_path, flash):
     projected = k.compact_incoming_history(incoming)
     assert incoming == original
     assert not any(m.get("role") == "tool" for m in projected)
-    assert any("Jack host-recorded historical tool evidence" in m.get("content", "")
-               for m in projected)
+    if flash:
+        assert any("Jack host-recorded historical tool evidence" in m.get("content", "")
+                   for m in projected)
+    else:
+        assert any("Jack Tool History - Host-Recorded Receipt" in m.get("content", "")
+                   for m in projected)
+        assert not any("Jack host-recorded historical tool evidence" in m.get("content", "")
+                       for m in projected)
     assert any(m.get("content") == answer for m in projected)
     assert projected[-1]["content"] == "next request"
 
@@ -200,6 +206,7 @@ def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch,
     monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
     user = {"role": "user", "content": "Inspect the original source."}
     current = exchange("archive-read", DATA)
+    current[0]["tool_calls"][0]["function"]["name"] = "web_search"
     history = [dict(user)]
     k._agentic_begin_turn(history, fresh=True)
     history.extend(copy.deepcopy(current))
@@ -258,3 +265,45 @@ def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch,
     assert any(item.get("role") == "tool" and item.get("content") == DATA for item in fallback)
     with pytest.raises(k.HTTPException):
         k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
+
+
+def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch, tmp_path):
+    k = load(monkeypatch)
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    from test_tool_history_retirement import exchange, replay
+    current = []
+    for ident, name, args, content, effect, outcome in [
+        ("list", "ls", '{"path":"."}', "bitcoin.txt", "READ", "SUCCESS"),
+        ("write", "write", '{"path":"bitcoin.txt","content":"Bitcoin summary"}',
+         "Successfully wrote bitcoin.txt", "MUTATION", "SUCCESS"),
+        ("read", "read", '{"path":"bitcoin.txt"}', "Bitcoin summary", "READ", "SUCCESS"),
+        ("shell", "bash", '{"command":"ls -a ."}', ".\\n..\\nbitcoin.txt", "READ", "SUCCESS"),
+        ("external", "web_search", '{"query":"unique"}', "Unique external observation", "READ", "SUCCESS"),
+        ("failed", "read", '{"path":"missing.txt"}', "not found", "READ", "FAILED"),
+    ]:
+        group = exchange(ident, content, args=args, effect=effect, status=outcome)
+        group[0]["tool_calls"][0]["function"]["name"] = name
+        current.extend(group)
+    history = [{"role": "user", "content": "Create and inspect a Bitcoin summary."}]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    answer = k.append_extended_candidate_response(history, {"content": "Created and checked bitcoin.txt."})
+    owner = k._agentic_forensic_turn(history)
+    k._agentic_forensic_start_stage2(history)
+    result = asyncio.run(k.KERNEL._complete_commit(
+        history, "", {}, answer, "Listed workspace, wrote and verified bitcoin.txt."))
+    visible = k._format_agentic_completed_response(result.frozen_xml, result.frozen_answer,
+                                                    turn_id=owner.turn_id)
+    incoming = [{"role": "user", "content": "Create and inspect a Bitcoin summary."},
+                *replay(current), {"role": "assistant", "content": visible},
+                {"role": "user", "content": "next"}]
+    before = copy.deepcopy(incoming)
+    projected = k.compact_incoming_history(incoming)
+    assert incoming == before
+    assert [m["tool_call_id"] for m in projected if m.get("role") == "tool"] == ["external", "failed"]
+    assert any("Jack Tool History - Host-Recorded Receipt" in m.get("content", "") for m in projected)
+    assert not any("Jack host-recorded historical tool evidence" in m.get("content", "") for m in projected)
+    changed = copy.deepcopy(incoming)
+    changed[2]["content"] = "changed replay"
+    assert any(m.get("role") == "tool" and m.get("tool_call_id") == "list"
+               for m in k.compact_incoming_history(changed))
