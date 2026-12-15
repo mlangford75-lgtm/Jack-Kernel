@@ -34,7 +34,7 @@ Historical acceptance/build evidence is indexed under `Documentation/Orchestrati
 - Python 3
 - A supported OpenAI-compatible backend with a model loaded
 
-The recommended Windows runtime and pinned qualification baseline is **Python 3.14.11**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
+The recommended Windows runtime and pinned qualification baseline is **Python 3.14.11**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline. Each secured serving process reports a non-blocking runtime compatibility warning on Windows CPython 3.14 before 3.14.11, where the upstream listener correction is absent. Other Windows interpreters outside the pinned baseline receive an informational qualification notice, not a defect assertion. The notice uses existing runtime logging, does not alter startup admission or model context, and is silent on the pinned Windows interpreter and on non-Windows hosts.
 
 **Recommended fresh-clone setup (PowerShell, from the repository root):**
 

@@ -328,6 +328,30 @@ def _install_phase8_ledger_observer(jk_module: Any, authority: Any) -> bool:
     return True
 
 
+def _report_runtime_compatibility(platform: str, version: tuple[int, int, int], implementation: str) -> None:
+    """Report the Windows qualification baseline without gating startup."""
+    if platform != "win32":
+        return
+    recommended = (3, 14, 11)
+    version_text = ".".join(str(part) for part in version)
+    if implementation == "cpython" and version[:2] == (3, 14) and version < recommended:
+        LOG.warning(
+            "Jack Kernel Message: Runtime Compatibility Warning. "
+            "Windows CPython %s predates the listener reliability correction "
+            "(reproduced on 3.14.6). Abrupt client disconnects can disable the "
+            "listening socket. Python 3.14.11 is recommended. Startup continues.",
+            version_text,
+        )
+    elif implementation != "cpython" or version != recommended:
+        LOG.info(
+            "Jack Kernel Message: Runtime Compatibility Notice. "
+            "Windows %s %s is not the pinned Python 3.14.11 qualification baseline. "
+            "Other compatible interpreters are permitted; full qualification "
+            "for this interpreter is not established by the pinned baseline.",
+            implementation, version_text,
+        )
+
+
 def main() -> None:
     if "--unsecured-test-serve" in sys.argv[1:]:
         raise SystemExit("Unsecured test option is not accepted by the secured entrypoint")
@@ -339,6 +363,7 @@ def main() -> None:
     # Phase-8B source authority only in the --serve process, after predecessor
     # extensions are installed and before Jack enters the serving lifecycle.
     if "--serve" in sys.argv[1:]:
+        _report_runtime_compatibility(sys.platform, sys.version_info[:3], sys.implementation.name)
         import jack_source_drift_guard
         import jack_phase9b_enforcement
 

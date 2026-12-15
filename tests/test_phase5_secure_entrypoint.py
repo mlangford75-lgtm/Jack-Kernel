@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import jack_secure_entrypoint as entrypoint
 import jack_source_drift_guard as source_guard
 import jack_phase9b_enforcement as runtime_guard
@@ -12,6 +14,7 @@ from jack_runtime_code_guard import RuntimeCodeIntegrityUnavailable
 
 def test_secure_entrypoint_launcher_uses_predecessor_extensions_without_source_activation(monkeypatch):
     events = []
+    monkeypatch.setattr(entrypoint, "_report_runtime_compatibility", lambda *args: events.append("compatibility-notice"))
 
     monkeypatch.setattr(entrypoint.sys, "argv", ["jack_secure_entrypoint.py"])
     monkeypatch.setattr(
@@ -48,6 +51,14 @@ def test_secure_entrypoint_launcher_uses_predecessor_extensions_without_source_a
 def test_secure_entrypoint_serving_process_seals_observes_then_activates_before_kernel_main(monkeypatch):
     events = []
     authority = object()
+
+    def report_compatibility(platform, version, implementation):
+        assert (platform, version, implementation) == (
+            entrypoint.sys.platform, entrypoint.sys.version_info[:3], entrypoint.sys.implementation.name
+        )
+        events.append("compatibility-notice")
+
+    monkeypatch.setattr(entrypoint, "_report_runtime_compatibility", report_compatibility)
 
     monkeypatch.setattr(entrypoint.sys, "argv", ["jack_secure_entrypoint.py", "--serve"])
     monkeypatch.setattr(
@@ -112,6 +123,7 @@ def test_secure_entrypoint_serving_process_seals_observes_then_activates_before_
 
     assert events == [
         "bundled",
+        "compatibility-notice",
         "source-inventory",
         "source-baseline",
         "source-ledger-observer",
@@ -182,3 +194,28 @@ def test_secure_serving_child_aborts_before_kernel_main_when_phase9b_cannot_seal
         "diagnostic-privacy",
         "runtime-code-enforcement",
     ]
+
+def test_runtime_compatibility_is_advisory_and_scoped_to_windows(caplog):
+    with caplog.at_level(logging.INFO, logger=entrypoint.LOG.name):
+        for version in ((3, 14, 0), (3, 14, 6), (3, 14, 10)):
+            caplog.clear()
+            entrypoint._report_runtime_compatibility("win32", version, "cpython")
+            assert len(caplog.records) == 1
+            assert caplog.records[0].levelno == logging.WARNING
+            assert "Runtime Compatibility Warning" in caplog.text
+            assert "3.14.11 is recommended" in caplog.text
+            assert "Startup continues" in caplog.text
+
+        for version, implementation in (((3, 12, 0), "cpython"), ((3, 14, 12), "cpython"), ((3, 14, 6), "pypy")):
+            caplog.clear()
+            entrypoint._report_runtime_compatibility("win32", version, implementation)
+            assert len(caplog.records) == 1
+            assert caplog.records[0].levelno == logging.INFO
+            assert "Runtime Compatibility Notice" in caplog.text
+            assert "Other compatible interpreters are permitted" in caplog.text
+            assert "listening socket" not in caplog.text
+
+        for platform, version in (("win32", (3, 14, 11)), ("linux", (3, 14, 6)), ("darwin", (3, 14, 6))):
+            caplog.clear()
+            entrypoint._report_runtime_compatibility(platform, version, "cpython")
+            assert not caplog.records
