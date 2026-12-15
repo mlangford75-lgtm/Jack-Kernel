@@ -33,9 +33,10 @@ def load_kernel(mode: str):
     return mod
 
 
-@pytest.mark.parametrize("mode", ["off", "code-debugging"])
-def test_caller_contract_precedes_unchanged_stage_contract_in_every_mode(mode, monkeypatch):
+@pytest.mark.parametrize("mode", ["off", "code-debugging", "code-debugging-deep", "inspector"])
+def test_caller_contract_only_reaches_general_execution_stages(mode, monkeypatch):
     monkeypatch.delenv("JACK_SECONDARY_SYSTEM_PROMPT_FILE", raising=False)
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
     mod = load_kernel(mode)
     original = mod.build_stage_system_prompt
     expected_stage_contracts = {
@@ -53,7 +54,14 @@ def test_caller_contract_precedes_unchanged_stage_contract_in_every_mode(mode, m
     for key, profile in mod.STAGES.items():
         expected = expected_stage_contracts[key]
         actual = mod.build_stage_system_prompt(CALLER, profile, [])
-        if mode == "agentic" and profile.name == "Agentic native pass 2":
+        dedicated = (
+            key == "coder_planner" or key.startswith("debug_")
+            or profile.name in {"Agentic native pass 2",
+                                "Deep Research Thesis pass 1", "Deep Research Antithesis pass 2",
+                                "Deep Reasoning Thesis pass 1", "Deep Reasoning Antithesis pass 2"}
+            or (mode == "inspector" and key == "extended_initial")
+        )
+        if dedicated:
             assert actual == expected
             assert CALLER not in actual
         elif expected:

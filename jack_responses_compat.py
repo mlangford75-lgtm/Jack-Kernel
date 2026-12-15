@@ -739,12 +739,9 @@ def _install_caller_system_contract_compat(jk: Any) -> None:
     ) -> str:
         stage_contract = original_build_stage_system_prompt("", profile, messages)
         caller_contract = caller_system if isinstance(caller_system, str) else str(caller_system or "")
-        # Match the actual stage boundary even for direct composer calls.
-        # Architect and retrospective memory are Jack-governed; Coder-Coder
-        # retains the original caller contract.
-        if ((getattr(jk, "AGENTIC_MODE", False) and profile.name == "Agentic native pass 2")
-                or (getattr(jk, "AGENTIC_CODER_MODE", False) and profile.name == "Agentic Coder Planner")):
-            caller_contract = ""
+        # Reuse the same actual-stage policy as native backend dispatch.
+        # Dedicated roles never receive outside system/developer instructions.
+        caller_contract = jk._agentic_caller_system_for_actual_stage(caller_contract, profile)
         if not caller_contract:
             return stage_contract
         if not stage_contract:

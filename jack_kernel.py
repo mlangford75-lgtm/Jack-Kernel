@@ -8170,13 +8170,21 @@ def active_response_target(messages: Iterable[Dict[str, Any]]) -> Optional[Dict[
 
 
 def _agentic_caller_system_for_actual_stage(caller_system: str, profile: "StageProfile") -> str:
-    """Caller instructions govern execution, not Architect or memory.
+    """Dedicated Jack roles receive tasks, not outside role instructions.
 
-    Decide from the actual stage, not a synthetic cache profile. Preserve
-    the caller contract for Coder-Coder and other existing execution modes.
+    Select from the actual host stage, not a synthetic cache profile.
+    Native, general Agentic, Coder-Coder and existing final execution
+    stages retain the caller contract.
     """
-    if ((AGENTIC_MODE and profile.name == "Agentic native pass 2")
-            or (AGENTIC_CODER_MODE and profile.name == "Agentic Coder Planner")):
+    if (profile.name in {
+            "Agentic Coder Planner", "Agentic native pass 2",
+            "Code Debugging Intake", "Code Debugging Summary",
+            "Deep Research Thesis pass 1", "Deep Research Antithesis pass 2",
+            "Deep Reasoning Thesis pass 1", "Deep Reasoning Antithesis pass 2",
+        }
+        or profile.name.startswith("Code Debugging Pass ")
+        or (_inspector_enabled() and profile.name == "Agentic native pass 1")
+        or TRANSLATOR_MODE):
         return ""
     return caller_system
 
@@ -8483,10 +8491,11 @@ def _tool_stage_system_with_provenance(
 def build_stage_system_prompt(secondary_system: str, profile: StageProfile, messages: Optional[Iterable[Dict[str, Any]]] = None) -> str:
     """Build the stage-local system instruction surface.
 
-    Native mode receives only the optional persistent secondary prompt. Agentic Stage 1
-    receives its minimal directive. Every Deep Research stage receives only its own current stage contract; no
-    completed stage instruction is carried into another stage's system message.
+    Dedicated roles receive only their Jack-owned stage contract. General
+    execution may receive applicable caller instructions. No completed stage
+    instruction is carried into another stage's system message.
     """
+    secondary_system = _agentic_caller_system_for_actual_stage(secondary_system, profile)
     if profile.name in {"Native answer", "Ultra native pass"}:
         # Ultra is native X-High with appended re-verification; it must retain
         # the same authenticated caller system contract as ordinary X-High.
@@ -13155,8 +13164,8 @@ class OpenAICompatibleBackend:
         # authenticated U/A1 stay in canonical history, never in Stage-2 wire.
         # No legacy summary mode or cache-append prompt substitution.
         cache_append = False if reasoning_primary else _agentic_cache_append_enabled(profile, tool_choice)
-        # Caller-owned instructions belong to execution. Architect's
-        # isolated host contract must not receive them, even as quoted data.
+        # Caller-owned instructions belong to general execution, never
+        # dedicated Jack roles, including as quoted system context.
         stage_system = (
             AGENTIC_36_STAGE2_PROMPT if reasoning_primary
             else build_stage_system_prompt(
