@@ -314,6 +314,12 @@ The exact production candidate [a452709c](https://github.com/mlangford75-lgtm/Ja
 
 The owner-authorized second 1,200-task campaign and the targeted follow-up validations are recorded in section 8.6. Adopt the corrected Python 3.14.11 baseline and qualify it with existing workflows on Main. Continue remaining scoped Omni work; the matched campaign is not a permanent test-count requirement. All retained obligations, OPT-01 deferral, separately directed resource optimization, and final release gates remain binding. No final Omni closure or packaged release is claimed.
 
+## 10. Owner-authorized universal context observation — December 15, 2026
+
+The Context Monitor must observe the actual receiving sequence, not present cumulative token usage as occupied context. The existing shared backend boundary and authenticated runtime-status tracker now publish a passive, request/dispatch-bound measurement contract. Separate observed working capacity, current input, generated/request-total usage, retained occupancy and physically available capacity. Reuse existing qualified exact rendered-input measurements only for their matching payload; accept ordinary usage and documented native progress/timing counters when returned. Keep historical readings distinct, reset on actual dispatch including recovery and endpoint fallback, and isolate concurrent requests. Native occupancy or no-eviction derivation requires independently verified same-sequence evidence; absent evidence is unknown, never estimated or manufactured from a server's name, byte counts, cumulative usage or another sequence's cache. No extra inference or tokenizer calls, backend polling, forced prefill, cache invalidation, new authority or prompt changes are authorized.
+
+**IMPLEMENTED — VALIDATE:** common production observation path, monitor presentation and native-adapter seam. The standard generic HTTP transport does not itself supply a universally qualified retained-occupancy measurement; actual backend-specific native occupancy qualification remains open under the existing F1/BCI/exact accounting work. Do not claim exact live occupancy on servers that only emit completed-request usage. Preserve the independent Dynamic Reasoning budgets and all previously retained Omni obligations. This is an observational upgrade, not a new backend-control subsystem or release qualification claim.
+
 ---
 
 ### Document control

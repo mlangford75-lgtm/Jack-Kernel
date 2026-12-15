@@ -205,3 +205,112 @@ def test_monitor_start_failure_cannot_stop_jack(monkeypatch, tmp_path):
     monkeypatch.setattr(k, "os", types.SimpleNamespace(name="nt", environ={}))
     monkeypatch.setattr(k, "Path", lambda v: Path("/nonexistent/context_monitor.py"))
     assert k._launch_context_monitor_failsoft(8101) is False
+
+def test_context_measurement_tracks_real_dispatches_and_never_equates_usage_with_occupancy(monkeypatch, tmp_path):
+    k = kernel(monkeypatch, tmp_path)
+    m = monitor()
+    tracker = k.RuntimeActivityTracker()
+    backend = k.BACKEND
+    monkeypatch.setattr(backend, "_loaded_working_context", 128000)
+    monkeypatch.setattr(backend, "_detected_context_source", "test_loaded_instance")
+
+    async def exercise():
+        async with tracker.request_scope("stream") as ident:
+            token = k._BACKEND_CONTEXT_SINK.set(tracker.update)
+            try:
+                payload = {"messages": []}
+                meter = k.GenerationBudgetMonitor()
+                meter._context_measurement = (payload, 1000)
+                await backend._observe_context_dispatch(
+                    "test-model", primary=True, payload=payload, meter=meter, stage_name="Stage 1")
+                first = (await tracker.snapshot())["requests"][0]["context_measurement"]
+                assert first["input"]["tokens"] == 1000
+                assert first["input"]["source"] == "qualified_rendered_input"
+                assert meter._context_measurement is None
+
+                # Ordinary usage snapshots may exceed the physical context
+                # under rolling generation. They remain cumulative counts.
+                for completion in (120000, 150000):
+                    await backend._observe_context_packet(
+                        {"usage": {"prompt_tokens": 1000, "completion_tokens": completion,
+                                   "total_tokens": completion + 1000}},
+                        model="test-model", primary=True)
+                snap = await tracker.snapshot()
+                snap.update(telemetry_status="ok", working_context_length=128000)
+                reading = m.interpret_status(snap, request_id=ident)
+                assert reading["input"]["tokens"] == 1000
+                assert reading["generated"]["tokens"] == 150000
+                assert reading["request_total"]["tokens"] == 151000
+                assert reading["occupied"] is None and reading["available"] is None
+                assert reading["working_capacity"] == 128000
+
+                # Explicit host adapter sample, not an upstream arbitrary
+                # occupancy key or an inferred prompt + completion sum.
+                monkeypatch.setattr(backend, "_native_context_sample", lambda *_a, **_kw: {
+                    "occupied_tokens": 84000, "capacity_tokens": 128000,
+                    "basis": "native_active_sequence",
+                })
+                await backend._observe_context_packet({}, model="test-model", primary=True)
+                snap = await tracker.snapshot()
+                reading = m.interpret_status(snap, request_id=ident)
+                assert reading["occupied"]["tokens"] == 84000
+                assert reading["available"] == 44000
+                assert reading["request_total"]["tokens"] == 151000
+
+                await tracker.update(backend_request_active=False)
+                await backend._observe_context_dispatch(
+                    "auxiliary-model", primary=False, payload={}, meter=None, stage_name="Stage 2")
+                snap = await tracker.snapshot()
+                reading = m.interpret_status(snap, request_id=ident)
+                assert reading["attempt"] == 2
+                assert reading["receiving_model"] == "auxiliary-model"
+                assert reading["working_capacity"] is None
+                assert reading["occupied"] is None and reading["input"] is None
+                assert reading["generated"] is None and reading["request_total"] is None
+                assert reading["historical_total"]["tokens"] == 151000
+            finally:
+                k._BACKEND_CONTEXT_SINK.reset(token)
+
+    asyncio.run(exercise())
+    assert k._backend_context_counts({
+        "usage": {"prompt_tokens": True, "completion_tokens": -1, "total_tokens": "9"},
+        "occupied_tokens": 500,
+    }) == {}
+    assert k._backend_context_counts({"prompt_progress": {"total": 20, "cache": 5, "processed": 7}}) == {
+        "input": (20, "backend_prompt_progress"),
+    }
+    assert k._backend_context_counts({"timings": {"prompt_n": 12, "cache_n": 8, "predicted_n": 4}}) == {
+        "input": (20, "backend_timings"), "generated": (4, "backend_timings"),
+    }
+
+
+def test_context_monitor_selects_independent_active_requests_and_rejects_invalid_occupancy():
+    m = monitor()
+    def sample(tokens, source="backend_usage"):
+        return {"tokens": tokens, "source": source, "observed_at_unix": 500.0}
+
+    payload = {
+        "telemetry_status": "ok",
+        "requests": [
+            {"request_id": "first", "backend_request_active": True, "context_measurement": {
+                "route_bound": True, "model": "first-model", "capacity": 128000,
+                "capacity_verified": True, "input": sample(1000), "total": sample(151000),
+                "occupied": sample(151000),
+            }},
+            {"request_id": "second", "backend_request_active": True, "context_measurement": {
+                "route_bound": True, "model": "second-model", "capacity": 64000,
+                "capacity_verified": True, "input": sample(8000),
+                "occupied": sample(9000, "native_active_sequence"),
+            }},
+        ],
+    }
+    first = m.interpret_status(payload, request_id="first")
+    second = m.interpret_status(payload, first, request_id="second")
+    assert first["occupied"] is None and first["available"] is None
+    assert second["receiving_model"] == "second-model"
+    assert second["occupied"]["tokens"] == 9000 and second["available"] == 55000
+    assert second["input"]["tokens"] == 8000 and second["request_total"] is None
+    payload["requests"][1]["backend_request_active"] = False
+    idle = m.interpret_status(payload, second, request_id="second")
+    assert idle["occupied"] is None and idle["input"] is None
+    assert idle["historical_input"]["tokens"] == 8000

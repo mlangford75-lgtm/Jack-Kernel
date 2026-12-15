@@ -11771,6 +11771,58 @@ def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tup
     return tuple(sorted(set(found)))
 
 
+# The backend and the authenticated runtime-status endpoint share a passive
+# observation path. No model-visible field or control decision consumes it.
+_BACKEND_CONTEXT_SINK: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "jack_backend_context_sink", default=None,
+)
+
+
+def _context_count(value: Any) -> Optional[int]:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _backend_context_counts(packet: Any) -> Dict[str, Tuple[int, str]]:
+    """Read actual wire counters; none imply retained sequence occupancy.
+
+    Standard usage works across compatible servers. Native progress/timing
+    records are accepted only in their documented counter shape and remain
+    explicitly backend-reported counts, not a derived physical cache gauge.
+    """
+    if not isinstance(packet, dict):
+        return {}
+    counts = {}
+    usage = packet.get("usage")
+    if isinstance(usage, dict):
+        for field, key in (("prompt_tokens", "input"), ("completion_tokens", "generated"),
+                           ("total_tokens", "total")):
+            value = _context_count(usage.get(field))
+            if value is not None:
+                counts[key] = (value, "backend_usage")
+    progress = packet.get("prompt_progress")
+    if isinstance(progress, dict):
+        total, cached, processed = (_context_count(progress.get(k))
+                                    for k in ("total", "cache", "processed"))
+        if None not in (total, cached, processed) and cached <= processed <= total:
+            counts.setdefault("input", (total, "backend_prompt_progress"))
+    timings = packet.get("timings")
+    if isinstance(timings, dict):
+        prompt, cached, predicted = (_context_count(timings.get(k))
+                                     for k in ("prompt_n", "cache_n", "predicted_n"))
+        if None not in (prompt, cached, predicted):
+            counts.setdefault("input", (prompt + cached, "backend_timings"))
+            counts.setdefault("generated", (predicted, "backend_timings"))
+    return counts
+
+
+async def _publish_backend_context(**kwargs: Any) -> None:
+    sink = _BACKEND_CONTEXT_SINK.get()
+    if sink is not None:
+        # The request-owned sink is JackQwenKernel._activity_update, whose
+        # failure cannot govern inference. Normal cancellation still settles.
+        await sink(**kwargs)
+
+
 class OpenAICompatibleBackend:
     def __init__(self, cfg: KernelConfig):
         self.cfg = cfg
@@ -11800,6 +11852,69 @@ class OpenAICompatibleBackend:
         # Host-only byte-level cache prefix diagnostics (no prompt mutation).
         self._cache_byte_probe = CacheBytePrefixProbe()
         self._stage1_cache_stabilizer = Stage1CacheStabilizer()
+
+    async def _observe_context_dispatch(self, model: str, *, primary: bool,
+                                        payload: Dict[str, Any], meter: Any,
+                                        stage_name: str) -> None:
+        if _BACKEND_CONTEXT_SINK.get() is None:
+            return
+        try:
+            # Only an existing qualified measurement for this exact payload
+            # may be reused. A different endpoint has no proven capacity.
+            take = getattr(meter, "take_context_measurement", None)
+            rendered = take(payload) if primary and callable(take) else None
+            await _publish_backend_context(
+                stage_name=stage_name,
+                backend_context_dispatch={
+                    "model": str(model),
+                    "capacity": self.working_context_length if primary else None,
+                    "capacity_source": self.working_context_source if primary else "unverified_auxiliary",
+                    "capacity_verified": bool(primary and self._loaded_working_context),
+                },
+                backend_context_sample={"input": (rendered, "qualified_rendered_input")}
+                if rendered is not None else None,
+            )
+        except Exception:
+            LOG.debug("Context dispatch observation unavailable", exc_info=True)
+
+    def _native_context_sample(self, packet: Dict[str, Any], *, model: str,
+                               primary: bool) -> Optional[Dict[str, Any]]:
+        """Host backend adapter seam for independently qualified passive telemetry.
+
+        An override may return occupied_tokens, optional capacity_tokens and
+        basis (native_active_sequence or verified_no_eviction), only for this
+        exact response's receiving instance/sequence. It must not poll, infer
+        occupancy from aggregate usage, or expose other sessions' cache state.
+        The generic OpenAI-compatible contract has no such occupancy field.
+        """
+        return None
+
+    async def _observe_context_packet(self, packet: Dict[str, Any], *, model: str,
+                                      primary: bool) -> None:
+        if _BACKEND_CONTEXT_SINK.get() is None:
+            return
+        counts = _backend_context_counts(packet)
+        try:
+            native = self._native_context_sample(packet, model=model, primary=primary)
+            if isinstance(native, dict):
+                basis = native.get("basis")
+                occupied = _context_count(native.get("occupied_tokens"))
+                capacity = _context_count(native.get("capacity_tokens"))
+                if (basis in ("native_active_sequence", "verified_no_eviction")
+                        and occupied is not None
+                        and (capacity is None or (capacity > 0 and occupied <= capacity))):
+                    counts["occupied"] = (occupied, basis)
+                    if capacity is not None:
+                        counts["capacity"] = (capacity, "native_sequence_capacity")
+        except Exception:
+            LOG.debug("Native context observation unavailable", exc_info=True)
+        if counts:
+            # A response-local observation is never an aggregate usage total.
+            await _publish_backend_context(
+                backend_context_sample=counts,
+                backend_prompt_tokens=counts.get("input", (None, ""))[0],
+                backend_total_tokens=counts.get("total", (None, ""))[0],
+            )
 
     def _set_working_context(self, context: int, signature: str) -> None:
         prior = self._rolling_identity()
@@ -13312,6 +13427,8 @@ class OpenAICompatibleBackend:
                 payload = await meter.prepare_request(payload, messages)
         async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
             self._note_durable_backend_dispatch(current_payload, meter, profile)
+            await self._observe_context_dispatch(model, primary=url == primary_url,
+                                                 payload=current_payload, meter=meter, stage_name=profile.name)
             try:
                 if self._same_backend_origin(url):
                     return await self._client.post(url, headers=self._headers(), json=current_payload)
@@ -13432,6 +13549,7 @@ class OpenAICompatibleBackend:
         usage = data.get("usage") or {}
         self._observe_native_rolling(model, usage, primary=url == primary_url,
                                     terminal=choice.get("finish_reason") is not None)
+        await self._observe_context_packet(data, model=model, primary=url == primary_url)
 
         reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
         if reasoning and not profile.thinking:
@@ -13476,6 +13594,8 @@ class OpenAICompatibleBackend:
 
         async def send_stream(current_payload: Dict[str, Any], *, allow_aux_fallback: bool = False) -> httpx.Response:
             self._note_durable_backend_dispatch(current_payload, meter, profile)
+            await self._observe_context_dispatch(model, primary=url == primary_url,
+                                                 payload=current_payload, meter=meter, stage_name=profile.name)
             try:
                 req = self._completion_backend_request(url, current_payload)
                 if self._same_backend_origin(url):
@@ -13610,6 +13730,7 @@ class OpenAICompatibleBackend:
                         self._agentic_log_optional_backend_cache_usage(chunk, profile)
                         or cache_usage_reported
                     )
+                await self._observe_context_packet(chunk, model=model, primary=url == primary_url)
                 yield chunk
             if not terminal_seen:
                 raise BackendStreamInterrupted("Backend stream disconnected before terminal finish.")
@@ -13946,6 +14067,7 @@ class GenerationBudgetMonitor:
         self.bytes = {"reasoning": 0, "output": 0}
         self.accounting = AttemptAccounting()
         self.applied_output = None
+        self._context_measurement = None
 
     def configure(self, cfg: Any, backend: Any, model: Any = None) -> None:
         identity = str(model or getattr(backend, "_resolved_model", "") or "")
@@ -14073,6 +14195,7 @@ class GenerationBudgetMonitor:
             self.stage_key = stage_key
             self.thinking = thinking
         self.applied_output = None
+        self._context_measurement = None
         self.accounting.begin()
 
     def remaining_reasoning(self) -> Optional[int]:
@@ -14096,8 +14219,14 @@ class GenerationBudgetMonitor:
     def reconcile(self, usage: Any) -> None:
         self.accounting.reconcile(usage)
 
+    def take_context_measurement(self, payload: Dict[str, Any]) -> Optional[int]:
+        measurement = self._context_measurement
+        self._context_measurement = None
+        return measurement[1] if measurement is not None and measurement[0] is payload else None
+
     async def prepare_request(self, payload: Dict[str, Any], history: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Apply only qualified independent controls after complete rendering."""
+        self._context_measurement = None
         self.require_receiving_accounting()
         def conventional_or_block():
             if self.requires_preserved_controls():
@@ -14137,6 +14266,10 @@ class GenerationBudgetMonitor:
             return conventional_or_block()
         self.applied_output = planned.output
         self._extended_controls_prepared = True
+        # The exact existing measurement is consumed once by the matching
+        # dispatch. It is never serialized into a continuation/checkpoint.
+        if _BACKEND_CONTEXT_SINK.get() is not None:
+            self._context_measurement = (encoded, measurement.rendered_input)
         return encoded
 
     async def prepare_text_only_retry(
@@ -14322,6 +14455,9 @@ class RuntimeActivityTracker:
                 "last_backend_prompt_tokens": None,
                 "backend_total_tokens": None,
                 "last_backend_total_tokens": None,
+                "backend_attempt": 0,
+                "context_measurement": None,
+                "last_context_measurement": None,
                 "backend_last_recognized_at_unix": None,
                 "backend_stream_started_at_unix": None,
                 "started_at_unix": started_at,
@@ -14353,6 +14489,11 @@ class RuntimeActivityTracker:
                     3,
                 )
                 entry["backend_request_active"] = False
+                measurement = entry.get("context_measurement")
+                if isinstance(measurement, dict) and any(
+                    key in measurement for key in ("input", "generated", "total", "occupied")
+                ):
+                    entry["last_context_measurement"] = measurement
                 self._last_request = entry
             self._current_request_id.reset(token)
 
@@ -14368,6 +14509,8 @@ class RuntimeActivityTracker:
         backend_stream_bytes: Optional[Dict[str, int]] = None,
         backend_prompt_tokens: Optional[int] = None,
         backend_total_tokens: Optional[int] = None,
+        backend_context_dispatch: Optional[Dict[str, Any]] = None,
+        backend_context_sample: Optional[Dict[str, Tuple[int, str]]] = None,
         backend_last_recognized_at_unix: Optional[float] = None,
     ) -> None:
         request_id = self._current_request_id.get()
@@ -14393,7 +14536,25 @@ class RuntimeActivityTracker:
                 entry["backend_stream_bytes"] = {"reasoning": 0, "content": 0, "tool_arguments": 0}
                 entry["backend_prompt_tokens"] = None
                 entry["backend_total_tokens"] = None
+                entry["context_measurement"] = None
                 entry["backend_last_recognized_at_unix"] = None
+            if backend_context_dispatch is not None:
+                # Every real backend call, including direct recovery handoffs,
+                # owns a fresh identity, even on a pre-generation fallback.
+                entry["backend_request_active"] = True
+                entry["backend_stream_started_at_unix"] = time.time()
+                entry["backend_stream_phase"] = "waiting_backend"
+                entry["backend_stream_bytes"] = {"reasoning": 0, "content": 0, "tool_arguments": 0}
+                entry["backend_last_recognized_at_unix"] = None
+                entry["backend_attempt"] += 1
+                entry["backend_prompt_tokens"] = None
+                entry["backend_total_tokens"] = None
+                entry["context_measurement"] = {
+                    **backend_context_dispatch,
+                    "attempt": entry["backend_attempt"],
+                    "stage": entry["stage"],
+                    "route_bound": True,
+                }
             if backend_request_active is not None:
                 entry["backend_request_active"] = bool(backend_request_active)
             if backend_stream_phase is not None:
@@ -14409,6 +14570,34 @@ class RuntimeActivityTracker:
             if backend_total_tokens is not None:
                 entry["backend_total_tokens"] = max(0, int(backend_total_tokens))
                 entry["last_backend_total_tokens"] = entry["backend_total_tokens"]
+            if backend_context_sample and entry["backend_request_active"]:
+                # Replace rather than mutate the published observation, so a
+                # concurrent status snapshot cannot see a partially updated one.
+                measurement = dict(entry.get("context_measurement") or {
+                    "attempt": entry["backend_attempt"], "stage": entry["stage"],
+                    "route_bound": False,
+                })
+                measured_at = time.time()
+                for key, record in backend_context_sample.items():
+                    if key not in ("input", "generated", "total", "occupied", "capacity"):
+                        continue
+                    value, source = record
+                    if _context_count(value) is None:
+                        continue
+                    if key == "capacity":
+                        if source == "native_sequence_capacity" and value > 0:
+                            measurement.update(capacity=value, capacity_source=source,
+                                               capacity_verified=True)
+                        continue
+                    measurement[key] = {"tokens": value, "source": source,
+                                        "observed_at_unix": measured_at}
+                entry["context_measurement"] = measurement
+            if backend_request_active is False:
+                measurement = entry.get("context_measurement")
+                if isinstance(measurement, dict) and any(
+                    key in measurement for key in ("input", "generated", "total", "occupied")
+                ):
+                    entry["last_context_measurement"] = measurement
             if backend_last_recognized_at_unix is not None:
                 entry["backend_last_recognized_at_unix"] = float(backend_last_recognized_at_unix)
 
@@ -14532,6 +14721,7 @@ class JackQwenKernel:
             yield
             return
 
+        context_sink_token = _BACKEND_CONTEXT_SINK.set(self._activity_update)
         try:
             yield
         except BaseException as original:
@@ -14563,6 +14753,9 @@ class JackQwenKernel:
                     "Runtime activity telemetry finalization failed; "
                     "cognition result preserved"
                 )
+        finally:
+            _BACKEND_CONTEXT_SINK.reset(context_sink_token)
+
     @staticmethod
     def _cache_bind_stage_work(
         history: List[Dict[str, Any]], stage_key: str, same_stage_resume: bool,
@@ -14688,6 +14881,14 @@ class JackQwenKernel:
                 tools=effective_tools,
                 tool_choice=effective_tool_choice,
             )
+            if not isinstance(self.backend, OpenAICompatibleBackend):
+                counts = _backend_context_counts(data)
+                if counts:
+                    await self._activity_update(
+                        backend_context_sample=counts,
+                        backend_prompt_tokens=counts.get("input", (None, ""))[0],
+                        backend_total_tokens=counts.get("total", (None, ""))[0],
+                    )
         finally:
             await self._activity_update(backend_request_active=False)
         aggregate_usage(usage, data.get("usage"))
@@ -15317,14 +15518,16 @@ class JackQwenKernel:
                         budget_usage = chunk_usage
                     aggregate_usage(usage, chunk_usage)
                     aggregate_usage(stage_usage, chunk_usage)
-                    # These are backend-reported prompt tokens, never Jack's
-                    # bytes/4 estimate and never an inferred KV-cache count.
-                    reported_prompt = chunk_usage.get("prompt_tokens") if isinstance(chunk_usage, dict) else None
-                    if isinstance(reported_prompt, int) and not isinstance(reported_prompt, bool) and reported_prompt >= 0:
-                        await self._activity_update(backend_prompt_tokens=reported_prompt)
-                    reported_total = chunk_usage.get("total_tokens") if isinstance(chunk_usage, dict) else None
-                    if isinstance(reported_total, int) and not isinstance(reported_total, bool) and reported_total >= 0:
-                        await self._activity_update(backend_total_tokens=reported_total)
+                # The real wire boundary owns observation. Alternate in-process
+                # transports may still supply ordinary response-local counters.
+                if not isinstance(self.backend, OpenAICompatibleBackend):
+                    counts = _backend_context_counts(chunk)
+                    if counts:
+                        await self._activity_update(
+                            backend_context_sample=counts,
+                            backend_prompt_tokens=counts.get("input", (None, ""))[0],
+                            backend_total_tokens=counts.get("total", (None, ""))[0],
+                        )
 
                 choices = chunk.get("choices") or []
                 if not choices:
@@ -22560,7 +22763,10 @@ async def runtime_activity_status(request: Request) -> Dict[str, Any]:
         "telemetry_status": telemetry_status,
         "context_length": BACKEND.context_length,
         "context_length_source": BACKEND.context_length_source,
-        "context_usage_source": "backend_stream_usage_only",
+        "context_usage_source": "per_backend_request_measurement",
+        "working_context_length": BACKEND.working_context_length or None,
+        "working_context_source": BACKEND.working_context_source,
+        "working_context_verified": bool(BACKEND._loaded_working_context),
         "backend_model": BACKEND._resolved_model or BACKEND._configured_model or "",
         "tool_lifecycle": TOOL_LIFECYCLE_OBSERVER.snapshot(),
         **activity,

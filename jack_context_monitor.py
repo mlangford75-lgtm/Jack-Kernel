@@ -1,11 +1,9 @@
-"""Jack Context Monitor: independent, observational Windows telemetry window.
+"""Jack Context Monitor: independent, backend-neutral context observation.
 
-No inference requests, agent actions, output/token heuristics, or model-context
-changes. Only reads Jack's already authenticated /jack/runtime/status endpoint.
-The monitor is a separate process: closing/crashing it cannot stop the Kernel.
-
-Backend usage from streamed Chat Completions is typically reported at EOS.
-Those numbers describe a completed request, NOT exact live KV-cache occupancy.
+Only reads Jack's authenticated /jack/runtime/status endpoint. No inference,
+token heuristics, model-context changes, or backend-specific logic. The GUI
+is a separate process. Request usage and retained active sequence occupancy
+are distinct measurements, and unavailable observations remain unavailable.
 """
 from __future__ import annotations
 
@@ -52,11 +50,26 @@ def _usage_from(entry: Any) -> Optional[Tuple[str, int]]:
     return None
 
 
+def _sample(measurement: Any, key: str) -> Optional[Dict[str, Any]]:
+    if not isinstance(measurement, dict):
+        return None
+    value = measurement.get(key)
+    if not isinstance(value, dict) or _nonnegative(value.get("tokens")) is None:
+        return None
+    source = value.get("source")
+    timestamp = value.get("observed_at_unix")
+    if not isinstance(source, str) or not source:
+        return None
+    if type(timestamp) not in (int, float) or not math.isfinite(timestamp) or timestamp < 0:
+        return None
+    return {"tokens": value["tokens"], "source": source, "observed_at_unix": timestamp}
+
+
 def interpret_status(
     payload: Dict[str, Any], previous: Optional[Dict[str, Any]] = None,
-    *, observed_at: Optional[float] = None,
+    *, observed_at: Optional[float] = None, request_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Pure, monotonic presentation: never pass an estimate off as server usage."""
+    """Pure presentation; historical counters never become occupied context."""
     if not isinstance(payload, dict):
         raise ValueError("Jack status must be an object")
     now = time.time() if observed_at is None else float(observed_at)
@@ -66,10 +79,10 @@ def interpret_status(
     requests = payload.get("requests")
     if not isinstance(requests, list):
         requests = []
-    active = next(
-        (x for x in requests if isinstance(x, dict) and x.get("backend_request_active") is True),
-        None,
-    )
+    requests = [x for x in requests if isinstance(x, dict)]
+    active = next((x for x in requests if request_id and x.get("request_id") == request_id), None)
+    if active is None:
+        active = next((x for x in requests if x.get("backend_request_active") is True), None)
     if active is None:
         active = next((x for x in requests if isinstance(x, dict)), None)
     last_request = payload.get("last_request")
@@ -113,6 +126,41 @@ def interpret_status(
     if status == "active" and phase == "waiting_backend":
         phase = "waiting on model"
     reason = str(payload.get("telemetry_status") or "unknown")
+    # New status contract: bind model/capacity and every measurement to the
+    # selected request's actual receiving dispatch, never a sibling or stage.
+    active_backend = isinstance(active, dict) and active.get("backend_request_active") is True
+    measurement = (active or {}).get("context_measurement") if active_backend else None
+    if not isinstance(measurement, dict):
+        measurement = {}
+    history_owner = active if active is not None else last_request
+    historical = (history_owner or {}).get("last_context_measurement")
+    if not isinstance(historical, dict) and not active_backend:
+        historical = (history_owner or {}).get("context_measurement")
+    if not isinstance(historical, dict):
+        historical = {}
+    if measurement.get("route_bound") is True:
+        actual_capacity = _nonnegative(measurement.get("capacity")) or None
+        actual_source = str(measurement.get("capacity_source") or "unknown")
+        capacity_verified = measurement.get("capacity_verified") is True
+    else:
+        actual_capacity = (_nonnegative(payload.get("working_context_length")) or None
+                           if "working_context_length" in payload else capacity)
+        actual_source = str(payload.get("working_context_source") or payload.get("context_length_source") or "unknown")
+        capacity_verified = payload.get("working_context_verified") is True
+    occupied = _sample(measurement, "occupied")
+    if occupied and (occupied["source"] not in ("native_active_sequence", "verified_no_eviction")
+                     or (capacity_verified and actual_capacity is not None
+                         and occupied["tokens"] > actual_capacity)):
+        occupied = None
+    # Do not fabricate current counts from a stale completed request, even
+    # when the backend provides nothing until EOS.
+    current_input = _sample(measurement, "input")
+    generated = _sample(measurement, "generated")
+    request_total = _sample(measurement, "total")
+    if reason == "degraded":
+        occupied = current_input = generated = request_total = None
+    available = (actual_capacity - occupied["tokens"]
+                 if occupied is not None and capacity_verified and actual_capacity is not None else None)
     return {
         "runtime_id": str(payload.get("runtime_id") or ""),
         "model": str(payload.get("backend_model") or "Not yet resolved"),
@@ -128,6 +176,26 @@ def interpret_status(
         "tokens": tokens,
         "origin": origin,
         "measured_at": measured_at,
+        "request_id": (active or {}).get("request_id"),
+        "request_count": len(requests),
+        "attempt": measurement.get("attempt"),
+        "active_backend": active_backend,
+        "receiving_model": str(measurement.get("model") or payload.get("backend_model") or "Not yet resolved"),
+        "working_capacity": actual_capacity,
+        "working_capacity_source": actual_source,
+        "capacity_verified": capacity_verified,
+        "occupied": occupied,
+        "input": current_input,
+        "generated": generated,
+        "request_total": request_total,
+        "available": available,
+        "historical_input": _sample(historical, "input"),
+        "historical_generated": _sample(historical, "generated"),
+        "historical_total": _sample(historical, "total"),
+        "historical_stage": historical.get("stage"),
+        "historical_attempt": historical.get("attempt"),
+        "historical_model": historical.get("model"),
+        "historical_legacy": last if active is None and not historical else None,
     }
 
 
@@ -174,11 +242,12 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     # Import GUI dependencies only in the child monitor process. Kernel and
     # headless test runners never import tkinter.
     import tkinter as tk
+    from tkinter import ttk
 
     root = tk.Tk()
     root.title("Jack — LLM Context Monitor")
-    root.geometry("560x400")
-    root.minsize(500, 370)
+    root.geometry("640x540")
+    root.minsize(580, 500)
     root.configure(bg=BACKGROUND)
     root.attributes("-topmost", False)
 
@@ -190,23 +259,34 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     pad.pack(fill="both", expand=True)
     label(pad, "JACK  /  LLM CONTEXT MONITOR", 13, ACCENT, "bold").pack(anchor="w")
     model = label(pad, "Waiting for Jack...", 11, MUTED)
-    model.pack(anchor="w", pady=(8, 14))
-    usage_text = label(pad, "— / — tokens", 25, TEXT, "bold")
+    model.pack(anchor="w", pady=(8, 8))
+    request_choice = tk.StringVar(value="Auto — active request")
+    request_selector = ttk.Combobox(pad, textvariable=request_choice, state="readonly",
+                                    values=("Auto — active request",))
+    request_selector.pack(fill="x", pady=(0, 10))
+    label(pad, "Retained active context · tokens", 10, MUTED).pack(anchor="w")
+    usage_text = label(pad, "— / —", 25, TEXT, "bold")
     usage_text.pack(anchor="w")
     status_text = label(pad, "Awaiting server telemetry", 10, MUTED)
-    status_text.pack(anchor="w", pady=(0, 12))
+    status_text.pack(anchor="w", pady=(0, 8))
     bar = tk.Canvas(pad, height=15, bg=SURFACE, highlightthickness=0, bd=0)
     bar.pack(fill="x")
-    detail = label(pad, "Not a live KV-cache occupancy measurement", 9, MUTED)
-    detail.pack(anchor="w", pady=(7, 16))
+    detail = label(pad, "Available context: —", 10, MUTED)
+    detail.pack(anchor="w", pady=(7, 8))
+    input_label = label(pad, "Current input: —", 11)
+    input_label.pack(anchor="w", pady=3)
+    generated_label = label(pad, "Generated: —  ·  Request total: —", 11)
+    generated_label.pack(anchor="w", pady=3)
+    history_label = label(pad, "Previous inference: —", 10, MUTED)
+    history_label.pack(anchor="w", pady=3)
     stage_label = label(pad, "Stage: —", 10)
     stage_label.pack(anchor="w", pady=3)
     source_label = label(pad, "Capacity source: unknown", 10, MUTED)
     source_label.pack(anchor="w", pady=3)
-    fresh_label = label(pad, "Last confirmed usage: —", 10, MUTED)
+    fresh_label = label(pad, "Occupancy observation: —", 10, MUTED)
     fresh_label.pack(anchor="w", pady=3)
     connectivity = label(pad, "Connecting...", 10, WARN)
-    connectivity.pack(anchor="w", pady=(13, 0))
+    connectivity.pack(anchor="w", pady=(9, 0))
     label(pad, "Read-only · Close this window without affecting Jack",
           9, MUTED).pack(anchor="w", pady=(9, 0))
 
@@ -214,6 +294,8 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     stop = threading.Event()
     busy = False
     last_confirmed: Optional[Dict[str, Any]] = None
+    last_payload: Optional[Dict[str, Any]] = None
+    request_labels: Dict[str, str] = {}
     width = 480
     latest_fraction = 0.0
 
@@ -228,37 +310,96 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
                                  fill=ACCENT, outline=ACCENT)
     bar.bind("<Configure>", paint)
 
+    source_names = {
+        "backend_usage": "backend usage",
+        "backend_prompt_progress": "backend prompt progress",
+        "backend_timings": "backend timings",
+        "qualified_rendered_input": "qualified rendered input",
+        "native_active_sequence": "native active sequence",
+        "verified_no_eviction": "verified no-eviction accounting",
+    }
+
+    def count(sample):
+        return format_number(sample.get("tokens") if isinstance(sample, dict) else None)
+
+    def provenance(sample):
+        return source_names.get(sample.get("source"), "backend observation") if sample else "not reported"
+
+    def age(sample):
+        if not sample:
+            return "unavailable"
+        return f"{max(0, int(time.time() - sample['observed_at_unix']))}s ago"
+
     def render(reading: Dict[str, Any]) -> None:
         nonlocal latest_fraction
-        tokens = reading["tokens"]
-        capacity = reading["capacity"]
-        model.configure(text=reading["model"][:95] + "  ·  " + reading["profile"][:45])
-        usage_text.configure(text=f"{format_number(tokens)} / {format_number(capacity)}")
-        if tokens is None:
-            status_text.configure(text="Current context usage unavailable")
-            latest_fraction = 0.0
+        occupied = reading["occupied"]
+        current_input = reading["input"]
+        generated = reading["generated"]
+        total = reading["request_total"]
+        capacity = reading["working_capacity"]
+        verified = reading["capacity_verified"]
+        model.configure(text=reading["receiving_model"][:80] + "  ·  " + reading["profile"][:40])
+        usage_text.configure(text=f"{count(occupied)} / {format_number(capacity)}")
+        if occupied is None:
+            status_text.configure(text=("Retained occupancy not reported for this inference"
+                                        if reading["active_backend"] else "No active backend inference"))
         else:
-            status_text.configure(
-                text=f"Backend-reported {reading['kind']} · {reading['origin']}"
-            )
-            latest_fraction = min(1.0, tokens / capacity) if capacity else 0.0
+            status_text.configure(text=f"Last observed · {provenance(occupied)}")
+        latest_fraction = (occupied["tokens"] / capacity if occupied and capacity and verified else 0.0)
         paint()
-        stage_label.configure(
-            text=f"Activity: {reading['status']} · {reading['stage']} · {reading['phase']}"
-        )
-        source_label.configure(
-            text=f"Capacity source: {reading['capacity_source']}  |  Usage: {reading['source']}"
-        )
-        measured_at = reading.get("measured_at")
-        if isinstance(measured_at, (int, float)) and math.isfinite(measured_at):
-            age = max(0, int(time.time() - measured_at))
-            fresh_label.configure(text=f"Last confirmed usage: {age}s ago")
+        detail.configure(text=f"Available context: {format_number(reading['available'])}")
+        input_label.configure(text=f"Current input: {count(current_input)}  ·  {provenance(current_input)}")
+        generated_label.configure(text=f"Generated: {count(generated)}  ·  Request total: {count(total)}")
+        prior = reading["historical_total"]
+        prior_input = reading["historical_input"]
+        prior_generated = reading["historical_generated"]
+        if prior or prior_input or prior_generated:
+            history = f"Previous inference: input {count(prior_input)}  ·  generated {count(prior_generated)}"
+            if prior:
+                history += f"  ·  total {count(prior)}"
+        elif reading["historical_legacy"]:
+            kind, value = reading["historical_legacy"]
+            history = f"Previous inference: {kind} {format_number(value)}"
         else:
-            fresh_label.configure(text="Last confirmed usage: unavailable")
+            history = "Previous inference: —"
+        history_label.configure(text=history)
+        attempt = reading["attempt"]
+        stage_label.configure(text=f"Activity: {reading['status']} · {reading['stage']} · {reading['phase']}"
+                                   + (f" · call {attempt}" if attempt is not None else ""))
+        source_label.configure(text=f"Capacity: {reading['working_capacity_source']} "
+                                    + ("(observed loaded capacity)" if verified else "(not verified physical capacity)"))
+        fresh_label.configure(text=f"Occupancy observation: {age(occupied)}  |  Input: {age(current_input)}")
         connectivity.configure(
-            text="Connected · actual backend values when supplied",
+            text="Connected · no estimates or cross-request aggregation",
             fg=GOOD if reading["telemetry"] == "ok" else WARN,
         )
+
+    def render_selected():
+        nonlocal last_confirmed
+        if last_payload is None:
+            return
+        reading = interpret_status(last_payload, last_confirmed,
+                                   request_id=request_labels.get(request_choice.get()))
+        last_confirmed = reading if reading.get("tokens") is not None else last_confirmed
+        render(reading)
+
+    def select_request(_event=None):
+        render_selected()
+
+    request_selector.bind("<<ComboboxSelected>>", select_request)
+
+    def update_requests(payload):
+        selected = request_labels.get(request_choice.get())
+        request_labels.clear()
+        auto = "Auto — active request"
+        entries = payload.get("requests")
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and isinstance(entry.get("request_id"), str):
+                ident = entry["request_id"]
+                # Full IDs remain the selection identity, even when stages change.
+                request_labels[f"{ident} · {entry.get('stage') or 'queued'}"] = ident
+        request_selector.configure(values=(auto, *request_labels))
+        request_choice.set(next((label for label, ident in request_labels.items() if ident == selected), auto))
 
     def fetch_once():
         try:
@@ -269,7 +410,7 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
             updates.put(("error", "Telemetry unavailable"))
 
     def tick():
-        nonlocal busy, last_confirmed
+        nonlocal busy, last_payload, latest_fraction
         if stop.is_set():
             return
         try:
@@ -277,10 +418,20 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
                 kind, payload = updates.get_nowait()
                 busy = False
                 if kind == "ok":
-                    reading = interpret_status(payload, last_confirmed)
-                    last_confirmed = reading if reading.get("tokens") is not None else last_confirmed
-                    render(reading)
+                    last_payload = payload
+                    update_requests(payload)
+                    render_selected()
                 else:
+                    # A disconnected window cannot represent a current model state.
+                    last_payload = None
+                    latest_fraction = 0.0
+                    paint()
+                    usage_text.configure(text="— / —")
+                    status_text.configure(text="Current occupancy unavailable (telemetry offline)")
+                    input_label.configure(text="Current input: —")
+                    generated_label.configure(text="Generated: —  ·  Request total: —")
+                    detail.configure(text="Available context: —")
+                    fresh_label.configure(text="Occupancy observation: unavailable")
                     connectivity.configure(text=f"Telemetry offline ({payload}) · Jack unaffected", fg=WARN)
         except queue.Empty:
             pass
