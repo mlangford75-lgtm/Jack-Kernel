@@ -99,13 +99,13 @@ Preferred inference endpoint: `http://127.0.0.1:8001/v1` · Virtual model: `jack
 
 ## Building philosophy and governing build documents
 
-**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including the current Omni v1.4 governing program and retained prior obligations. Completed plans move to the historical record after formal closure; they are not released-feature claims.
+**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including the active Omni v1.6 governing program and retained prior obligations. Completed plans move to the historical record after formal closure; they are not released-feature claims.
 
 ## Qualification and development
 
 The retained Main regression suite was qualified in [PR #187](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/187): **1,089 passed, 0 failed** (61.16 seconds, Windows), with six specialized workflows passing. The rationalized suite is not identical coverage to the historical suite. [CI evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48002152023).
 
-The v0.5 development program combines [Inspector](Documentation/INSPECTOR.md), [Dynamic Reasoning](Documentation/DYNAMIC_REASONING.md), [Adaptive Corrective Guidance (ACG)](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [One-Shot Max](Documentation/DYNAMIC_REASONING.md#one-shot-max), [authenticated completed-turn evidence retirement](Documentation/EVIDENCE_RETIREMENT.md) and cross-harness resilience. These have different implementation and qualification states and are not released Main capabilities. [Experimental PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) · [Release Status](Documentation/RELEASE_STATUS.md).
+The v0.5 development program combines [Inspector](Documentation/INSPECTOR.md), [Dynamic Reasoning](Documentation/DYNAMIC_REASONING.md), [Adaptive Corrective Guidance (ACG)](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [One-Shot Max](Documentation/DYNAMIC_REASONING.md#one-shot-max), [authenticated completed-turn evidence retirement](Documentation/EVIDENCE_RETIREMENT.md) and cross-harness resilience. These have different implementation and qualification states. The qualified Omni development baseline was promoted to Main on December 15, 2026; this is not final Omni qualification or a published v0.5 package. [Integration PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) · [Release Status](Documentation/RELEASE_STATUS.md).
 
 ## Documentation and license
 
