@@ -739,10 +739,11 @@ def _install_caller_system_contract_compat(jk: Any) -> None:
     ) -> str:
         stage_contract = original_build_stage_system_prompt("", profile, messages)
         caller_contract = caller_system if isinstance(caller_system, str) else str(caller_system or "")
-        # Agentic retrospective is Jack-governed, even if a caller directly
-        # invokes the system-prompt composer. Backend dispatch also enforces
-        # isolation against the Phase-3E synthetic Stage-1 cache profile.
-        if getattr(jk, "AGENTIC_MODE", False) and profile.name == "Agentic native pass 2":
+        # Match the actual stage boundary even for direct composer calls.
+        # Architect and retrospective memory are Jack-governed; Coder-Coder
+        # retains the original caller contract.
+        if ((getattr(jk, "AGENTIC_MODE", False) and profile.name == "Agentic native pass 2")
+                or (getattr(jk, "AGENTIC_CODER_MODE", False) and profile.name == "Agentic Coder Planner")):
             caller_contract = ""
         if not caller_contract:
             return stage_contract
