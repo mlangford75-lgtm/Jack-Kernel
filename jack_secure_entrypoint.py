@@ -382,6 +382,10 @@ def main() -> None:
 
         jack_phase11_privacy.install(jk)
 
+        configure_durable = getattr(jk, "_configure_durable_checkpoint_store", None)
+        if callable(configure_durable):
+            configure_durable()
+
         jack_phase9b_enforcement.install(jk, consolidated_source=authority)
 
     # The interactive launcher spawns a fresh serving child. Keep the bundled

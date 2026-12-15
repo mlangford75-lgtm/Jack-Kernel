@@ -114,6 +114,89 @@ def test_recovery_duplicate_mutation_guard_is_surgical(monkeypatch, tmp_path):
     assert k._recovery_repeats_completed_mutation(history, [listing, duplicate])
     assert not k._recovery_repeats_completed_mutation(history, [different])
     assert not k._recovery_repeats_completed_mutation(history, [listing])
+    read = _call("read", {"path": "created.txt"}, "verification")
+    allowed, notices = k._partition_recovery_replays(
+        history, [duplicate, read, different], stage_key="extended_initial")
+    assert allowed == [read]
+    assert len(notices) == 2
+    assert k._recovery_tool_effect(read) == "READ"
+    opaque = _call("mcp__external__operation", {"value": "x"}, "opaque")
+    assert k._recovery_tool_effect(opaque) == "UNKNOWN"
+    history[1]["tool_calls"].append(opaque)
+    history.append({"role": "tool", "tool_call_id": "opaque", "content": "returned",
+                    "_jack_internal_tool_exchange": True, "_jack_tool_outcome": k.TOOL_UNKNOWN})
+    from types import SimpleNamespace
+    token = k._TOOL_RECOVERY_PENDING.set(SimpleNamespace(
+        interrupted_inference=True, in_flight=False, stage_key="extended_initial"))
+    try:
+        repeat_opaque = {**opaque, "id": "opaque-repeat"}
+        assert k._recovery_repeats_completed_mutation(
+            history, [repeat_opaque], stage_key="extended_initial")
+        allowed, notices = k._partition_recovery_replays(
+            history, [repeat_opaque, read], stage_key="extended_initial")
+        assert allowed == [read] and len(notices) == 1
+    finally:
+        k._TOOL_RECOVERY_PENDING.reset(token)
+    # A successful read sibling may publish another tool checkpoint. That
+    # does not reconcile the unknown external effect or renew replay authority.
+    history.append({"role": "user", "content": "Host recovery advisory",
+                    "_jack_internal_tool_validation_rejection": True,
+                    "_jack_internal_abrupt_inference_recovery": "extended_initial"})
+    assert k._recovery_repeats_completed_mutation(
+        history, [repeat_opaque], stage_key="extended_initial")
+    differently_cased = _call("mcp__external__Operation", {"value": "x"}, "case")
+    assert not k._recovery_repeats_completed_mutation(
+        history, [differently_cased], stage_key="extended_initial")
+    # Compact evidence must preserve the exact admitted callable even when
+    # the returned result supplies a different (case-sensitive) tool name.
+    receipts = k._tool_evidence_receipts_from_group([
+        history[1], history[2],
+        {**history[3], "name": "mcp__external__Operation"},
+    ])
+    compact = [history[0], *receipts, history[-1]]
+    assert receipts[-1]["_jack_tool_name"] == "mcp__external__operation"
+    assert k._recovery_repeats_completed_mutation(
+        compact, [repeat_opaque], stage_key="extended_initial")
+    assert not k._recovery_repeats_completed_mutation(
+        compact, [differently_cased], stage_key="extended_initial")
+    # A request's executor shell dialect is not a custom tool contract.
+    context_token = k._PHASE4_EXECUTOR_REQUEST_CONTEXT.set(SimpleNamespace(command_dialect="bash"))
+    try:
+        custom = _call("mcp__external__operation", {"command": "ls"}, "custom")
+        assert k._recovery_tool_effect(custom) == "UNKNOWN"
+    finally:
+        k._PHASE4_EXECUTOR_REQUEST_CONTEXT.reset(context_token)
+    # New work after an actual recovery marker is not part of the
+    # interrupted prefix. Unrelated reported success cannot release it.
+    new_call = _call("write", {"path": "later.txt", "content": "new"}, "later")
+    new_result = {"role": "tool", "tool_call_id": "later", "content": "written",
+                  "_jack_internal_tool_exchange": True, "_jack_tool_outcome": k.TOOL_SUCCESS}
+    history.extend([
+        {"role": "assistant", "content": "", "tool_calls": [new_call],
+         "_jack_internal_tool_exchange": True, "_jack_stage_key": "extended_initial"},
+        new_result,
+    ])
+    history[2]["_jack_tool_outcome"] = k.TOOL_SUCCESS
+    pending = SimpleNamespace(interrupted_inference=False, in_flight=True,
+                              stage_key="extended_initial", history=history[:-1],
+                              accepted_tool_results=[new_result], expected_tool_call_ids=("later",))
+    token = k._TOOL_RECOVERY_PENDING.set(pending)
+    try:
+        assert k._recovery_repeats_completed_mutation(
+            history, [duplicate], stage_key="extended_initial")
+        assert not k._recovery_repeats_completed_mutation(
+            history, [new_call], stage_key="extended_initial")
+        assert k._recovery_replay_keys(
+            history, [new_call], stage_key="extended_initial", fresh_empty_retry=True)
+    finally:
+        k._TOOL_RECOVERY_PENDING.reset(token)
+    # A subsequent real crash brings the newly interrupted operation into
+    # scope. This is a new boundary, not a stage-wide mutation blacklist.
+    history.append({"role": "user", "content": "New recovery advisory",
+                    "_jack_internal_tool_validation_rejection": True,
+                    "_jack_internal_abrupt_inference_recovery": "extended_initial"})
+    assert k._recovery_repeats_completed_mutation(
+        history, [new_call], stage_key="extended_initial")
     # No earlier user turn may cause a duplicate suppression in this one.
     history.extend([{"role": "user", "content": "New independent request"}])
     assert not k._recovery_repeats_completed_mutation(history, [duplicate])

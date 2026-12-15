@@ -148,6 +148,7 @@ function taskSnapshot(task, controlRun = null, activeRun = null) {
     createdAt: task.createdAt,
     toolErrors: Array.isArray(task.toolErrors) ? [...task.toolErrors] : [],
     final: task.final ?? null,
+    ...(task.finalRunEpoch != null ? { finalRunEpoch: task.finalRunEpoch } : {}),
     runId: controlRun?.runId ?? task.runId ?? null,
     runEpoch: activeRun?.runEpoch ?? controlRun?.lastEpoch ?? task.runEpoch ?? null,
     runOpen: Boolean(controlRun),
@@ -175,7 +176,26 @@ function assistantFailure(message) {
   if (message.errorMessage) return String(message.errorMessage);
   if (message.error) return typeof message.error === "string" ? message.error : JSON.stringify(message.error);
   if (message.stopReason === "error") return "assistant generation failed";
+  if (["length", "max_tokens", "max_output_tokens", "content_filter",
+       "operational_incomplete", "aborted"].includes(message.stopReason)) {
+    return "assistant generation incomplete: " + message.stopReason;
+  }
   return null;
+}
+
+function settledAssistantFailure(task, event) {
+  // Settlement proves the controlled run is closed, not that its last
+  // assistant response completed. Retain any observed answer/proposal in
+  // task.final for the supervisor; never invent successful completion.
+  if (task.error) return task.error;
+  if (event?.aborted === true) return "Pi reported that the controlled run was aborted";
+  if (!task.final) return "Pi settled without an observed assistant result";
+  // A silent later epoch alone is not evidence that the previous clean
+  // result failed. Retain provenance and honor explicit adverse outcomes.
+  if (["toolUse", "tool_calls", "function_call"].includes(task.final.stopReason)) {
+    return "Pi settled with an unfinished tool continuation";
+  }
+  return assistantFailure(task.final);
 }
 
 export default async function (pi) {
@@ -485,7 +505,7 @@ export default async function (pi) {
   // Pi exposes input source="extension" for pi.sendUserMessage(). The private
   // marker makes this specific dispatch distinguishable from every other
   // extension-originated message, even when the visible prompts are equal.
-  pi.on("input", async (event, ctx) => {
+  function consumeControlledInput(event, ctx, rejection = null) {
     latestCtx = ctx;
     if (!pendingDispatch?.dispatched || event?.source !== "extension") return;
 
@@ -514,6 +534,15 @@ export default async function (pi) {
       return { action: "handled" };
     }
 
+    if (rejection !== null) {
+      // The cooperating managed guard is handling this exact input before
+      // cognition. No low-level run opened; no abort or timer is necessary.
+      controlledTask.runId = pending.runId;
+      controlledTask.settledAt = new Date().toISOString();
+      finishTask("failed", rejection);
+      return { action: "handled" };
+    }
+
     awaitingAgentStart = {
       taskId: pending.taskId,
       runId: pending.runId,
@@ -523,6 +552,28 @@ export default async function (pi) {
     // Strip the private correlation marker before skill/template expansion,
     // persistence, system/context construction, and model inference.
     return { action: "transform", text: pending.prompt };
+  }
+
+  const unsubscribeInputDecision = pi.events?.on?.("jack:managed-input-decision", decision => {
+    if (typeof decision?.allowed !== "boolean" || typeof decision?.respond !== "function") return;
+    const result = consumeControlledInput(
+      decision.event, decision.ctx,
+      decision.allowed ? null : String(decision.reason || "Managed Jack input rejected.")
+    );
+    if (result !== undefined) decision.respond(result);
+  });
+  pi.on("input", async (event, ctx) => {
+    // If the managed provider guard participates, it owns the single input
+    // decision and will call the bridge with the original marked event.
+    // Never defer an unmatched input or expose a marker on legacy adapters.
+    const decoded = event?.source === "extension" ? decodeWirePrompt(event.text) : null;
+    if (decoded && pendingDispatch?.dispatched && decoded.runId === pendingDispatch.runId &&
+        typeof unsubscribeInputDecision === "function") {
+      let managedGuard = false;
+      pi.events?.emit?.("jack:managed-input-guard-query", { claim() { managedGuard = true; } });
+      if (managedGuard) return { action: "continue" };
+    }
+    return consumeControlledInput(event, ctx);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -611,6 +662,7 @@ export default async function (pi) {
     const binding = eventBinding();
     if (binding && controlledTask?.id === binding.taskId && event?.message?.role === "assistant") {
       controlledTask.final = event.message;
+      controlledTask.finalRunEpoch = binding.runEpoch;
       const failure = assistantFailure(event.message);
       if (failure) {
         controlledTask.error = failure;
@@ -707,8 +759,9 @@ export default async function (pi) {
       if (controlledTask.status === "cancelled") {
         emitTask(settledRun);
       } else if (["running", "settling"].includes(controlledTask.status)) {
-        if (controlledTask.error) {
-          finishTask("failed", controlledTask.error);
+        const failure = settledAssistantFailure(controlledTask, event);
+        if (failure) {
+          finishTask("failed", failure);
         } else {
           finishTask("completed");
         }
@@ -729,6 +782,7 @@ export default async function (pi) {
     broadcast("session", event, { attribution: "none" });
     if (shuttingDown) return;
     shuttingDown = true;
+    if (typeof unsubscribeInputDecision === "function") unsubscribeInputDecision();
     for (const res of [...sseClients]) {
       try { res.end(); } catch {}
     }

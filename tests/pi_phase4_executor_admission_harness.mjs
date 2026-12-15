@@ -20,6 +20,7 @@ delete process.env.JACK_PI_JACK_URL;
 delete process.env.JACK_PI_JACK_TOKEN;
 
 let outcome = "ALLOW";
+let decisionOverride = {};
 const admissionCalls = [];
 
 const server = http.createServer(async (req, res) => {
@@ -54,6 +55,7 @@ const server = http.createServer(async (req, res) => {
       tool_call_id: body.tool_call_id,
       outcome,
       contract_applied: true,
+      ...decisionOverride,
     }));
     return;
   }
@@ -133,6 +135,31 @@ assert.equal(admissionCalls[0].lane_id, "lane-phase4-01");
 assert.equal(admissionCalls[0].tool_name, "read");
 assert.equal(admissionCalls[0].executor_cwd, "D:\\Projects\\Jack");
 assert.equal(admissionCalls[0].executor_platform, process.platform);
+
+// Neither a mismatched allow nor an unrelated hard interrupt owns the
+// invocation. Preserve the valid decision path and other task activity.
+for (const override of [
+  { protocol_version: 2 },
+  { runtime_id: "another-runtime" },
+  { lane_id: "another-lane" },
+  { tool_call_id: "another-call" },
+  { tool_call_id: undefined },
+]) {
+  decisionOverride = override;
+  for (const mismatchedOutcome of ["ALLOW", "HARD_INTERRUPT"]) {
+    outcome = mismatchedOutcome;
+    result = await toolCall({
+      toolCallId: "call-mismatch",
+      toolName: "read",
+      input: { path: "src\\engine.py" },
+    }, ctx);
+    assert.equal(result?.block, true);
+    assert.equal(result?.terminate, undefined);
+    assert.match(result?.reason || "", /could not be matched/);
+    assert.equal(abortCount, 0);
+  }
+}
+decisionOverride = {};
 
 outcome = "DENY_AND_CONTINUE";
 result = await toolCall({

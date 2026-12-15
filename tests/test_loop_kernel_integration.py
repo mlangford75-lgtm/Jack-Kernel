@@ -173,6 +173,56 @@ def test_agentic_stage1_retry_changes_attempt_not_turn(monkeypatch, tmp_path):
     assert statuses.count("stage1_active") == 2
     assert "stage1_failed" in statuses
 
+    async def durable_retry():
+        from cryptography.fernet import Fernet
+
+        backend = FakeBackend([repeated_reasoning(), "useful reasoning"])
+        kernel = k.JackQwenKernel(backend, k.CFG)
+        monkeypatch.setattr(k, "KERNEL", kernel)
+        path = tmp_path / "loop-owner.sqlite3"
+        key = Fernet.generate_key().decode("ascii")
+        scope = b"loop-owner"
+        kernel._pending_authority._durable = k.DurablePendingStore(
+            path, key, scope, lambda _: True)
+        history = [{"role": "user", "content": "Inspect the clock source."}]
+        turn = k._agentic_begin_turn(history, fresh=True)
+        call = {"id": "durable-loop-owner", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"clock.py"}'}}
+        await kernel._register_stage_tool_resume(
+            stage_key="extended_initial", history=history, secondary_system="",
+            usage={}, tools=None, tool_choice="auto",
+            data={"choices": [{"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}]})
+        state = kernel._pending_tool_resumes[call["id"]]
+        original_attempt = state.durable_owner_attempt
+        assert original_attempt
+        messages = [
+            {"role": "user", "content": "Inspect the clock source."},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": call["id"], "content": "verified clock source"},
+        ]
+        stream = kernel.stream({"messages": messages, "stream": True})
+        try:
+            while True:
+                chunk = await asyncio.wait_for(anext(stream), timeout=3)
+                if b"END STAGE 1" in chunk:
+                    break
+        finally:
+            await stream.aclose()
+        assert backend.calls == 2
+        assert state.durable_owner_attempt != original_attempt
+        assert state.frozen_stage1_answer == "completed"
+        row = k._agentic_forensic_journal().get(turn)
+        assert row["stage1_attempt"] == state.durable_owner_attempt
+        receiver = k.JackQwenKernel(backend, k.CFG)
+        receiver._pending_authority._durable = k.DurablePendingStore(
+            path, key, scope, lambda _: True)
+        material = receiver._pending_authority._durable.load([call["id"]])
+        assert material["durable_owner_attempt"] == row["stage1_attempt"]
+        assert material["frozen_stage1_answer"] == "completed"
+        assert material["results"][0]["content"] == "verified clock source"
+
+    asyncio.run(durable_retry())
 
 
 def test_visible_output_loop_does_not_concatenate_retried_answers(monkeypatch, tmp_path):
@@ -197,8 +247,11 @@ def test_visible_output_loop_does_not_concatenate_retried_answers(monkeypatch, t
 
     backend = VisibleFirstBackend([])
     kernel = k.JackQwenKernel(backend, k.CFG)
-    with pytest.raises(k.PartialOutputLoopInterrupt):
+    with pytest.raises(k.PartialOutputLoopInterrupt) as interrupted:
         run_stage(k, kernel)
+    assert interrupted.value.evidence_content == "Visible partial answer"
+    assert interrupted.value.finish_reason == "operational_incomplete"
+    assert interrupted.value.stage_key == "thesis"
     assert backend.calls == 1
     assert backend.closed == 1
 
@@ -355,29 +408,60 @@ def test_outer_release_failure_retires_only_owned_checkpoint(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["reasoning", "output"])
-def test_agentic_stage2_budget_preserves_frozen_answer(monkeypatch, tmp_path, stream, kind):
+@pytest.mark.parametrize("outcome", ["backend_rejection", "length", "complete",
+                                     "compaction_required", "max_context", "max_output"])
+def test_agentic_stage2_preserves_frozen_answer_without_estimated_limits(monkeypatch, tmp_path, stream, outcome):
+    import json
+
     k = load(monkeypatch, tmp_path, mode="Local Agentic (Preserve Thinking)", enabled=False)
-    cfg = replace(k.CFG, reasoning_budget_tokens=64, output_budget_tokens=64)
+    cfg = replace(k.CFG, dynamic_reasoning_defaults=False, dynamic_reasoning_rolling=True,
+                  dynamic_reasoning_percent=100, dynamic_output_percent=100,
+                  backend_rolling_confirmed=True,
+                  backend_rolling_model="test-model", backend_rolling_context=64)
+    memory = "observations: " + "x" * 256
+    capacity_messages = {"compaction_required": k.COMPACTION_REQUIRED,
+                         "max_context": k.MAX_CONTEXT, "max_output": k.MAX_OUTPUT}
 
     class BudgetBackend:
+        context_length = 64
+        working_context_length = 64
+        _resolved_model = "test-model"
         calls = 0
         closed = 0
 
-        def message(self):
+        def completion(self):
             self.calls += 1
             if self.calls == 1:
-                return {"reasoning_content": "healthy reasoning", "content": "exact frozen A1"}
-            return {"reasoning_content" if kind == "reasoning" else "content": "x" * 256}
+                return (
+                    {"reasoning_content": "healthy reasoning", "content": "exact frozen A1"},
+                    "stop", {"completion_tokens": 8, "completion_tokens_details": {"reasoning_tokens": 4}},
+                )
+            if outcome == "backend_rejection":
+                raise k.HTTPException(status_code=502, detail="Backend rejected memory request")
+            if outcome in capacity_messages:
+                raise k.GenerationBudgetExceeded(
+                    "output" if outcome == "max_output" else "admission",
+                    message=capacity_messages[outcome], partial_content="uncommitted memory",
+                )
+            # Rolling attestation is not independent qualification. The output
+            # exceeds a byte estimate of the configured allowance, but an
+            # ordinary natural completion must still commit useful memory.
+            # Actual length termination must never commit it.
+            return (
+                {"content": memory}, "length" if outcome == "length" else "stop",
+                {"completion_tokens": 60, "completion_tokens_details": {"reasoning_tokens": 0}},
+            )
 
         async def chat(self, **kwargs):
-            return {"choices": [{"message": {"role": "assistant", **self.message()},
-                                 "finish_reason": "stop"}], "usage": {}}
+            message, finish, usage = self.completion()
+            return {"choices": [{"message": {"role": "assistant", **message},
+                                 "finish_reason": finish}], "usage": usage}
 
         async def chat_stream(self, **kwargs):
             try:
-                yield {"choices": [{"delta": self.message(), "finish_reason": None}]}
-                yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+                message, finish, usage = self.completion()
+                yield {"choices": [{"delta": message, "finish_reason": None}]}
+                yield {"choices": [{"delta": {}, "finish_reason": finish}], "usage": usage}
             finally:
                 self.closed += 1
 
@@ -388,14 +472,126 @@ def test_agentic_stage2_budget_preserves_frozen_answer(monkeypatch, tmp_path, st
     async def exercise():
         if stream:
             wire = b"".join([chunk async for chunk in kernel.stream(request)]).decode()
-            assert "exact frozen A1" in wire
-            assert "MEMORY NOT PRODUCED" in wire
+            chunks = [json.loads(line[6:]) for line in wire.splitlines()
+                      if line.startswith("data: ") and line != "data: [DONE]"]
+            choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+            content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+            reasoning = "".join(choice.get("delta", {}).get("reasoning_content") or "" for choice in choices)
             assert "data: [DONE]" in wire
             assert backend.closed == 2
         else:
             result = await kernel.run(request)
-            assert result.content == "exact frozen A1"
-            assert "MEMORY NOT PRODUCED" in result.reasoning_content
+            content, reasoning = result.content, result.reasoning_content or ""
+        if outcome == "complete":
+            assert memory in content and "exact frozen A1" in content
+            assert "MEMORY NOT PRODUCED" not in reasoning
+        else:
+            expected = "exact frozen A1"
+            if outcome in capacity_messages:
+                expected += "\n\n" + capacity_messages[outcome]
+            assert content == expected
+            assert "MEMORY NOT PRODUCED" in reasoning
+            assert "uncommitted memory" not in content
         assert backend.calls == 2
 
     asyncio.run(exercise())
+
+    if outcome == "backend_rejection":
+        # Failure to record an ordinary memory-stage failure cannot erase
+        # the already authenticated answer or trigger another inference.
+        import sqlite3
+        journal = k._agentic_forensic_journal()
+
+        def unavailable(*_args, **_kwargs):
+            raise sqlite3.OperationalError("simulated journal write outage")
+
+        monkeypatch.setattr(journal, "fail", unavailable)
+        backend.calls = backend.closed = 0
+        asyncio.run(exercise())
+        record = k._AGENTIC_TURN_LIFECYCLES[k._AGENTIC_ACTIVE_TURN.get()] if (
+            k._AGENTIC_ACTIVE_TURN.get() is not None
+        ) else list(k._AGENTIC_TURN_LIFECYCLES.values())[-1]
+        assert record.status == "memory_failed"
+        assert record.failure == "durable_failure_disposition_unavailable"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_one_shot_fresh_task_and_terminal_notice(monkeypatch, tmp_path, stream, finish):
+    import json
+    k = load(monkeypatch, tmp_path, mode="one-shot-max", enabled=False)
+    assert k._one_shot_max_enabled() and k.AGENTIC_MODE and k.AGENTIC_CODER_MODE
+    assert k.STAGES["coder_planner"].thinking and k.STAGES["extended_initial"].thinking
+    seen = []
+
+    class Backend:
+        def reply(self, messages, profile):
+            seen.append((list(messages), profile.name))
+            if profile.name == k.STAGES["coder_planner"].name:
+                return "Review the task, then independently verify the result.", "stop"
+            assert profile.name == k.STAGES["extended_initial"].name
+            return "current answer", finish
+
+        async def chat(self, *, messages, profile, **kwargs):
+            content, reason = self.reply(messages, profile)
+            return {"choices": [{"message": {"content": content, "role": "assistant"},
+                                 "finish_reason": reason}], "usage": {}}
+
+        async def chat_stream(self, *, messages, profile, **kwargs):
+            content, reason = self.reply(messages, profile)
+            yield {"choices": [{"delta": {"content": content}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": reason}]}
+
+    kernel = k.JackQwenKernel(Backend(), k.CFG)
+
+    async def exercise():
+        messages = [{"role": "system", "content": "caller contract"},
+                    {"role": "user", "content": "old task"},
+                    {"role": "assistant", "content": "old answer", "reasoning_content": "old thinking"},
+                    {"role": "tool", "tool_call_id": "old-call", "content": "old evidence"},
+                    {"role": "user", "content": "new task"}]
+        for task in ("new task", "follow up"):
+            messages[-1] = {"role": "user", "content": task}
+            request = {"messages": messages, "stream": stream}
+            if stream:
+                wire = b"".join([chunk async for chunk in kernel.stream(request)]).decode()
+                chunks = [json.loads(line[6:]) for line in wire.splitlines()
+                          if line.startswith("data: ") and line != "data: [DONE]"]
+                choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+                content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                assert "data: [DONE]" in wire
+                assert choices[-1]["finish_reason"] == finish
+            else:
+                result = await kernel.run(request)
+                content = result.content
+                assert result.finish_reason == finish
+            expected = "current answer" + ("\n\n" + k.TASK_COMPLETE if finish == "stop" else "")
+            assert content == expected
+            assert [m.get("content") for m in seen[-2][0] if m.get("role") == "user"] == [task]
+            assert not any(m.get("content") in ("old task", "old answer", "old evidence")
+                           for m in seen[-1][0])
+        assert [name for _, name in seen] == [
+            k.STAGES["coder_planner"].name, k.STAGES["extended_initial"].name
+        ] * 2
+
+    asyncio.run(exercise())
+
+
+def test_one_shot_nominal_budgets_do_not_claim_independent_qualification(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    k = load(monkeypatch, tmp_path, mode="one-shot-max", enabled=False)
+    cfg = dict(k.CLI_DEFAULTS, reasoning_level="one-shot-max")
+    backend = SimpleNamespace(working_context_length=16000, _resolved_model="test-model",
+                              rolling_evidence="observed_native", logical_sequence_limit=0)
+    status = k._dynamic_reasoning_status(cfg, backend)
+    assert status["agent_minimum_context"] is None
+    assert status["requested_reasoning_limit"] == 15840
+    assert status["requested_output_limit"] == 17600
+    assert status["requested_combined_limit"] == 33440
+    assert not status["active"]
+    assert status["rolling_status"] == "awaiting_independent_budget_qualification"
+    assert status["reasoning_limit"] is None and status["combined_limit"] is None
+    architect = k._dynamic_reasoning_status(cfg, backend, stage_key="coder_planner")
+    assert architect["requested_reasoning_limit"] == 15840
+    assert architect["requested_output_limit"] == 12000
+    assert not architect["active"]

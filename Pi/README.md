@@ -7,7 +7,9 @@ This directory contains two separate Pi integrations:
 
 They serve different authority boundaries.
 
-For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the connected portable harness; the manual extension/bridge instructions below remain useful for explicit installations and supervised workers.
+For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the normal configured Pi with its user settings, extensions, MCP and persistent sessions. Only Jack's connection configuration is isolated. The separate `start-pi-portable.ps1` remains available for clean tests and controlled workers.
+
+A matching installed Jack provider is reused to avoid duplicate registration. If the selected Pi profile contains a stale Jack provider, refresh that extension explicitly; the launcher does not overwrite it.
 
 ## Provider/context synchronization
 
@@ -121,6 +123,8 @@ The final accepted bridge clears `controlRun` and `activeRun` **before** emittin
 
 This is a correctness repair discovered during live cancellation acceptance; it does not change the architecture or narrow valid behavior.
 
+Physical settlement is not itself proof of successful completion. Explicit incomplete assistant terminals, a reported abort, an unfinished final tool continuation, or settlement without an observed assistant result use the existing failed task disposition, preserving the exact available `final` result and permitting the next task after settlement. A successful later assistant result can still recover an earlier transient assistant failure. The optional `finalRunEpoch` field identifies the observed low-level epoch that supplied `final`. A later silent housekeeping or continuation epoch does not, by itself, invalidate the last observed clean result. Explicit aborts, failures and unresolved tool continuations remain distinct. The bridge reports observed answer provenance rather than inventing a new answer for a silent epoch. A bridge completion is a reported run outcome, not independent verification of the user's requested external effects.
+
 ### Cancellation
 
 Cancellation is best-effort and becomes visible immediately. Physical settlement is distinct. Until the cancelled control run reaches `agent_settled`, a new controlled task is rejected. A queued cancelled private marker is swallowed at the exact input boundary rather than beginning model cognition.
@@ -138,8 +142,8 @@ Jack Orchestrator is a separate cognition-only supervisory client. It should use
 
 The private bridge at `127.0.0.1:8013`, its `controlToken`, backend endpoints, and Primary Pi mutable state remain behind Jack.
 
-### Native edit comparative experiment
+### Native edit availability and recovery
 
-Set `JACK_PI_NATIVE_EDIT_EXPERIMENT=1` in the local Pi worker environment to allow the registered native edit tool when already selected. The experiment retains the normal Kernel stage, credential, path and executor-admission protections; a denied or stale call remains blocked. Unset the variable (or set it to `0`) to restore the current native-only restriction. Third-party editors and independently disabled tools retain their existing behavior. Do not promote this experiment to a default without representative targeted-edit versus rewrite measurements.
+Pi's registered native edit tool is available by default when already selected by Pi. The legacy environment switch `JACK_PI_NATIVE_EDIT_EXPERIMENT=0` explicitly opts out; unset or `1` enables the normal native edit path. All Kernel stage, credential, path and executor-admission protections remain in force. Third-party editors and independently disabled tools retain their existing behavior.
 
-The experiment issues one non-blocking correction advisory after two consecutive explicitly reported native exact-text failures for the same represented target. Jack verifies the pending call identity and Pi executor context before using the classification. Unknown or unrelated results interrupt this advisory sequence. The classification depends on the installed Pi version's recognizable error format; unrecognized errors retain normal tool recovery. It grants no authority and does not remove edit from the tool surface.
+After two consecutive explicitly reported native exact-text matching failures on the same represented target, Jack directs the model to inspect the current file and switch to another available authorized editing method. The agent chooses and executes the alternative and verifies the result. Jack verifies pending call identity and Pi executor context before using the classification. Unknown or unrelated results interrupt the sequence; unrecognized errors retain normal recovery. This advisory grants no authority, never bypasses a denial and does not remove edit from the tool surface.

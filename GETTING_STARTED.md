@@ -1,6 +1,6 @@
 # Getting Started with Jack Kernel
 
-This quick start describes Main. The [Operation Guide](Documentation/OPERATION_GUIDE.md) covers installation, configuration, runtime lanes, worker orchestration, diagnostics and security.
+This quick start describes the experimental candidate when checked out on PR #188; the default clone is Main. Inspector and One-Shot Max require the experimental branch. The [Operation Guide](Documentation/OPERATION_GUIDE.md) covers installation, configuration, runtime lanes, worker orchestration, diagnostics and security.
 
 ## Requirements
 
@@ -21,9 +21,11 @@ cd Jack-Kernel
 The launcher bootstraps its repository-local environment on a fresh clone. If incomplete, rerun `.\setup.bat`.
 
 1. **2 — Model Selection:** select the inference server and model.
-2. **3 — Agents:** select a cognition program ([profiles](Agents/README.md)).
+2. **3 — Agents:** select a cognition program ([profiles](Agents/README.md)); the experimental candidate includes Inspector and One-Shot Max.
 3. **4 — Harness Launcher:** select Pi or Codex CLI and an existing workspace, or None for server-only mode.
 4. **1 — Start Kernel.**
+
+The experimental interactive launcher preserves normal harness configuration, extensions/plugins, MCP and session history. Only the selected Jack connection is session-local. Isolated worker/test profiles remain explicit and separate. See [Harness Launcher](Harness_Launcher/README.md) for scope.
 
 Preferred inference endpoint: `http://127.0.0.1:8001/v1`. Virtual model: `jack-kernel`. Verify the actual listener and runtime identity if fallback is enabled. The backend's endpoint is distinct; LM Studio defaults to `http://127.0.0.1:1234/v1`.
 

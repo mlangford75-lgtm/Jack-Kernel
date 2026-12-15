@@ -16,7 +16,8 @@ def discovery(monkeypatch):
     # Integration with the secured launcher is covered by the existing suite.
     source = ast.parse((Path(__file__).resolve().parents[1] / "jack_kernel.py").read_text(encoding="utf-8"))
     wanted = {"_probe_backend_models", "_discover_local_backends", "_prepare_backend_for_start",
-              "_clear_backend_credentials", "_apply_backend_preset", "_normalize_backend_profile"}
+              "_clear_backend_credentials", "_apply_backend_preset", "_normalize_backend_profile",
+              "_match_loaded_lmstudio_model"}
     assignments = {"BACKEND_PRESETS", "_BACKEND_PROFILE_ALIASES", "_BACKEND_PROBE_SELF"}
     nodes = []
     for node in source.body:
@@ -145,3 +146,21 @@ def test_known_jack_endpoint_cannot_be_kept(discovery):
     discovery["_discover_local_backends"] = lambda _: []
     discovery["_cli_input"] = lambda _: "0"
     assert not discovery["_prepare_backend_for_start"](cfg)
+
+
+def test_lmstudio_loaded_instance_id_precedes_shared_family_key(discovery):
+    match = discovery["_match_loaded_lmstudio_model"]
+    first = {"model_key": "ling", "instance_id": "ling", "context_length": 32768}
+    second = {"model_key": "ling", "instance_id": "ling:2", "context_length": 65536}
+    for candidates in ([first, second], [second, first]):
+        assert match(candidates, "ling") == [first]
+        assert match(candidates, "ling:2") == [second]
+        assert match(candidates, "") == []
+        assert match(candidates, "not-loaded") == []
+    # A family-only selector with multiple loaded instances remains ambiguous.
+    family_only = [{**first, "instance_id": "ling:1"}, second]
+    assert match(family_only, "ling") == family_only
+    assert match(family_only[:1], "ling") == family_only[:1]
+    # Duplicate exact identities are never resolved arbitrarily.
+    duplicate = {**first, "context_length": 16384}
+    assert match([first, second, duplicate], "ling") == [first, duplicate]

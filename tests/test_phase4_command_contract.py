@@ -479,3 +479,84 @@ def test_represented_unresolved_shell_expansion_continues_independent_target_che
         assert result.outcome is expected
         if expected is policy.PathAuthorizationOutcome.ALLOW:
             assert "unclassified" in result.reason
+
+
+@pytest.mark.parametrize("dialect,command,target", [
+    ("bash", 'head -n 20 "D:/Projects/Jack/app.py"', "D:/Projects/Jack/app.py"),
+    ("bash", 'tail --lines 50 "D:/Projects/Jack/app.py"', "D:/Projects/Jack/app.py"),
+    ("bash", 'mkdir -m 0755 "D:/Projects/Jack/out"', "D:/Projects/Jack/out"),
+    ("powershell", r"Get-Content -Encoding UTF8 -Path D:\Projects\Jack\app.py", r"D:\Projects\Jack\app.py"),
+    ("powershell", r"Get-Content -Tail 20 -LiteralPath D:\Projects\Jack\app.py", r"D:\Projects\Jack\app.py"),
+    ("powershell", r"Get-ChildItem -Depth 2 -Path D:\Projects\Jack", r"D:\Projects\Jack"),
+])
+def test_omni_scalar_options_do_not_require_an_executor_cwd(dialect, command, target):
+    facts = policy.extract_command_paths(dialect, {"command": command}, command_dialect=dialect)
+    assert facts.targets == (target,)
+    assert not facts.uses_executor_cwd
+    decision = policy.authorize_command_tool_call(
+        build(), call(dialect, command), executor_cwd=None, command_dialect=dialect)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+
+
+@pytest.mark.parametrize("dialect,command", [
+    ("bash", 'head -n 20 "D:/Projects/Jack/Private/secret.txt"'),
+    ("powershell", r"Get-Content -Encoding UTF8 -Path D:\Projects\Jack\Private\secret.txt"),
+])
+def test_omni_scalar_options_never_hide_a_restricted_target(dialect, command):
+    decision = policy.authorize_command_tool_call(
+        build(never=(r"D:\Projects\Jack\Private",)), call(dialect, command),
+        executor_cwd=None, command_dialect=dialect)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+
+
+def test_omni_path_shaped_or_post_delimiter_values_remain_operands():
+    facts = policy.extract_command_paths(
+        "bash", {"command": "head -- -n 20 D:/Projects/Jack/app.py"}, command_dialect="bash")
+    assert "-n" in facts.targets and "20" in facts.targets
+    facts = policy.extract_command_paths(
+        "powershell", {"command": r"Get-Content -Encoding D:\Private\secret.txt -Path D:\Projects\Jack\app.py"},
+        command_dialect="powershell")
+    assert r"D:\Private\secret.txt" in facts.targets
+
+
+@pytest.mark.parametrize("dialect,command,targets", [
+    ("bash", "cp -tD:/Projects/Jack/out D:/Projects/Jack/app.py",
+     ("D:/Projects/Jack/out", "D:/Projects/Jack/app.py")),
+    ("bash", "mv --target-directory D:/Projects/Jack/out D:/Projects/Jack/app.py",
+     ("D:/Projects/Jack/out", "D:/Projects/Jack/app.py")),
+    ("bash", "cp --target-directory=D:/Projects/Jack/out D:/Projects/Jack/app.py",
+     ("D:/Projects/Jack/out", "D:/Projects/Jack/app.py")),
+    ("powershell", r"Get-Content -LiteralPath:D:\Projects\Jack\app.py -Tail:20",
+     (r"D:\Projects\Jack\app.py",)),
+    ("powershell", r"Copy-Item -Path:D:\Projects\Jack\app.py -Destination:D:\Projects\Jack\out",
+     (r"D:\Projects\Jack\app.py", r"D:\Projects\Jack\out")),
+])
+def test_omni_attached_path_options_preserve_real_operands(dialect, command, targets):
+    facts = policy.extract_command_paths(dialect, {"command": command}, command_dialect=dialect)
+    assert facts.targets == targets
+    assert not facts.uses_executor_cwd
+    assert not facts.ambiguous
+    decision = policy.authorize_command_tool_call(
+        build(), call(dialect, command), executor_cwd=None, command_dialect=dialect)
+    assert decision.outcome is policy.PathAuthorizationOutcome.ALLOW
+
+
+@pytest.mark.parametrize("dialect,command", [
+    ("bash", "cp -tD:/Sensitive D:/Projects/Jack/app.py"),
+    ("bash", "mv --target-directory=D:/Sensitive D:/Projects/Jack/app.py"),
+    ("bash", "cp D:/Sensitive/secret.txt"),
+    ("powershell", r"Get-Content -LiteralPath:D:\Sensitive\secret.txt"),
+    ("powershell", r"Copy-Item -Path D:\Projects\Jack\app.py -Destination:D:\Sensitive"),
+])
+def test_omni_attached_or_incomplete_operands_reach_existing_never_gate(dialect, command):
+    decision = policy.authorize_command_tool_call(
+        build(never=(r"D:\Sensitive",)), call(dialect, command),
+        executor_cwd=None, command_dialect=dialect)
+    assert decision.outcome is policy.PathAuthorizationOutcome.HARD_INTERRUPT
+
+
+def test_omni_target_directory_option_does_not_reinterpret_post_delimiter_filename():
+    facts = policy.extract_command_paths(
+        "bash", {"command": "cp -- --target-directory=out D:/Projects/Jack/destination"},
+        command_dialect="bash")
+    assert facts.targets == ("--target-directory=out", "D:/Projects/Jack/destination")

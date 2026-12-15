@@ -184,7 +184,7 @@ def test_typed_security_failure_preserves_public_disposition(kind, status, code,
 
 
 @pytest.mark.parametrize("name", ["RepeatedToolCycleInterrupt", "PartialOutputLoopInterrupt"])
-def test_terminal_operational_loop_completes_notice_without_releasing_tools(name):
+def test_terminal_operational_loop_preserves_incomplete_notice_without_releasing_tools(name):
     loop_type = type(name, (RuntimeError,), {})
     diagnostics = []
     class Kernel:
@@ -199,13 +199,37 @@ def test_terminal_operational_loop_completes_notice_without_releasing_tools(name
         return b"".join([chunk async for chunk in compat._stream(jk, {}, {})]).decode()
     output = asyncio.run(collect())
     frames = [json.loads(line[6:]) for line in output.splitlines() if line.startswith("data: ")]
-    assert frames[-1]["type"] == "response.completed"
+    assert frames[-1]["type"] == "response.failed"
+    assert frames[-1]["response"]["error"]["code"] == "jack_incomplete_task"
     assert "Task incomplete" in frames[-1]["response"]["output_text"]
     assert "partial" in frames[-1]["response"]["output_text"]
     assert not any(item["type"] in ("function_call", "custom_tool_call")
                    for item in frames[-1]["response"]["output"])
     assert "call_pending" not in output and CANARY not in output
     assert diagnostics == [("Jack Responses stream outcome: %s", name)]
+
+    # A strict partial document must not acquire a prose suffix. The error
+    # retains the operational notice while exact text remains incomplete.
+    async def collect_structured():
+        return b"".join([chunk async for chunk in compat._stream(
+            jk, {"response_format": {"type": "json_object"}}, {})]).decode()
+    structured = asyncio.run(collect_structured())
+    frames = [json.loads(line[6:]) for line in structured.splitlines() if line.startswith("data: ")]
+    assert frames[-1]["type"] == "response.failed"
+    assert frames[-1]["response"]["output_text"] == "partial"
+    assert "Task incomplete" in frames[-1]["error"]["message"]
+    assert "call_pending" not in structured and CANARY not in structured
+
+    # The same projection retains previously emitted answer bytes when
+    # the shared kernel rejects the output contract itself.
+    jk.StructuredOutputIncomplete = loop_type
+    delattr(jk, name)
+    structured = asyncio.run(collect_structured())
+    frames = [json.loads(line[6:]) for line in structured.splitlines() if line.startswith("data: ")]
+    assert frames[-1]["type"] == "response.failed"
+    assert frames[-1]["response"]["output_text"] == "partial"
+    assert frames[-1]["response"]["output"][-1]["status"] == "incomplete"
+    assert "call_pending" not in structured and CANARY not in structured
 
 
 def test_security_failure_takes_priority_over_operational_loop():
@@ -224,3 +248,27 @@ def test_security_failure_takes_priority_over_operational_loop():
     assert "response.failed" in output
     assert "jack_restricted_path_hard_interrupt" in output
     assert "response.completed" not in output and CANARY not in output
+
+def test_fixed_host_continuation_guidance_does_not_expose_arbitrary_http_details():
+    class TaskContinuationUnavailable(HTTPException):
+        def __init__(self):
+            super().__init__(409, CANARY)
+        def public_notice(self):
+            return "Preserve the tool result; do not repeat completed tool actions."
+
+    class Kernel:
+        async def stream(self, _body):
+            if False:
+                yield b""
+            raise TaskContinuationUnavailable()
+
+    jk = SimpleNamespace(KERNEL=Kernel(), CFG=SimpleNamespace(virtual_model="jack-kernel"),
+                         TaskContinuationUnavailable=TaskContinuationUnavailable)
+    async def collect():
+        return b"".join([chunk async for chunk in compat._stream(jk, {}, {})]).decode()
+    output = asyncio.run(collect())
+    assert CANARY not in output
+    frames = [json.loads(line[6:]) for line in output.splitlines() if line.startswith("data: ")]
+    assert frames[-1]["type"] == "response.failed"
+    assert frames[-1]["error"] == {"code": "jack_task_continuation",
+                                  "message": "Preserve the tool result; do not repeat completed tool actions."}

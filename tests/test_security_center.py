@@ -418,3 +418,71 @@ def test_atomic_launcher_save_failure_preserves_previous_configuration(cfg, monk
         jk._save_cli_config(cfg)
     assert path.read_bytes() == before
     assert not list(path.parent.glob(".config.json.*.tmp"))
+
+
+def test_omni_security_center_reports_collision_without_releasing_or_exposing_credentials(
+        cfg, monkeypatch, capsys):
+    monkeypatch.setattr(jk, "_load_pi_control_bridge", lambda: {})
+    cfg["api_key"] = "admin"
+    jk._security_center_summary(cfg)
+    out = capsys.readouterr().out
+    assert "STARTUP BLOCKED: configured credentials collide" in out
+    assert "admin" not in out.lower()
+    with pytest.raises(RuntimeError, match="Replace the affected configured credentials"):
+        jk._config_to_env(cfg)
+    assert cfg["api_key"] == "admin"
+    # The configuration remains inspectable and repairable without reducing
+    # the existing Canary sensitivity or disabling any security boundary.
+    cfg["api_key"] = "q7K9v2P4x8R6n3T5"
+    env = jk._config_to_env(cfg)
+    assert env["JACK_API_KEY"] == cfg["api_key"]
+
+
+def test_omni_security_center_can_inspect_and_repair_existing_enrollment_conflict(
+        cfg, monkeypatch, capsys):
+    monkeypatch.setattr(jk, "_load_pi_control_bridge", lambda: {})
+    secret = "v7Q2k9R4z6X8n3T5"
+    cfg["api_key"] = secret
+    cfg["_security_session_canaries"] = {"version": 1, "patterns": [
+        {"id": "session:conflict", "tier": "B", "value": secret}]}
+    # The invalid effective policy cannot be published or launched.
+    with pytest.raises(RuntimeError, match="Invalid security policy"):
+        jk._config_to_env(cfg)
+    with pytest.raises(RuntimeError, match="Invalid security policy"):
+        jk._save_cli_config(cfg)
+    jk._security_center_summary(cfg)
+    out = capsys.readouterr().out
+    assert "STARTUP BLOCKED: effective credential/Canary configuration" in out
+    assert secret not in out
+
+    # Explicit removal of the redundant custom session pattern is repair,
+    # not a bypass: the automatic credential remains fully enrolled.
+    inputs = iter(["7", "6", "1", "y", "s"])
+    monkeypatch.setattr(jk, "_cli_input", lambda *a, **kw: next(inputs))
+    jk._run_transactional_editor(jk._edit_security_center, cfg)
+    assert cfg["api_key"] == secret
+    assert jk._security_center_policies(cfg)[1].canaries.count == 0
+    effective = jk._security_center_effective_canaries(
+        cfg, jk._security_center_policies(cfg)[1])
+    assert effective.canaries.find(secret) is not None
+    assert jk._config_to_env(cfg)["JACK_API_KEY"] == secret
+    assert secret not in capsys.readouterr().out
+
+
+def test_omni_admin_enrollment_conflict_keeps_launcher_inspectable_but_blocks_start(
+        cfg, monkeypatch, capsys):
+    monkeypatch.setattr(jk, "_load_pi_control_bridge", lambda: {})
+    secret = "v7Q2k9R4z6X8n3T5"
+    cfg["api_key"] = secret
+    jk._save_cli_config(cfg)
+    monkeypatch.setenv("JACK_CANARY_POLICY_JSON", json.dumps({
+        "version": 1, "patterns": [
+            {"id": "admin:conflict", "tier": "B", "value": secret}]}))
+    loaded = jk._load_cli_config()
+    assert loaded["api_key"] == secret
+    jk._security_center_summary(loaded)
+    output = capsys.readouterr().out
+    assert "STARTUP BLOCKED" in output
+    assert secret not in output
+    with pytest.raises(RuntimeError, match="Invalid security policy"):
+        jk._config_to_env(loaded)

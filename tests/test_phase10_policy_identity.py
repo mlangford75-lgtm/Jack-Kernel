@@ -298,3 +298,29 @@ def test_shared_measurement_compares_each_registration_expectation():
     with pytest.raises(PolicyIntegrityCompromised):
         guard.seal()
     assert guard.invalidated_labels == ("first",)
+
+
+def test_explicit_pi_resource_is_sealed_and_exact(tmp_path):
+    from dataclasses import replace
+    from jack_credential_resource_guard import (
+        build_runtime_credential_resource_policy, RESOURCE_PI_CONFIG,
+        RESOURCE_PI_CONFIG_OVERRIDE, _canonical_resource_path,
+    )
+    default = str(tmp_path / ".pi" / "agent" / "jack-kernel.json")
+    override = str(tmp_path / "custom" / "connection.json")
+    policy = replace(credential_policy(), protected_resources=(default,),
+                     pi_config_override=override)
+    resource = build_runtime_credential_resource_policy(policy)
+    assert [(v.resource_id, v.canonical_path) for v in resource.resources] == [
+        (RESOURCE_PI_CONFIG, _canonical_resource_path(default)),
+        (RESOURCE_PI_CONFIG_OVERRIDE, _canonical_resource_path(override)),
+    ]
+    aliased = build_runtime_credential_resource_policy(
+        replace(policy, pi_config_override=default))
+    assert len(aliased.resources) == 1
+    assert override not in repr(policy) and override not in repr(resource.resources[1])
+    guard, _owner = attach("credential", "credential", policy)
+    guard.verify_for("credential")
+    object.__setattr__(policy, "pi_config_override", default)
+    with pytest.raises(PolicyIntegrityCompromised):
+        guard.verify_for("credential")

@@ -75,6 +75,8 @@ def test_chat_completions_public_sse_sees_only_sanitized_stream_exception(monkey
         assert "raw backend stream diagnostic" not in released
         assert "protected_credential_diagnostic_withheld" in released
         assert "diagnostic_stream_exception_release" in released
+        assert '"error"' in released
+        assert '"finish_reason": "stop"' not in released
         assert released.endswith("data: [DONE]\n\n")
 
     asyncio.run(run())

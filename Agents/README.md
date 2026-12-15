@@ -1,6 +1,6 @@
 # Agents
 
-This directory corresponds exactly to **3 — Agents** in Jack's launcher. The harness is selected independently under **4 — Harness Launcher**.
+This directory describes **3 — Agents** in the experimental candidate; Inspector is not yet a released Main selection. The harness is selected independently under **4 — Harness Launcher**.
 
 | Menu | Agent | Documentation |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ This directory corresponds exactly to **3 — Agents** in Jack's launcher. The h
 | 6 | Coder (experimental) | [Coder](Coder/README.md) |
 | 7 | Debugger | [Debugger](Debugger/README.md) |
 | 8 | Debugger (Deep) | [Debugger (Deep)](Debugger-Deep/README.md) |
+| 9 | Inspector (read-only) | [Inspector](Inspector/README.md) |
 
 ### Coder-Hybrid (Local+Cloud)
 
@@ -19,13 +20,6 @@ Listed under Coder's Architect submenu as **Coming Soon**. It cannot currently b
 
 These are the current launcher selections, including the explicitly disabled Low entry. Historical TAS, Deep Reasoning and Ultra are not separate current selections. The Kernel retains universal runtime and security authority.
 
-This is the documentation entrance for all eight launcher entries. The shared implementation and runtime-consumed Debugger instructions remain at their existing paths. No duplicate implementation or source relocation is introduced.
+This is the documentation entrance for all nine launcher entries. The shared implementation and runtime-consumed Debugger instructions remain at their existing paths. No duplicate implementation or source relocation is introduced.
 
-## Experimental development (not current Main menu selections)
-
-| Program | Purpose |
-| --- | --- |
-| [Inspector](../Documentation/INSPECTOR.md) | Agentic-derived read-only investigation, Flash / Balanced / Thorough; deterministic authority and corrective guidance. |
-| [One-Shot Max](../Documentation/DYNAMIC_REASONING.md#one-shot-max) | Thinking Architect and Coder, no retrospective memory, fresh context for a genuine new task. |
-
-These are tracked in [PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) and require release qualification. See [Cognition and Context](../Documentation/COGNITION_AND_CONTEXT.md).
+See [Cognition and Context](../Documentation/COGNITION_AND_CONTEXT.md), [Inspector technical overview](../Documentation/INSPECTOR.md) and [One-Shot Max](../Documentation/DYNAMIC_REASONING.md#one-shot-max) for experimental profiles and their qualification status. The complete development program is tracked in [Release Status](../Documentation/RELEASE_STATUS.md).

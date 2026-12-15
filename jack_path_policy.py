@@ -121,6 +121,8 @@ class StructuredToolPathContract:
     operation: str = "legacy"
     argument_types: Tuple[Tuple[str, str], ...] = ()
     required_fields: Tuple[str, ...] = ()
+    read_operation_field: Optional[str] = None
+    read_operations: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -226,28 +228,43 @@ def _parse_custom_tool_contracts(raw: str) -> Tuple[StructuredToolPathContract, 
                     | _GENERIC_COMMAND_TOOL_NAMES)
         entries = []
         for item in payload["tools"]:
-            if type(item) is not dict or set(item) != {
-                "name", "operation", "path_fields", "argument_types", "required_fields",
-            }:
+            base_fields = {"name", "operation", "path_fields", "argument_types", "required_fields"}
+            if type(item) is not dict or set(item) not in (
+                    base_fields, base_fields | {"read_operation_field", "read_operations"}):
                 raise ValueError
             name, operation = item["name"], item["operation"]
             fields, schema, required = item["path_fields"], item["argument_types"], item["required_fields"]
             if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
-                    or name.casefold() in reserved or operation not in ("inspect", "mutate")
-                    or type(schema) is not dict or not 1 <= len(schema) <= 64
+                    or name.casefold() in reserved or operation not in ("inspect", "mutate", "non_filesystem_read", "mixed")
+                    or type(schema) is not dict or not 0 <= len(schema) <= 64
                     or any(type(key) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
                            or value not in ("string", "integer", "number", "boolean")
                            for key, value in schema.items())
-                    or type(fields) is not list or not fields
+                    or type(fields) is not list
+                    or (operation == "non_filesystem_read" and bool(fields))
+                    or (operation in ("inspect", "mutate") and not fields)
                     or type(required) is not list
                     or any(type(key) is not str for key in fields + required)
                     or len(set(fields)) != len(fields) or len(set(required)) != len(required)
                     or not set(fields).issubset(required) or not set(required).issubset(schema)
                     or any(schema[key] != "string" for key in fields)):
                 raise ValueError
+            read_field = item.get("read_operation_field")
+            read_ops = item.get("read_operations", [])
+            if operation == "mixed":
+                if (set(item) == base_fields or type(read_field) is not str
+                        or read_field not in required or schema.get(read_field) != "string"
+                        or read_field in fields or type(read_ops) is not list
+                        or not 1 <= len(read_ops) <= 64
+                        or any(type(op) is not str or not op or len(op) > 128 for op in read_ops)
+                        or len(set(read_ops)) != len(read_ops)):
+                    raise ValueError
+            elif set(item) != base_fields:
+                raise ValueError
             reserved.add(name.casefold())
             entries.append(StructuredToolPathContract(
                 name, tuple(fields), False, operation, tuple(sorted(schema.items())), tuple(sorted(required)),
+                read_field, tuple(read_ops),
             ))
         return tuple(entries)
     except (ValueError, TypeError, KeyError, RecursionError):
@@ -941,7 +958,14 @@ def extract_structured_tool_paths(
 
     if isinstance(arguments, str):
         try:
-            parsed = json.loads(arguments)
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("ambiguous structured argument")
+                    result[key] = value
+                return result
+            parsed = json.loads(arguments, object_pairs_hook=unique_object)
         except Exception:
             return StructuredToolPathExtraction(
                 applicable=True,
@@ -961,7 +985,7 @@ def extract_structured_tool_paths(
             error="structured filesystem tool arguments must be an object",
         )
 
-    if contract.argument_types:
+    if contract.argument_types or contract.operation == "non_filesystem_read":
         schema = dict(contract.argument_types)
         types = {"string": (str,), "integer": (int,), "number": (int, float), "boolean": (bool,)}
         if (not set(contract.required_fields).issubset(parsed)
@@ -970,6 +994,9 @@ def extract_structured_tool_paths(
             return StructuredToolPathExtraction(
                 applicable=True, error="structured filesystem arguments violate host-owned contract schema",
             )
+
+    if contract.operation == "non_filesystem_read" or (contract.operation == "mixed" and not contract.path_fields):
+        return StructuredToolPathExtraction(applicable=False)
 
     targets = []
 
@@ -1701,18 +1728,70 @@ def _bash_segment_targets(tokens: list[str], *, path_style: str = "windows") -> 
         return tuple(targets), False, True
 
     if command in _BASH_PATH_COMMANDS:
-        operands = [item for item in args if item and not item.startswith("-")]
+        # Consume only values with established, command-specific scalar
+        # semantics. An unknown option or path-shaped value must not hide a
+        # represented target. After -- every nonempty word is an operand.
+        operands = []
+        end_options = False
+        has_target_directory = False
+        index = 0
+        while index < len(args):
+            item = args[index]
+            if not end_options and item == "--":
+                end_options = True
+                index += 1
+                continue
+            if not end_options:
+                # GNU cp/mv target directory is a real destination, whether
+                # its argument is separate, long-attached or short-attached.
+                # Do not interpret a post-delimiter filename as an option.
+                if command in {"cp", "mv"}:
+                    target = None
+                    if item in {"-t", "--target-directory"}:
+                        if index + 1 < len(args) and args[index + 1] != "--":
+                            target = args[index + 1]
+                            index += 1
+                        else:
+                            ambiguous = True
+                    elif item.startswith("--target-directory="):
+                        target = item.split("=", 1)[1]
+                    elif item.startswith("-t") and not item.startswith("--") and len(item) > 2:
+                        target = item[2:]
+                    if target is not None:
+                        if target:
+                            targets.append(target)
+                            has_target_directory = True
+                        else:
+                            ambiguous = True
+                        index += 1
+                        continue
+                # Preserve the prior positive extraction for long path-bearing
+                # switches, without claiming that every command accepts them.
+                if item.casefold().startswith(("--target-directory=", "--directory=")):
+                    target = item.split("=", 1)[1]
+                    if target:
+                        targets.append(target)
+                    else:
+                        ambiguous = True
+                    index += 1
+                    continue
+                if index + 1 < len(args):
+                    value = args[index + 1]
+                    count_option = command in {"head", "tail"} and item in {"-n", "-c", "--lines", "--bytes"}
+                    mode_option = command == "mkdir" and item in {"-m", "--mode"}
+                    if ((count_option and re.fullmatch(r"[+-]?[0-9]+", value))
+                            or (mode_option and re.fullmatch(r"[0-7]{3,4}", value))):
+                        index += 2
+                        continue
+            if item and (end_options or not item.startswith("-")):
+                # A single '-' is stdin for these readers, not a filename.
+                if not (item == "-" and command in {"cat", "head", "tail"}):
+                    operands.append(item)
+            index += 1
 
-        for item in args:
-            lowered = item.casefold()
-            for prefix in (
-                "--target-directory=",
-                "--directory=",
-            ):
-                if lowered.startswith(prefix):
-                    targets.append(item.split("=", 1)[1])
-
-        if command in {"cp", "mv"} and len(operands) < 2:
+        if command in {"cp", "mv"} and len(operands) < (1 if has_target_directory else 2):
+            # Retain even an incomplete command's represented operands.
+            targets.extend(operands)
             ambiguous = True
         elif not operands:
             uses_cwd = True
@@ -1945,11 +2024,57 @@ def _powershell_segment_targets(tokens: list[str], *, path_style: str = "windows
 
             if lowered in path_switches or lowered in source_switches:
                 if index + 1 >= len(args):
-                    return tuple(targets), uses_cwd, True
+                    ambiguous = True
+                    break
                 targets.append(args[index + 1])
                 saw_explicit_path = True
                 index += 2
                 continue
+
+            # PowerShell's attached parameter-value syntax is also a
+            # represented path. Capture it before the generic switch branch;
+            # the normal canonicalization/authority gate still owns the path.
+            switch, separator, value = item.partition(":")
+            if separator and switch.casefold() in (path_switches | source_switches):
+                if value:
+                    targets.append(_strip_token_quotes(value))
+                    saw_explicit_path = True
+                    # Partial/embedded quoting is not a literal argv contract.
+                    if any(char in value for char in ("'", '"')):
+                        ambiguous = True
+                else:
+                    ambiguous = True
+                index += 1
+                continue
+
+            # These are exact parameter/value contracts for the recognized
+            # built-in command and its established aliases. Do not consume an
+            # arbitrary token after an unknown or path-bearing parameter.
+            if index + 1 < len(args):
+                value = args[index + 1]
+                read_content = command in {"get-content", "gc", "cat", "type"}
+                write_content = command in {"set-content", "sc", "add-content", "ac", "out-file"}
+                list_children = command in {"get-childitem", "gci", "dir", "ls"}
+                encoding = (read_content or write_content) and lowered == "-encoding" and (
+                    value.casefold() in {
+                        "unknown", "string", "unicode", "byte", "bigendianunicode",
+                        "utf8", "utf7", "utf32", "ascii", "default", "oem",
+                        "utf8bom", "utf8nobom", "bigendianutf32", "ansi",
+                    } or re.fullmatch(r"[0-9]+", value)
+                )
+                count = (
+                    (read_content and lowered in {"-totalcount", "-tail", "-head"})
+                    or (list_children and lowered == "-depth")
+                ) and re.fullmatch(r"[0-9]+", value)
+                # Filter is a leaf-name pattern for directory enumeration,
+                # not a path. Never consume provider, path or expression syntax.
+                leaf_filter = (list_children and lowered == "-filter"
+                               and ".." not in value
+                               and re.fullmatch(r"[A-Za-z0-9_.*? -]+", value)
+                               and not value.startswith("-"))
+                if encoding or count or leaf_filter:
+                    index += 2
+                    continue
 
             if item.startswith("-"):
                 index += 1

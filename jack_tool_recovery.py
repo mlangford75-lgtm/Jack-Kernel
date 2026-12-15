@@ -1,12 +1,14 @@
 """Universal, turn-local tool recovery. Never grants tool execution authority.
 
-All counters are host-owned. A failed external tool counts only when Pi supplies
-an explicit FAILED outcome; unknown results are not guessed to be successes.
+All counters are host-owned. Failed external tools count on explicit reported
+outcomes or narrowly recognized admitted-call error contracts; unknown results
+are not guessed to be successes.
 The same object is checkpointed across tool-result API requests.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -15,6 +17,7 @@ SOFT_ATTEMPTS = 5
 STRONG_ATTEMPTS = 15
 HARD_ATTEMPTS = 25
 POLICY_REPEAT_LIMIT = 3
+_OPERATION_OBSERVATION_LIMIT = 64
 
 
 def operation_key(call: Any) -> str:
@@ -60,6 +63,113 @@ class ToolRecoveryState:
     native_edit_target: str = ""
     native_edit_streak: int = 0
     native_edit_advisory_due: bool = False
+    # Advisory only. Each entry is scoped to one represented operation and
+    # records reported failures, not a finding of no substantive progress.
+    operation_observations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    operation_observation_clock: int = 0
+    # Separate bounded evidence observations never reset or evict failure tracking.
+    unchanged_return_observations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def observe_operation_batch(self, observations: Dict[str, Dict[str, Any]]) -> str:
+        """Observe accepted outcomes without inferring parallel execution order.
+
+        Unrelated successes never erase an observation. A success for the
+        same represented operation clears it; a mixed success/failure for
+        that operation does not establish a chronological repeat streak.
+        Non-failed returns with identical represented operation, outcome and
+        evidence can separately warrant advisory guidance, without asserting
+        execution success, lack of progress or physical effects.
+        This method cannot exhaust recovery or change policy authority.
+        """
+        level = 0
+        return_level = 0
+        for key, batch in sorted(observations.items()):
+            if "returned" in batch:
+                # Count at most one observation per admitted batch. Different
+                # or unavailable results, including mixed failed returns,
+                # cannot establish a stable evidence pattern.
+                digests = set(batch["returned"])
+                if len(digests) == 1 and None not in digests:
+                    digest = next(iter(digests))
+                    self.operation_observation_clock += 1
+                    prior_return = self.unchanged_return_observations.get(key, {})
+                    count = (prior_return.get("count", 0) + 1
+                             if digest == prior_return.get("digest") else 1)
+                    previous_return_level = prior_return.get("level", 0)
+                    current_return_level = (2 if count >= STRONG_ATTEMPTS else
+                                            1 if count >= SOFT_ATTEMPTS else 0)
+                    self.unchanged_return_observations[key] = {
+                        "digest": digest, "count": count,
+                        "level": max(previous_return_level, current_return_level),
+                        "last_seen": self.operation_observation_clock,
+                    }
+                    if current_return_level > previous_return_level:
+                        return_level = max(return_level, current_return_level)
+                    if len(self.unchanged_return_observations) > _OPERATION_OBSERVATION_LIMIT:
+                        oldest = min(self.unchanged_return_observations, key=lambda item: (
+                            self.unchanged_return_observations[item]["last_seen"], item))
+                        del self.unchanged_return_observations[oldest]
+                else:
+                    # Ambiguous or failed returns break this evidence sequence;
+                    # reported failures are handled by the unchanged path below.
+                    self.unchanged_return_observations.pop(key, None)
+            if batch["success"]:
+                self.operation_observations.pop(key, None)
+                continue
+            errors = batch["errors"]
+            if not errors:
+                continue
+            self.operation_observation_clock += 1
+            prior = self.operation_observations.get(key, {})
+            failures = prior.get("failures", 0) + len(errors)
+            # Exact full reported error fingerprint, not the truncated
+            # diagnostic string or a lossy normalization. Count at most
+            # one repeat observation per batch, not per parallel result.
+            digests = {hashlib.sha256(str(error).encode("utf-8", "surrogatepass")).hexdigest()
+                       for error in errors}
+            digest = next(iter(digests)) if len(digests) == 1 else ""
+            repeats = (prior.get("repeats", 0) + 1
+                       if digest and digest == prior.get("error") else int(bool(digest)))
+            previous_level = prior.get("level", 0)
+            current_level = (2 if failures >= STRONG_ATTEMPTS or repeats >= 6 else
+                             1 if failures >= SOFT_ATTEMPTS or repeats >= 3 else 0)
+            self.operation_observations[key] = {
+                "failures": failures, "error": digest, "repeats": repeats,
+                "level": max(previous_level, current_level),
+                "last_seen": self.operation_observation_clock,
+            }
+            if current_level > previous_level:
+                level = max(level, current_level)
+            if len(self.operation_observations) > _OPERATION_OBSERVATION_LIMIT:
+                oldest = min(self.operation_observations, key=lambda item: (
+                    self.operation_observations[item]["last_seen"], item))
+                del self.operation_observations[oldest]
+        if not level and not return_level:
+            return ""
+        notices = []
+        if level:
+            notices.append(
+                "A represented operation has repeatedly reported failure despite other "
+                "tool activity. Reassess the underlying cause and relevant state before "
+                "repeating an unsuccessful method. Equal errors alone do not establish "
+                "that your work has stalled. Continue any viable authorized approach "
+                "and preserve completed work."
+            )
+        if return_level:
+            notices.append(
+                "A represented operation has repeatedly returned the same evidence. "
+                "Reassess whether more repetition will advance the task; consider "
+                "another authorized approach where useful. Unchanged evidence does not "
+                "establish a failure or stall. Continue necessary inspection, polling "
+                "or verification, and preserve completed work."
+            )
+        if max(level, return_level) == 2:
+            notices.append(
+                "If no viable authorized method remains, preserve completed work and "
+                "record the unresolved blocker, supported progress and what is needed "
+                "next. Do not fabricate completion or bypass security restrictions."
+            )
+        return "Jack Kernel Message: Operational Recovery Guidance. " + " ".join(notices)
 
     def fail(self, operation: str, error: str, *, call_id: str = "",
              policy_denial: bool = False, policy_key: str = "",
@@ -154,27 +264,61 @@ class ToolRecoveryState:
                 "destination is valid if it fulfills the user's request. Preserve completed "
                 "work and continue authorized operations or report the restriction."
             )
+        if (self.current_operation == "update_goal"
+                and self.last_error == "cannot update goal because this thread has no goal"
+                and self.same_operation_failures in (1, 2)):
+            return (
+                "Jack Kernel Message: Goal update failed because no goal exists. "
+                "Do not repeat update_goal without an existing goal or create a goal "
+                "merely to mark the current request complete. Continue the actual user "
+                "task using authorized available capabilities. If no relevant tool can "
+                "perform the requested action, explain the limitation and provide any "
+                "useful non-executing deliverable appropriate to this stage. Finish "
+                "the response when the available work is complete. Preserve evidence."
+            )
         if self.native_edit_advisory_due:
             return (
                 "Two native edit calls reported exact-text matching failures on the same target. "
-                "Inspect the current file, then consider a corrected edit or another authorized "
-                "patch/script or verified read-and-rewrite method. Preserve unrelated content "
+                "Inspect the current file, then switch to another available authorized editing method "
+                "rather than repeating the same native edit approach. Preserve unrelated content "
                 "and verify the result. Do not bypass a denied target."
             )
-        if self.events:
+        if self.events and self.same_operation_failures in (1, 2):
             last = self.events[-1]
-            if last["operation"].split(":", 1)[0] in {"bash", "shell", "terminal", "command", "exec", "cmd", "powershell", "pwsh"}:
+            name = last["operation"].split(":", 1)[0]
+            if name in {"bash", "shell", "terminal", "command", "exec", "cmd",
+                        "powershell", "pwsh", "exec_command", "run_command",
+                        "execute_command", "shell_command", "terminal_command", "run_shell"}:
+                error = last["error"]
                 launcher_error = re.compile(
                     r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
                     r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"
                     r"\bpython was not found\b)"
                 )
-                if launcher_error.search(last["error"]):
+                if launcher_error.search(error):
                     return (
                         "The executor reported a Python launcher resolution failure. "
                         "Inspect interpreter availability in that executor and use an available "
                         "compatible launcher if it satisfies the task's version requirements. "
                         "Do not infer availability from Jack's host or rewrite unrelated command data."
+                    )
+                if re.search(r"(?m)^ModuleNotFoundError: No module named ['\"][A-Za-z0-9_.-]+['\"]\s*$", error):
+                    return (
+                        "The executor reported a Python import failure. Check the "
+                        "selected interpreter, environment and declared dependencies "
+                        "using authorized diagnostics. A missing import is not proof "
+                        "that the source code is defective or that package installation "
+                        "is authorized. Use an existing compatible environment if "
+                        "available, or report the missing prerequisite."
+                    )
+                if re.search(r"(?im)^(?:[^:\r\n]{1,100}: )?[A-Za-z0-9_.-]+: command not found\s*$", error) or re.search(
+                        r"(?im)^The term '[A-Za-z0-9_.-]+' is not recognized as (?:an internal|the name of)", error):
+                    return (
+                        "The executor reported an unavailable command. Check the "
+                        "actual executor's shell and installed commands before changing "
+                        "the invocation. Use only a compatible authorized alternative "
+                        "that satisfies the task. Do not assume a command exists on "
+                        "another host or install software without authority."
                     )
         n = self.consecutive_failures
         if n == SOFT_ATTEMPTS:
@@ -185,10 +329,12 @@ class ToolRecoveryState:
             )
         if n == STRONG_ATTEMPTS:
             return (
-                "Repeated recovery has not produced progress. Strongly reconsider "
+                "Repeated failures have been reported. Strongly reconsider "
                 "the method, inspect the last real tool errors, and try a different "
                 "authorized approach where appropriate. Preserve all successful "
-                "results. Never bypass a security denial."
+                "results. If no viable authorized method remains, record the unresolved "
+                "blocker, supported progress and what is needed next. Do not fabricate "
+                "completion. Never bypass a security denial."
             )
         return ""
 
@@ -205,7 +351,8 @@ class ToolRecoveryState:
             "Most recent failed operation: " + (self.current_operation or "unknown"),
             "Last error: " + (self.last_error or "unknown"),
             "The following records come from host-observed tool outcomes. "
-            "A reported success is not proof that a requested deliverable is correct.",
+            "A reported success is not proof that a requested deliverable is correct. "
+            "A reported failure is not proof that no external effect occurred.",
             "Last failed attempts:",
         ]
         for event in self.events[-10:]:

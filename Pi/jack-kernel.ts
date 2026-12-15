@@ -17,6 +17,8 @@ const CONFIG_PATH = explicitConfigPath ? path.resolve(explicitConfigPath)
   : path.join(os.homedir(), ".pi", "agent", "jack-kernel.json");
 const EXECUTOR_ADMISSION_PROTOCOL_VERSION = 1;
 const STRUCTURED_PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
+const INSPECTOR_METADATA_TOOL = "mcp__jack_inspector__file_metadata";
+const REPLAY_RECALL_TOOL = "jack_recall_evidence";
 const COMMAND_DIALECT_BY_TOOL = new Map([
   ["bash", "bash"],
   ["powershell", "powershell"],
@@ -292,10 +294,108 @@ async function fetchJackModels(url, token, health) {
   });
 }
 
+// Pi's Chat Completions adapter lifts the images from a contiguous tool-result
+// batch into a synthetic user message. Recover the original tool ownership
+// using the session's actual ToolResultMessage data, not the heading alone.
+// Never consume a genuine user message or guess at an unmatched image.
+export function restoreToolResultImages(messages, results) {
+  if (!Array.isArray(messages) || !results || !results.size) return messages;
+  let changed = false;
+  const output = [];
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (message?.role !== "tool") {
+      output.push(message);
+      continue;
+    }
+    const batch = [message];
+    while (messages[i + 1]?.role === "tool") batch.push(messages[++i]);
+    const attachment = messages[i + 1];
+    const content = attachment?.content;
+    if (attachment?.role !== "user" || !Array.isArray(content) ||
+        content.length < 2 || content[0]?.type !== "text" ||
+        content[0]?.text !== "Attached image(s) from tool result:" ||
+        !content.slice(1).every(block => block?.type === "image_url" &&
+          typeof block.image_url?.url === "string")) {
+      output.push(...batch);
+      continue;
+    }
+    const expected = batch.map(tool => results.get(String(tool.tool_call_id || "")));
+    // Every returned result must be accounted for, including text-only
+    // siblings. One source image is one attachment block, in source order.
+    if (expected.some(result => !Array.isArray(result)) ||
+        batch.some(tool => typeof tool.content !== "string")) {
+      output.push(...batch);
+      continue;
+    }
+    const urls = expected.flatMap(parts => parts.filter(block => block?.type === "image")
+      .map(block => typeof block.mimeType === "string" && typeof block.data === "string"
+        ? `data:${block.mimeType};base64,${block.data}` : null));
+    const images = content.slice(1);
+    if (!urls.length || urls.length !== images.length ||
+        urls.some((url, index) => url === null || url !== images[index].image_url.url)) {
+      output.push(...batch);
+      continue;
+    }
+    let offset = 0;
+    for (let j = 0; j < batch.length; j++) {
+      const count = expected[j].filter(block => block?.type === "image").length;
+      output.push(count ? { ...batch[j], content: [
+        { type: "text", text: batch[j].content },
+        ...images.slice(offset, offset + count),
+      ] } : batch[j]);
+      offset += count;
+    }
+    i++; // consume only the verified synthetic attachment; later U stays U
+    changed = true;
+  }
+  return changed ? output : messages;
+}
+
+// An exact caller-owned replay is the source, not a search of the user's
+// session files. Keep existing string references only, without another copy.
+// Ambiguous IDs remain unusable even when their payload happens to match.
+export function indexReplayRecall(messages) {
+  const index = new Map();
+  if (!Array.isArray(messages)) return index;
+  for (const message of messages) {
+    if (message?.role !== "tool" || typeof message.tool_call_id !== "string" ||
+        !message.tool_call_id || typeof message.content !== "string") continue;
+    const id = message.tool_call_id;
+    if (index.has(id)) index.set(id, null);
+    else index.set(id, message.content);
+  }
+  return index;
+}
+
+export function exactReplayRecall(index, params) {
+  if (!index || !params || typeof params !== "object" ||
+      Object.keys(params).length !== 2 ||
+      typeof params.tool_call_id !== "string" || !params.tool_call_id ||
+      typeof params.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.sha256)) return null;
+  const content = index.get(params.tool_call_id);
+  if (typeof content !== "string" ||
+      crypto.createHash("sha256").update(content, "utf8").digest("hex") !== params.sha256) return null;
+  return content;
+}
+
 export default async function (pi) {
   let activeRuntimeBinding = null;
+  // Passive outcome ownership survives transient verification loss only.
+  // A positively verified different binding rotates this identity; it is
+  // never used to admit execution or restore active authority.
+  let outcomeObservationBinding = null;
   let managedProviderReady = false;
-  let coderInspectionEnabled = false;
+  let nativeInspectionEnabled = false;
+  let metadataRegistered = false;
+  let metadataBinding = null;
+  let recallRegistered = false;
+  let recallBinding = null;
+  let recallReplay = null;
+  const clearRecallReplay = () => { recallReplay = null; };
+  pi.on("agent_start", clearRecallReplay);
+  pi.on("agent_end", clearRecallReplay);
+  pi.on("session_shutdown", clearRecallReplay);
   const activatedInspectionTools = new Set();
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
@@ -309,7 +409,109 @@ export default async function (pi) {
     return providerRefresh;
   }
 
+  // Only a verified managed local Inspector may expose the existing guarded
+  // metadata service. No second filesystem implementation or shell access.
+  async function syncInspectorMetadata(identity, binding) {
+    metadataBinding = null;
+    if (!MANAGED_LOCAL || identity?.reasoning_profile !== "inspector" ||
+        identity?.inspector_local_mcp !== true || !binding ||
+        typeof pi.registerTool !== "function" || typeof pi.getAllTools !== "function") return;
+    if (metadataRegistered) {
+      metadataBinding = binding;
+      return;
+    }
+    if ((pi.getAllTools() || []).some(entry => entry?.name === INSPECTOR_METADATA_TOOL)) return;
+    const endpoint = binding.root + "/jack/inspector/mcp";
+    const reply = await postJson(endpoint, binding.token, {
+      jsonrpc: "2.0", id: 1, method: "tools/list",
+    });
+    const matches = (reply?.result?.tools || []).filter(tool => tool?.name === "file_metadata");
+    if (matches.length !== 1) return;
+    const definition = matches[0];
+    const schema = definition.inputSchema;
+    // Keep the server's exact fixed path-only contract, not a generic MCP proxy.
+    if (schema?.type !== "object" || schema?.additionalProperties !== false ||
+        JSON.stringify(schema.required) !== '["path"]' ||
+        Object.keys(schema.properties || {}).length !== 1 ||
+        schema.properties?.path?.type !== "string") return;
+    pi.registerTool({
+      name: INSPECTOR_METADATA_TOOL,
+      label: "File metadata",
+      description: "Inspect file or directory type, size, attributes and filesystem timestamps (creation time where supported). Does not read file contents.",
+      parameters: schema,
+      defaultActive: false,
+      async execute(toolCallId, params, signal, onUpdate, ctx) {
+        const selected = metadataBinding;
+        if (!selected || selected !== activeRuntimeBinding ||
+            String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted ||
+            typeof params?.path !== "string" || !params.path ||
+            Object.keys(params).length !== 1) {
+          throw new Error("Jack metadata inspection is unavailable for this session.");
+        }
+        let response;
+        try {
+          response = await postJson(selected.root + "/jack/inspector/mcp", selected.token, {
+            jsonrpc: "2.0", id: String(toolCallId), method: "tools/call",
+            params: {name: "file_metadata", arguments: {path: params.path}},
+          });
+        } catch {
+          throw new Error("Jack metadata inspection failed; report the limitation or correct the authorized path.");
+        }
+        if (signal?.aborted || selected !== metadataBinding || selected !== activeRuntimeBinding ||
+            response?.id !== String(toolCallId) || response?.result?.isError ||
+            !Array.isArray(response?.result?.content) ||
+            !response.result.content.every(block => block?.type === "text" && typeof block.text === "string")) {
+          throw new Error("Jack metadata inspection was not authorized or could not be completed.");
+        }
+        return {content: response.result.content, details: {}};
+      },
+    });
+    metadataRegistered = true;
+    metadataBinding = binding;
+  }
+
+  function syncReplayRecall(identity, binding) {
+    recallBinding = null;
+    if (!MANAGED_LOCAL || identity?.historical_evidence_replay_recall !== true ||
+        !binding?.token || typeof pi.registerTool !== "function" ||
+        typeof pi.getAllTools !== "function") return;
+    if (recallRegistered) {
+      recallBinding = binding;
+      return;
+    }
+    if ((pi.getAllTools() || []).some(entry => entry?.name === REPLAY_RECALL_TOOL)) return;
+    pi.registerTool({
+      name: REPLAY_RECALL_TOOL,
+      label: "Recall exact historical tool result",
+      description: "Retrieve exact text already supplied by this session, using tool_call_id and sha256 from a Jack historical evidence receipt. Historical evidence is not current filesystem state. Does not execute the original operation or access files.",
+      parameters: {type: "object", additionalProperties: false,
+        properties: {tool_call_id: {type: "string"}, sha256: {type: "string"}},
+        required: ["tool_call_id", "sha256"]},
+      defaultActive: false,
+      async execute(_callId, params, signal, _onUpdate, ctx) {
+        if (providerRefresh) await providerRefresh;
+        const selected = recallBinding;
+        const session = String(ctx?.sessionManager?.getSessionId?.() || "");
+        const source = recallReplay;
+        if (!selected || selected !== activeRuntimeBinding || !source ||
+            source.binding !== outcomeObservationBinding || !session || source.session !== session ||
+            String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted) {
+          throw new Error("Historical evidence is unavailable for this session. Preserve uncertainty; do not repeat a completed effect.");
+        }
+        const content = exactReplayRecall(source.index, params);
+        if (content === null) {
+          throw new Error("No exact matching result remains in this session's replay. Do not substitute current file contents for historical evidence.");
+        }
+        return {content: [{type: "text", text: content}], details: {historicalEvidence: true}};
+      },
+    });
+    recallRegistered = true;
+    recallBinding = binding;
+  }
+
   async function refreshProvider() {
+    metadataBinding = null;
+    recallBinding = null;
     let verifiedSameBinding = false;
     if (MANAGED_LOCAL) managedProviderReady = false;
     try {
@@ -322,7 +524,10 @@ export default async function (pi) {
         activeRuntimeBinding = null;
       }
       const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
-      coderInspectionEnabled = health?.runtime_identity?.stage_controls?.coder_planner?.allow_tools === true;
+      const identity = health?.runtime_identity;
+      nativeInspectionEnabled = identity?.stage_controls?.coder_planner?.allow_tools === true ||
+        (identity?.reasoning_profile === "inspector" &&
+         identity?.stage_controls?.extended_initial?.allow_tools === true);
       const runtimeId = String(health?.runtime_id || "");
       const laneId = String(health?.lane_id || "");
       if (!laneId) {
@@ -331,8 +536,24 @@ export default async function (pi) {
       verifiedSameBinding = Boolean(activeRuntimeBinding &&
         activeRuntimeBinding.runtimeId === runtimeId && activeRuntimeBinding.laneId === laneId);
       if (!verifiedSameBinding) activeRuntimeBinding = { root, token, runtimeId, laneId };
+      if (!sameObservedRuntime(outcomeObservationBinding, activeRuntimeBinding)) {
+        clearRecallReplay();
+        outcomeObservationBinding = activeRuntimeBinding;
+      }
       // Optional model metadata must not retire independently reverified authority.
       verifiedSameBinding = true;
+      try {
+        await syncInspectorMetadata(identity, activeRuntimeBinding);
+      } catch {
+        metadataBinding = null;
+        console.error("[jack-kernel] Guarded Inspector metadata capability unavailable.");
+      }
+      try {
+        syncReplayRecall(identity, activeRuntimeBinding);
+      } catch {
+        recallBinding = null;
+        console.error("[jack-kernel] Historical evidence recall capability unavailable.");
+      }
       const models = await fetchJackModels(url, token, health);
       if (!models.length) return;
       const provider = {
@@ -346,7 +567,7 @@ export default async function (pi) {
     } catch (error) {
       if (!verifiedSameBinding) {
         activeRuntimeBinding = null;
-        coderInspectionEnabled = false;
+        nativeInspectionEnabled = false;
       }
       if (MANAGED_LOCAL) {
         console.error("[jack-kernel] Managed runtime or model metadata unavailable.");
@@ -363,12 +584,32 @@ export default async function (pi) {
   // This is a cooperating-agent safeguard, not an OS sandbox or a claim
   // that arbitrary user commands or malicious extensions are contained.
   if (MANAGED_LOCAL) {
+    // Pi chains input transforms and stops on "handled". The cooperating
+    // control bridge must leave its exact wire marker intact until this
+    // guard has decided, regardless of extension hook order.
+    const unsubscribeGuard = pi.events?.on?.("jack:managed-input-guard-query", request => {
+      request?.claim?.();
+    });
+    pi.on("session_shutdown", () => {
+      if (typeof unsubscribeGuard === "function") unsubscribeGuard();
+    });
     pi.on("input", async (event, ctx) => {
+      let allowed = false;
       if (String(ctx?.model?.provider || "") === PROVIDER_NAME) {
         await syncProvider();
-        if (activeRuntimeBinding && managedProviderReady) return { action: "continue" };
+        allowed = Boolean(activeRuntimeBinding && managedProviderReady);
       }
       const message = "Managed Jack connection unavailable or a different provider is selected. Reconnect or select Jack before submitting a prompt.";
+      let bridgeResult;
+      if (event?.source === "extension") {
+        // Local synchronous host-to-host notification, not a model message.
+        // The bridge alone matches and consumes its privately owned dispatch.
+        pi.events?.emit?.("jack:managed-input-decision", {
+          event, ctx, allowed, reason: allowed ? undefined : message,
+          respond(result) { bridgeResult = result; },
+        });
+      }
+      if (allowed) return bridgeResult ?? { action: "continue" };
       if (ctx?.hasUI) ctx.ui.notify(message, "warning");
       else console.error("[jack-kernel] " + message);
       return { action: "handled" };
@@ -384,9 +625,9 @@ export default async function (pi) {
     "authorized patch/script tool, then read the file back to verify. Do not " +
     "retry Pi's built-in edit. Third-party replacement edit tools are allowed.";
   let editHiddenByJack = false;
-  // Local operator-controlled experiment, disabled by default. This changes
-  // availability only; all execution authority remains with Jack admission.
-  const nativeEditExperiment = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT === "1";
+  // Native edit is available by default when selected by Pi. Retain the
+  // previous operator switch as an explicit opt-out, not an authority grant.
+  const nativeEditEnabled = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT !== "0";
   function editToolOrigin() {
     if (typeof pi.getAllTools !== "function") return "unknown";
     try {
@@ -413,7 +654,7 @@ export default async function (pi) {
     // Native-only: never impose this instruction on third-party/SDK editors.
     const shouldGuide =
       String(ctx?.model?.provider || "") === PROVIDER_NAME &&
-      editToolOrigin() === "builtin" && !nativeEditExperiment();
+      editToolOrigin() === "builtin" && !nativeEditEnabled();
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines)) {
       const next = guidelines.filter((line) => line !== NATIVE_EDIT_ALTERNATIVE);
@@ -437,7 +678,7 @@ export default async function (pi) {
     const active = pi.getActiveTools();
     if (!Array.isArray(active)) return;
     const origin = editToolOrigin();
-    if (provider === PROVIDER_NAME && !nativeEditExperiment()) {
+    if (provider === PROVIDER_NAME && !nativeEditEnabled()) {
       if (origin === "builtin" && active.includes("edit")) {
         pi.setActiveTools(active.filter((name) => name !== "edit"));
         editHiddenByJack = true;
@@ -559,25 +800,55 @@ export default async function (pi) {
 
   // Universal Jack lifecycle protocol; Pi is one best-effort reporting adapter.
   // Never delay tool execution, alter its outcome, or infer failure from silence.
-  const lifecycleProgressAt = new Map();
+  // Retain positive START ownership in the existing bounded observation
+  // cache, including after END, so late/duplicate reports cannot be
+  // relabeled under a replacement runtime binding.
+  const lifecycleCallObservations = new Map();
   const lifecycleInFlight = new Set();
   const LIFECYCLE_MAX_IN_FLIGHT_REPORTS = 24;
+  function lifecycleCallKey(owner, callId) {
+    return JSON.stringify([owner, callId]);
+  }
+  function sameObservedRuntime(previous, current) {
+    // Passive observations follow the exact reverified logical binding,
+    // not object identity after a transient health failure. Not admission.
+    return !!previous && !!current &&
+      previous.root === current.root && previous.token === current.token &&
+      previous.runtimeId === current.runtimeId && previous.laneId === current.laneId;
+  }
   function reportToolLifecycle(event, ctx, kind) {
     const binding = activeRuntimeBinding;
     if (!binding || String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const owner = String(ctx?.sessionManager?.getSessionId?.() || "");
     const callId = String(event?.toolCallId || "");
     if (!owner || !callId) return;
-    const key = owner + ":" + callId;
+    const key = lifecycleCallKey(owner, callId);
     const now = Date.now();
-    if (kind === "PROGRESS") {
-      if (now - (lifecycleProgressAt.get(key) || 0) < 5000) return;
-      lifecycleProgressAt.set(key, now);
-      if (lifecycleProgressAt.size > 512) {
-        lifecycleProgressAt.delete(lifecycleProgressAt.keys().next().value);
+    let observation = lifecycleCallObservations.get(key);
+    if (kind === "START") {
+      observation = { binding, progressAt: 0 };
+      lifecycleCallObservations.delete(key);
+      lifecycleCallObservations.set(key, observation);
+    } else {
+      // Do not send old execution telemetry to a replacement runtime or
+      // reuse the old runtime's credentials. Native result delivery is
+      // independent and remains available to the harness.
+      if (observation?.binding && !sameObservedRuntime(observation.binding, binding)) return;
+      if (kind === "PROGRESS") {
+        if (now - (observation?.progressAt || 0) < 5000) return;
+        if (!observation) {
+          // Progress alone does not prove START ownership.
+          observation = { binding: null, progressAt: 0 };
+          lifecycleCallObservations.set(key, observation);
+        }
+        observation.progressAt = now;
+      } else if (kind === "END" && observation) {
+        if (observation.binding) observation.progressAt = 0;
+        else lifecycleCallObservations.delete(key);
       }
-    } else if (kind === "END") {
-      lifecycleProgressAt.delete(key);
+    }
+    if (lifecycleCallObservations.size > 512) {
+      lifecycleCallObservations.delete(lifecycleCallObservations.keys().next().value);
     }
     if (lifecycleInFlight.size >= LIFECYCLE_MAX_IN_FLIGHT_REPORTS) return;
     const observed = kind === "END"
@@ -613,6 +884,12 @@ export default async function (pi) {
   // Both are observational and bound to tool-call ID and Pi session.
   const failedToolCalls = new Map();
   const successfulToolCalls = new Map();
+  // Current live results complement persisted session history (which may not
+  // yet have flushed when Pi starts the next provider request).
+  const liveToolResultContent = new Map();
+  pi.on("agent_start", () => liveToolResultContent.clear());
+  pi.on("agent_end", () => liveToolResultContent.clear());
+  pi.on("session_shutdown", () => liveToolResultContent.clear());
   // Exact, admitted native-origin invocations only. Classifications are
   // advisory executor reports, never security authority or success evidence.
   const nativeEditAdmissions = new Map();
@@ -644,17 +921,30 @@ export default async function (pi) {
     const callId = String(event?.toolCallId || "");
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
     if (!callId || !sessionId) return;
-    if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== activeRuntimeBinding) {
+    const observedStart = lifecycleCallObservations.get(lifecycleCallKey(sessionId, callId));
+    if (observedStart?.binding && !sameObservedRuntime(observedStart.binding, activeRuntimeBinding)) {
+      // An observed old START is not an outcome for the new binding.
+      // Do not enrich the next provider request with stale outcome flags
+      // or live media. The native result itself is not suppressed.
+      return;
+    }
+    if (outcomeSessionId !== sessionId || outcomeRuntimeBinding !== outcomeObservationBinding) {
       failedToolCalls.clear();
       successfulToolCalls.clear();
+      liveToolResultContent.clear();
       outcomeSessionId = sessionId;
-      outcomeRuntimeBinding = activeRuntimeBinding;
+      outcomeRuntimeBinding = outcomeObservationBinding;
+    }
+    if (Array.isArray(event?.result?.content)) {
+      // Keep only the image blocks needed for provenance, not another copy of
+      // large text evidence. An empty array still accounts for a text-only sibling.
+      liveToolResultContent.set(callId, event.result.content.filter(block => block?.type === "image"));
     }
     const admittedEdit = nativeEditAdmissions.get(callId);
     nativeEditAdmissions.delete(callId);
     nativeEditMatchFailures.delete(callId);
     if (admittedEdit && admittedEdit.binding === activeRuntimeBinding &&
-        admittedEdit.session === sessionId && nativeEditExperiment() &&
+        admittedEdit.session === sessionId && nativeEditEnabled() &&
         editToolOrigin() === "builtin" && nativeEditMismatch(event, admittedEdit)) {
       nativeEditMatchFailures.set(callId, admittedEdit);
       while (nativeEditMatchFailures.size > 128) {
@@ -684,13 +974,35 @@ export default async function (pi) {
   pi.on("before_provider_request", (event, ctx) => {
     if (String(ctx?.model?.provider || "") !== PROVIDER_NAME) return;
     const sessionId = String(ctx?.sessionManager?.getSessionId?.() || "");
-    if (!sessionId || sessionId !== outcomeSessionId || !activeRuntimeBinding ||
-        outcomeRuntimeBinding !== activeRuntimeBinding) return;
+    if (!sessionId || !activeRuntimeBinding) return;
     const payload = event?.payload;
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return;
-    let tagged = false;
-    const messages = payload.messages.map((message) => {
-      if (message?.role !== "tool") return message;
+    const sameOutcomeOwner = sessionId === outcomeSessionId &&
+      outcomeRuntimeBinding === outcomeObservationBinding;
+    let sourceMessages = payload.messages;
+    // Only inspect native session provenance for a potential split media
+    // envelope. No full-history processing on the normal text-only path.
+    if (sourceMessages.some(message => message?.role === "user" &&
+        Array.isArray(message.content) && message.content[0]?.text === "Attached image(s) from tool result:")) {
+      const results = new Map();
+      try {
+        for (const entry of ctx.sessionManager?.getBranch?.() || []) {
+          const message = entry?.message;
+          if (message?.role === "toolResult" && Array.isArray(message.content)) {
+            results.set(String(message.toolCallId || ""), message.content);
+          }
+        }
+      } catch {
+        // Live events can still establish exact image provenance.
+      }
+      if (sameOutcomeOwner) {
+        for (const [id, content] of liveToolResultContent) results.set(id, content);
+      }
+      sourceMessages = restoreToolResultImages(sourceMessages, results);
+    }
+    let tagged = sourceMessages !== payload.messages;
+    const messages = sourceMessages.map((message) => {
+      if (!sameOutcomeOwner || message?.role !== "tool") return message;
       const id = String(message.tool_call_id || "");
       if (!id) return message;
       if (failedToolCalls.get(id) === sessionId) {
@@ -698,7 +1010,7 @@ export default async function (pi) {
         const nativeFailure = nativeEditMatchFailures.get(id);
         return { ...message, is_error: true,
           ...(nativeFailure?.session === sessionId && nativeFailure.binding === activeRuntimeBinding &&
-              nativeEditExperiment() && editToolOrigin() === "builtin"
+              nativeEditEnabled() && editToolOrigin() === "builtin"
               ? { jack_native_edit_match_failure: true } : {}) };
       }
       if (successfulToolCalls.get(id) === sessionId) {
@@ -707,6 +1019,22 @@ export default async function (pi) {
       }
       return message;
     });
+    if (recallRegistered && recallBinding && recallBinding === activeRuntimeBinding) {
+      const incoming = indexReplayRecall(messages);
+      if (!recallReplay || recallReplay.binding !== outcomeObservationBinding || recallReplay.session !== sessionId) {
+        recallReplay = {binding: outcomeObservationBinding, session: sessionId, index: incoming};
+      } else {
+        // A tool continuation can omit earlier replay. Retain this active
+        // task's originally supplied evidence, but never accept substitution.
+        for (const [id, content] of incoming) {
+          if (!recallReplay.index.has(id)) recallReplay.index.set(id, content);
+          else if (recallReplay.index.get(id) !== content) recallReplay.index.set(id, null);
+        }
+      }
+    }
+    // A transient verification failure must not erase active-task evidence.
+    // Actual recall still requires current verified authority, and a positively
+    // different binding or task/session termination clears these references.
     if (tagged) return { ...payload, messages };
     return undefined;
   });
@@ -751,9 +1079,19 @@ export default async function (pi) {
     }
 
     const toolName = String(event?.toolName || "");
-    const nativeAtProposal = toolName === "edit" && nativeEditExperiment() &&
+    if (toolName === REPLAY_RECALL_TOOL && recallRegistered) {
+      if (providerRefresh) await providerRefresh;
+      if (!recallBinding || recallBinding !== activeRuntimeBinding) {
+        return {block: true, reason: "Historical evidence recall is unavailable for this session."};
+      }
+    }
+    if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered &&
+        (!metadataBinding || metadataBinding !== activeRuntimeBinding)) {
+      return { block: true, reason: "Jack metadata inspection is unavailable for this session." };
+    }
+    const nativeAtProposal = toolName === "edit" && nativeEditEnabled() &&
       editToolOrigin() === "builtin";
-    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditExperiment()) {
+    if (toolName === "edit" && editToolOrigin() === "builtin" && !nativeEditEnabled()) {
       // Guard stale native calls even if a model still has an old declaration.
       // Never deny SDK, third-party or unidentifiable editors by name alone.
       return { block: true, reason: NATIVE_EDIT_ALTERNATIVE };
@@ -772,6 +1110,7 @@ export default async function (pi) {
       };
     }
 
+    const callId = String(event?.toolCallId || "");
     try {
       const decision = await postJson(
         `${binding.root}/jack/security/path-admission`,
@@ -780,7 +1119,7 @@ export default async function (pi) {
           protocol_version: EXECUTOR_ADMISSION_PROTOCOL_VERSION,
           runtime_id: binding.runtimeId,
           lane_id: binding.laneId,
-          tool_call_id: String(event?.toolCallId || ""),
+          tool_call_id: callId,
           tool_name: toolName,
           arguments: event?.input && typeof event.input === "object" ? event.input : {},
           executor_cwd: String(ctx?.cwd || ""),
@@ -789,6 +1128,19 @@ export default async function (pi) {
         },
       );
 
+      // Only the exact active runtime/lane and released invocation can
+      // supply this admission decision. A stale or mismatched response
+      // cannot authorize execution or interrupt a different task.
+      if (binding !== activeRuntimeBinding ||
+          decision?.protocol_version !== EXECUTOR_ADMISSION_PROTOCOL_VERSION ||
+          decision?.runtime_id !== binding.runtimeId ||
+          decision?.lane_id !== binding.laneId ||
+          !callId || decision?.tool_call_id !== callId) {
+        return {
+          block: true,
+          reason: "Jack executor admission decision could not be matched to this invocation. No execution authorized; continue independent authorized work.",
+        };
+      }
       const outcome = String(decision?.outcome || "");
       if (decision?.contract_applied !== true) {
         return {
@@ -798,9 +1150,9 @@ export default async function (pi) {
       }
       if (outcome === "ALLOW") {
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
-        const id = String(event?.toolCallId || "");
+        const id = callId;
         const target = event?.input?.path;
-        if (nativeAtProposal && nativeEditExperiment() && editToolOrigin() === "builtin" &&
+        if (nativeAtProposal && nativeEditEnabled() && editToolOrigin() === "builtin" &&
             binding === activeRuntimeBinding && session && id &&
             typeof target === "string" && target.length > 0) {
           nativeEditAdmissions.set(id, { session, binding, path: target });
@@ -847,9 +1199,10 @@ export default async function (pi) {
   });
 
   // Use Pi's registered native inspection tools, not fabricated schemas.
-  // The Kernel selects the read-only subset for Architect and retains the
-  // existing admission policy for every invocation.
-  function reconcileCoderInspectionTools(ctx) {
+  // Architect and Inspector need the native inspection catalog even when
+  // Pi defaults to read/bash/edit/write. Jack still projects stage authority
+  // and enforces its existing admission policy for every invocation.
+  function reconcileNativeInspectionTools(ctx) {
     if (typeof pi.getAllTools !== "function" ||
         typeof pi.getActiveTools !== "function" ||
         typeof pi.setActiveTools !== "function") return;
@@ -859,7 +1212,7 @@ export default async function (pi) {
     const registered = pi.getAllTools();
     if (!Array.isArray(active) || !Array.isArray(registered)) return;
     const next = new Set(active);
-    if (provider === PROVIDER_NAME && coderInspectionEnabled) {
+    if (provider === PROVIDER_NAME && nativeInspectionEnabled) {
       for (const name of ["read", "ls", "find", "grep"]) {
         const matches = registered.filter((entry) => entry?.name === name);
         if (matches.length !== 1) continue;
@@ -875,6 +1228,20 @@ export default async function (pi) {
       for (const name of activatedInspectionTools) next.delete(name);
       activatedInspectionTools.clear();
     }
+    if (provider === PROVIDER_NAME && metadataRegistered && metadataBinding &&
+        metadataBinding === activeRuntimeBinding &&
+        registered.filter(entry => entry?.name === INSPECTOR_METADATA_TOOL).length === 1) {
+      next.add(INSPECTOR_METADATA_TOOL);
+    } else if (metadataRegistered) {
+      next.delete(INSPECTOR_METADATA_TOOL);
+    }
+    if (provider === PROVIDER_NAME && recallRegistered && recallBinding &&
+        recallBinding === activeRuntimeBinding &&
+        registered.filter(entry => entry?.name === REPLAY_RECALL_TOOL).length === 1) {
+      next.add(REPLAY_RECALL_TOOL);
+    } else if (recallRegistered) {
+      next.delete(REPLAY_RECALL_TOOL);
+    }
     if (next.size !== active.length || active.some((name) => !next.has(name))) {
       pi.setActiveTools([...next]);
     }
@@ -886,7 +1253,7 @@ export default async function (pi) {
     const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
     refreshedThisTurn = false;
     await syncProvider();
-    reconcileCoderInspectionTools(ctx);
+    reconcileNativeInspectionTools(ctx);
     return nativeEditPrompt;
   });
   pi.on("message_end", async (event) => {

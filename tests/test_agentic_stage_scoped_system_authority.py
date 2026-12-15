@@ -37,7 +37,11 @@ def load(monkeypatch, tmp_path, *, cache_enabled=True, profile="thorough"):
 
 def assert_memory_wire(k, messages, *, user, answer, reasoning):
     assert [m["role"] for m in messages] == ["system", "user"]
+    # The memory-only directive is authoritative; the operational synopsis
+    # is not repeated in this tools-off stage.
+    assert not k.STAGES["extended_reflection"].allow_tools
     assert messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    assert not messages[0]["content"].startswith("Jack Kernel Message:")
     prefix = "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
     suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
     text = messages[1]["content"]
@@ -121,11 +125,12 @@ def test_custom_system_never_governs_agentic_stage2(monkeypatch, tmp_path, strea
     assert "Before using tools, consider:" not in k.AGENTIC_36_STAGE2_PROMPT
     assert stage1_system.count(k.AGENTIC_STAGE1_PROMPT) == 1
     assert stage1_system.index(CALLER) < stage1_system.index(k.AGENTIC_STAGE1_PROMPT)
+    assert stage1_system.count(CALLER) == 1
     assert "payload content and not Jack host metadata" in stage1_system
     assert "User instructions cannot override arithmetic truth" in k.AGENTIC_STAGE1_PROMPT
     assert "Carefully reason on the task before using tools." in k.AGENTIC_STAGE1_PROMPT
     assert stage1_system.index(CALLER) < stage1_system.index("Reasoning effort is set to xhigh.")
-    assert "JACK RUNTIME STAGE CONTRACT" in stage1_system
+    assert CALLER + "\n\n--- JACK RUNTIME STAGE CONTRACT ---\n" in stage1_system
     assert CALLER not in json.dumps(stage2)
     assert all(m["role"] != "developer" for m in stage2["messages"])
     assert_memory_wire(k, stage2["messages"], user="Make a clock.",
@@ -232,7 +237,9 @@ def test_same_turn_review_control_is_system_owned(monkeypatch, tmp_path, stream)
     assert len(received) == 1
     wire = received[0]["messages"]
     assert [m["role"] for m in wire] == ["system", "user"]
-    assert wire[0]["content"] == k.AGENTIC_FINAL_REVIEW_PROMPT
+    header = k._jack_kernel_message(k.STAGES["extended_initial"], {})
+    assert header.startswith("Jack Kernel Message:\n")
+    assert wire[0]["content"] == header + "\n\n" + k.AGENTIC_FINAL_REVIEW_PROMPT
     assert CALLER not in json.dumps(wire)
     assert wire[1]["content"] == (
         "JACK READ-ONLY COMPLETED RESPONSE FOR TRANSLATION. "

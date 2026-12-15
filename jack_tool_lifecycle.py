@@ -81,12 +81,15 @@ class ToolLifecycleObserver:
                     "unmatched": event != "START",
                 }
                 self._records[key] = record
+            # Reports use independent asynchronous transports. A START
+            # received after PROGRESS or END corroborates the observed call,
+            # but cannot establish the executor's start time or reopen it.
+            if event == "START" and record["started_at"] is None:
+                record["started_at"] = now
+                record["unmatched"] = False
             if record["closed"]:
                 return {"accepted": True, "state": "TERMINAL_ALREADY_RECORDED"}
-            if event == "START":
-                if record["started_at"] is None:
-                    record["unmatched"] = True
-            elif event == "PROGRESS":
+            if event == "PROGRESS":
                 record["progress_reports"] += 1
                 record["last_report_at"] = now
             elif event == "END":

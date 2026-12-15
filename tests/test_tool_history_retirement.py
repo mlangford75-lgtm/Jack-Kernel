@@ -1,0 +1,232 @@
+"""K8 exact retirement: source preservation, replay integrity and commit boundary."""
+import copy
+import json
+
+import pytest
+
+from jack_tool_history_retirement import establish, project
+
+
+def exchange(ident, text, *, args='{"path":"clock.svg"}', status="SUCCESS",
+             effect="READ"):
+    return [
+        {"role": "assistant", "content": "", "_jack_internal_tool_exchange": True,
+         "tool_calls": [{"id": ident, "type": "function",
+                         "function": {"name": "read", "arguments": args}}]},
+        {"role": "tool", "tool_call_id": ident, "content": text,
+         "_jack_internal_tool_exchange": True, "_jack_recovery_effect": effect,
+         "_jack_tool_outcome": status},
+    ]
+
+
+def status(item):
+    return item.get("_jack_tool_outcome", item.get("tool_outcome", "UNKNOWN"))
+
+
+def eligible(call, result):
+    return result.get("_jack_recovery_effect") == "READ"
+
+
+def replay(history):
+    return [{k: v for k, v in item.items() if not k.startswith("_jack_")}
+            for item in history]
+
+
+DATA = "Original exact SVG evidence: " + ("<path d='M1 2 L3 4'/>\n" * 150)
+
+
+@pytest.mark.parametrize("artifact", ["U", "M", "A1"])
+def test_exact_committed_artifact_replaces_redundant_group(artifact):
+    current = exchange("read-a", DATA)
+    source = {artifact: "Prefix\n" + DATA + "\nSuffix"}
+    manifest = establish([], current, source, eligible, status)
+    assert manifest and DATA not in manifest
+    incoming = replay(current)
+    original = copy.deepcopy(incoming)
+    reduced = project([], incoming, source, manifest, status)
+    assert incoming == original
+    assert len(reduced) == 1 and reduced[0]["role"] == "assistant"
+    assert "read-a" in reduced[0]["content"]
+    assert "clock.svg" in reduced[0]["content"]
+    assert "SUCCESS" in reduced[0]["content"]
+    assert DATA not in reduced[0]["content"]
+    assert project([], incoming, source, manifest, status) == reduced
+
+
+def test_same_turn_duplicate_retains_first_raw_source():
+    current = exchange("first", DATA) + exchange("second", DATA)
+    manifest = establish([], current, {}, eligible, status)
+    incoming = replay(current)
+    reduced = project([], incoming, {}, manifest, status)
+    assert reduced[:2] == incoming[:2]
+    assert len(reduced) == 3
+    assert "first" in reduced[-1]["content"] and "second" in reduced[-1]["content"]
+
+
+def test_prior_turn_anchor_and_changed_source_fallback():
+    prior = replay(exchange("old", DATA))
+    current = exchange("new", DATA)
+    manifest = establish(prior, current, {}, eligible, status)
+    incoming = replay(current)
+    assert len(project(prior, incoming, {}, manifest, status)) == 1
+    changed = copy.deepcopy(prior)
+    changed[1]["content"] += " altered"
+    assert project(changed, incoming, {}, manifest, status) is incoming
+    assert project([], incoming, {}, manifest, status) is incoming
+
+
+def test_changed_reordered_or_unmatched_replay_is_unchanged():
+    current = exchange("a", DATA) + exchange("b", DATA)
+    source = {"M": DATA}
+    manifest = establish([], current, source, eligible, status)
+    incoming = replay(current)
+    changed = copy.deepcopy(incoming)
+    changed[0]["tool_calls"][0]["function"]["arguments"] = "{}"
+    for candidate in (changed, incoming[2:] + incoming[:2], incoming[:-1]):
+        assert project([], candidate, source, manifest, status) is candidate
+    incoming[1]["tool_outcome"] = "FAILED"
+    assert project([], incoming, source, manifest, status) is incoming
+
+
+@pytest.mark.parametrize("status_value,effect", [("FAILED", "READ"), ("UNKNOWN", "READ"),
+                                                  ("SUCCESS", "MUTATION"), ("SUCCESS", "UNKNOWN")])
+def test_uncertain_or_consequential_groups_not_eligible(status_value, effect):
+    current = exchange("x", DATA, status=status_value, effect=effect)
+    assert establish([], current, {"M": DATA}, eligible, status) is None
+
+
+def test_unique_media_and_small_results_are_retained():
+    unique = exchange("x", DATA)
+    assert establish([], unique, {"M": "summary only"}, eligible, status) is None
+    media = exchange("x", [{"type": "image_url", "image_url": {"url": "data:..."}}])
+    assert establish([], media, {}, eligible, status) is None
+    short = exchange("x", "ok")
+    assert establish([], short, {"M": "ok"}, eligible, status) is None
+
+
+def test_parallel_group_is_all_or_nothing():
+    one = exchange("a", DATA)
+    two = exchange("b", DATA + "unique")
+    current = [{**one[0], "tool_calls": one[0]["tool_calls"] + two[0]["tool_calls"]},
+               two[1], one[1]]
+    assert establish([], current, {"A1": DATA}, eligible, status) is None
+    manifest = establish([], current, {"A1": DATA + "unique"}, eligible, status)
+    incoming = replay(current)
+    reduced = project([], incoming, {"A1": DATA + "unique"}, manifest, status)
+    assert len(reduced) == 1
+    assert reduced[0]["content"].index('"id":"b","reported_status"') < reduced[0]["content"].index('"id":"a","reported_status"')
+
+
+
+def test_memory_profiles_can_retire_unique_recoverable_result():
+    from jack_tool_history_retirement import verified_recovery, uses_durable
+    current = exchange("unique", DATA)
+    incoming = replay(current)
+    frontier = incoming[0]["tool_calls"]
+    recovery = verified_recovery(incoming, current, frontier, status)
+    artifacts = {"M": "The clock was inspected; its SVG structure is valid."}
+    manifest = establish([], current, artifacts, eligible, status, recovery=recovery)
+    assert uses_durable(manifest)
+    assert DATA not in manifest
+    assert "unique" not in manifest
+    reduced = project([], incoming, artifacts, manifest, status, recovery=recovery)
+    assert len(reduced) == 1 and DATA not in reduced[0]["content"]
+    assert "/jack/recovery/evidence" in reduced[0]["content"]
+    assert project([], incoming, artifacts, manifest, status) is incoming
+    altered = exchange("unique", DATA + "changed")
+    wrong = verified_recovery(incoming, altered, frontier, status)
+    assert project([], incoming, artifacts, manifest, status, recovery=wrong) is incoming
+    assert establish([], current, artifacts, eligible, status) is None
+
+
+def test_recoverable_parallel_group_requires_exact_readback_of_every_result():
+    from jack_tool_history_retirement import verified_recovery
+    one = exchange("first", DATA)
+    two = exchange("second", DATA + "other")
+    current = [{**one[0], "tool_calls": one[0]["tool_calls"] + two[0]["tool_calls"]},
+               two[1], one[1]]
+    incoming = replay(current)
+    frontier = incoming[0]["tool_calls"]
+    recovery = verified_recovery(incoming, current, frontier, status)
+    manifest = establish([], current, {"M": "distillation"}, eligible, status, recovery=recovery)
+    assert manifest
+    assert len(project([], incoming, {"M": "distillation"}, manifest, status, recovery=recovery)) == 1
+    assert verified_recovery(incoming, current[:-1], frontier, status) is None
+    failed = copy.deepcopy(current)
+    failed[-1]["_jack_tool_outcome"] = "FAILED"
+    bad = verified_recovery(incoming, failed, frontier, status)
+    assert project([], incoming, {"M": "distillation"}, manifest, status, recovery=bad) is incoming
+
+
+
+def test_opaque_sibling_does_not_block_independent_lossless_retirement():
+    # The media and incomplete group are preserved byte for byte.
+    media = exchange("media", [{"type": "image_url", "image_url": {"url": "data:..."}}])
+    incomplete = exchange("unmatched", "never returned")[:1]
+    current = media + incomplete + exchange("read-complete", DATA)
+    source = {"A1": DATA}
+    manifest = establish([], current, source, eligible, status)
+    assert manifest and json.loads(manifest)["version"] == 2
+    incoming = replay(current)
+    reduced = project([], incoming, source, manifest, status)
+    assert reduced[:3] == incoming[:3]
+    assert len(reduced) == 4
+    assert "read-complete" in reduced[-1]["content"]
+    changed = copy.deepcopy(incoming)
+    changed[1]["content"][0]["image_url"]["url"] = "data:changed"
+    assert project([], changed, source, manifest, status) is changed
+
+
+def test_ambiguous_ids_are_protected_without_blocking_unrelated_group():
+    duplicate = exchange("duplicate", DATA) + exchange("duplicate", DATA)
+    current = duplicate + exchange("independent", DATA)
+    manifest = establish([], current, {"M": DATA}, eligible, status)
+    incoming = replay(current)
+    reduced = project([], incoming, {"M": DATA}, manifest, status)
+    assert reduced[:4] == incoming[:4]
+    assert len(reduced) == 5
+    assert "independent" in reduced[-1]["content"]
+    # Neither ambiguous nor orphan results may justify retirement on their own.
+    assert establish(duplicate, exchange("new", DATA), {}, eligible, status) is None
+
+
+
+def test_missing_recovery_source_preserves_only_dependent_group():
+    from jack_tool_history_retirement import verified_recovery
+    current = exchange("durable-only", DATA) + exchange("local-copy", DATA + "local")
+    incoming = replay(current)
+    recovery = verified_recovery(incoming, current, incoming[2]["tool_calls"], status)
+    artifacts = {"A1": DATA + "local"}
+    # DATA is a substring of A1, so give the durable group distinct bytes.
+    current[1]["content"] = DATA + "durable"
+    incoming = replay(current)
+    recovery = verified_recovery(incoming, current, incoming[2]["tool_calls"], status)
+    manifest = establish([], current, artifacts, eligible, status, recovery=recovery)
+    assert manifest and len(json.loads(manifest)["entries"]) == 2
+    reduced = project([], incoming, artifacts, manifest, status)
+    assert reduced[:2] == incoming[:2]
+    assert len(reduced) == 3 and "local-copy" in reduced[-1]["content"]
+    assert "durable-only" not in reduced[-1]["content"]
+    # The receiver rejects duplicate text IDs across the entire replay,
+    # including later turns. This must not block unrelated local retirement.
+    from jack_tool_history_retirement import ambiguous_recall_ids
+    for repeated in (current[1]["content"], "different historical text"):
+        duplicate = replay(exchange("durable-only", repeated))
+        for full_replay in (duplicate + incoming, incoming + duplicate):
+            projected = project([], incoming, artifacts, manifest, status,
+                                recovery=recovery,
+                                ambiguous_ids=ambiguous_recall_ids(full_replay))
+            assert projected[:2] == incoming[:2]
+            assert len(projected) == 3 and "local-copy" in projected[-1]["content"]
+
+
+def test_prior_authenticated_artifact_is_an_exact_source():
+    source = "prior:jack-turn-" + "a" * 32 + ":M"
+    current = exchange("historical-copy", DATA)
+    artifacts = {source: "Earlier memory:\n" + DATA}
+    manifest = establish([], current, artifacts, eligible, status)
+    incoming = replay(current)
+    reduced = project([], incoming, artifacts, manifest, status)
+    assert len(reduced) == 1 and source in reduced[0]["content"]
+    assert DATA not in reduced[0]["content"]
+    assert project([], incoming, {}, manifest, status) is incoming

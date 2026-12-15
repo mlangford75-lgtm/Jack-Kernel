@@ -82,6 +82,31 @@ def test_cycle_spans_compacted_and_native_tool_evidence(monkeypatch, tmp_path, m
     assert k._agentic_exact_tool_cycle(early, [proposed], repetitions=repetitions, stage_key=stage) is None
     changed = call(91, "bash", {"command": "python verify_model.py"})
     assert k._agentic_exact_tool_cycle(h, [changed], repetitions=repetitions, stage_key=stage) is None
+    # A different exact callable identity is not a repeated operation,
+    # even where capability classification is case-insensitive.
+    distinct = call(92, "BASH", {"command": "python resort_model.py"})
+    assert k._agentic_exact_tool_cycle(h, [distinct], repetitions=repetitions, stage_key=stage) is None
+
+    # The same apparent action/result sequence may have been released as
+    # parallel batches, not as a sequential write/run loop. Preserve batch
+    # provenance through compaction and do not invent execution order.
+    raw = history(k, stage, False, repetitions)
+    parallel = [raw[0]]
+    for index in range(1, len(raw) - 2, 4):
+        write, write_result, run, run_result = raw[index:index + 4]
+        parallel.extend([
+            {**write, "tool_calls": write["tool_calls"] + run["tool_calls"]},
+            write_result, run_result,
+        ])
+    parallel.extend(raw[-2:])
+    if compact:
+        parallel, _, _ = k.KERNEL._roll_tool_frontier(parallel)
+        assert any(item.get("_jack_tool_singleton_exchange") is False for item in parallel)
+        assert any(item.get("_jack_tool_singleton_exchange") is True for item in parallel)
+        legacy = [{key: value for key, value in item.items()
+                   if key != "_jack_tool_singleton_exchange"} for item in h]
+        assert k._agentic_exact_tool_cycle(legacy, [proposed], repetitions=repetitions, stage_key=stage) is None
+    assert k._agentic_exact_tool_cycle(parallel, [proposed], repetitions=repetitions, stage_key=stage) is None
 
 
 # Keep the actual checkpoint admission gate in every stage family.
@@ -324,11 +349,17 @@ def test_audit_m9_recovery_checkpoint_survives_stage_return(
         else:
             message = result["choices"][0]["message"]
             h.append({**message, "_jack_extended_candidate_response": True})
+            # Recovery evidence remains canonical; retrospective input is R1 only.
+            before = [dict(item) for item in h]
             events = k._agentic_stage2_chronological_source(h)
-            assert any(e["type"] == "reasoning_segment"
-                       and e["content"] == "Initial inspection reasoning." for e in events)
-            assert any(e["type"] == "host_tool_rejection"
-                       and "not_advertised" in e["content"] for e in events)
+            assert events == [
+                {"type": "reasoning_segment", "phase": "initial",
+                 "content": "Initial inspection reasoning."},
+                {"type": "reasoning_segment", "phase": "initial",
+                 "content": "Corrected inspection reasoning."},
+            ]
+            assert h == before
+            assert notice in h and checkpoint in h
 
     asyncio.run(run())
 
@@ -619,3 +650,566 @@ def test_literal_control_recovery_rejects_ambiguity_and_other_invalid_json(monke
     monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", lambda calls: (calls, []))
     assert k._schema_retry_payload([proposal], k._tool_call_validation_errors([proposal], schema),
                                    screened=True) is None
+
+
+@pytest.mark.parametrize("operation,error,expected", [
+    ("exec_command:command:python", "python: command not found", "Python launcher resolution failure"),
+    ("shell:command:python", "ModuleNotFoundError: No module named 'fastapi'", "Python import failure"),
+    ("bash:command:rg", "bash: rg: command not found", "unavailable command"),
+    ("powershell:command:rg", "The term 'rg' is not recognized as the name of a cmdlet", "unavailable command"),
+])
+def test_acg_shared_command_guidance_is_immediate_bounded_and_not_authority(operation, error, expected):
+    from jack_tool_recovery import ToolRecoveryState
+    tracker = ToolRecoveryState()
+    for index in range(1, 4):
+        tracker.fail(operation, error, call_id=str(index))
+        assert (expected in tracker.advice()) is (index <= 2)
+        assert not tracker.exhausted
+    tracker.progress("read:fixture", call_id="success")
+    assert not tracker.advice()
+    tracker.fail("read:fixture", error, call_id="not-a-command")
+    assert expected not in tracker.advice()
+    tracker.fail(operation, error, call_id="denied", policy_denial=True, policy_key="fixed")
+    assert "Do not retry" in tracker.advice()
+    assert expected not in tracker.advice()
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("obstacle", ["reasoning_only", "tools_off"])
+def test_omni_bounded_stage_recovery_preserves_evidence(monkeypatch, tmp_path, streamed, obstacle):
+    import copy
+    k = load(monkeypatch, tmp_path, mode="off")
+    h = [{"role": "user", "content": "Explain the inspected source."},
+         {"role": "assistant", "content": "Earlier observation: source uses UTF8."}]
+    original = copy.deepcopy(h)
+    caller_user = h[0]
+    attempts = []
+    blocked = call(1700, "write", {"path": "source.py", "content": "not authorized"})
+
+    class Backend:
+        def sample(self, kwargs):
+            attempts.append(copy.deepcopy(kwargs["messages"]))
+            if len(attempts) == 1:
+                if obstacle == "tools_off":
+                    return {"role": "assistant", "content": "", "tool_calls": [blocked]}, "tool_calls"
+                return {"role": "assistant", "content": "", "reasoning_content": "No final answer yet."}, "stop"
+            assert kwargs["tool_choice"] in (None, "none")
+            assert not kwargs["tools"]
+            return {"role": "assistant", "content": "Source uses UTF8."}, "stop"
+
+        async def chat(self, **kwargs):
+            message, finish = self.sample(kwargs)
+            return {"choices": [{"message": message, "finish_reason": finish}]}
+
+        async def chat_stream(self, **kwargs):
+            message, finish = self.sample(kwargs)
+            delta = dict(message)
+            if delta.get("tool_calls"):
+                delta["tool_calls"] = [dict(item, index=i) for i, item in enumerate(delta["tool_calls"])]
+            yield {"choices": [{"delta": delta, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+
+    k.KERNEL.backend = Backend()
+
+    async def run():
+        args = dict(tools=[], tool_choice="none", append=False)
+        if streamed:
+            packets = [packet async for packet in k.KERNEL._run_stage_streamed(h, "", "thesis", {}, **args)]
+            result = next(packet["data"] for packet in packets if packet["kind"] == "result")
+        else:
+            result = await k.KERNEL._run_stage(h, "", "thesis", {}, **args)
+        assert result["choices"][0]["message"]["content"] == "Source uses UTF8."
+        assert not result["choices"][0]["message"].get("tool_calls")
+        assert len(attempts) == 2
+        # Native work binding is host-owned copy-on-write metadata, not a
+        # change to the caller's task or retained evidence.
+        assert caller_user == original[0]
+        assert h[0] is not caller_user
+        work_id = h[0]["_jack_cache_work_id"]
+        assert isinstance(work_id, str) and work_id.startswith("jack-cache-work-")
+        assert h[0]["_jack_cache_work_stage"] == "thesis"
+        assert h[:2] == [
+            {**original[0], "_jack_cache_work_id": work_id,
+             "_jack_cache_work_stage": "thesis"},
+            original[1],
+        ]
+        for internal_messages in attempts:
+            assert internal_messages[:2] == h[:2]
+            # The synthetic backend receives internal stage history. Exercise
+            # the production projection rather than expecting host metadata
+            # to disappear before that boundary.
+            messages = k.BACKEND._stage_messages_for_profile(
+                internal_messages, k.STAGES["thesis"])
+            assert original[0] in messages
+            assert original[1] in messages
+            assert all(not any(key.startswith("_jack_") for key in item)
+                       for item in messages if isinstance(item, dict))
+        assert blocked["id"] not in k.KERNEL._pending_tool_resumes
+        assert all(not item.get("tool_calls") for item in h if isinstance(item, dict))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_omni_agentic_backend_length_preserves_partial_without_freezing(monkeypatch, tmp_path, streamed):
+    monkeypatch.setenv("JACK_AGENTIC_PROFILE", "balanced")
+    k = load(monkeypatch, tmp_path, mode="agentic")
+    h = [{"role": "user", "content": "Analyze the source."}]
+    attempts = []
+    partial = "The source establishes an important invariant."
+    proposal = call(1701, "read", {"path": "source.py"})
+    reported_usage = {"prompt_tokens": 17, "completion_tokens": 9, "total_tokens": 26}
+
+    class Backend:
+        with_proposal = False
+
+        async def chat(self, **kwargs):
+            attempts.append(kwargs)
+            message = {"role": "assistant", "content": partial}
+            if self.with_proposal:
+                message["tool_calls"] = [proposal]
+            return {"choices": [{"message": message, "finish_reason": "length"}],
+                    "usage": dict(reported_usage)}
+
+        async def chat_stream(self, **kwargs):
+            attempts.append(kwargs)
+            yield {"choices": [{"delta": {"content": partial}, "finish_reason": None}]}
+            if self.with_proposal:
+                yield {"choices": [{"delta": {"tool_calls": [dict(proposal, index=0)]},
+                                    "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "length"}]}
+            yield {"choices": [], "usage": dict(reported_usage)}
+
+    backend = Backend()
+    k.KERNEL.backend = backend
+
+    async def run():
+        with pytest.raises(k.GenerationBudgetExceeded) as caught:
+            if streamed:
+                async for _ in k.KERNEL._run_stage_streamed(h, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False):
+                    pass
+            else:
+                await k.KERNEL._run_stage(h, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False)
+        assert caught.value.partial_content == partial
+        assert caught.value.public_content().count(partial) == 1
+        assert k.MAX_OUTPUT in caught.value.public_content()
+        assert len(attempts) == 1
+        assert not any(item.get("_jack_extended_candidate_response") for item in h)
+
+        # The same real ceiling must not become a schema retry merely because
+        # the backend also emitted a tool proposal before truncation.
+        backend.with_proposal = True
+        fresh = [{"role": "user", "content": "Analyze the other source."}]
+        with pytest.raises(k.GenerationBudgetExceeded) as mixed:
+            if streamed:
+                async for packet in k.KERNEL._run_stage_streamed(
+                        fresh, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False):
+                    assert packet["kind"] != "tool_calls"
+            else:
+                await k.KERNEL._run_stage(fresh, "", "extended_initial", dict.fromkeys(reported_usage, 0), append=False)
+        assert mixed.value.evidence_content == partial
+        assert mixed.value.public_content().count(partial) == 1
+        assert len(attempts) == 2
+        assert proposal["id"] not in k.KERNEL._pending_tool_resumes
+        assert not any(item.get("_jack_extended_candidate_response") for item in fresh)
+
+        # Exercise the complete public terminal path: a secondary journal
+        # failure cannot replace an already generated incomplete answer.
+        backend.with_proposal = False
+        journal = k._agentic_forensic_journal()
+        failed_turns = []
+
+        def unavailable(turn_id, attempt, reason):
+            failed_turns.append(turn_id)
+            raise k.sqlite3.OperationalError("simulated journal write failure")
+
+        request = {"messages": [{"role": "user", "content": "Analyze with a journal outage."}]}
+        with monkeypatch.context() as patch:
+            patch.setattr(journal, "fail", unavailable)
+            if streamed:
+                events = []
+                async for packet in k.KERNEL.stream(request):
+                    for line in packet.decode("utf-8").splitlines():
+                        if line.startswith("data: ") and line != "data: [DONE]":
+                            events.append(json.loads(line[6:]))
+                choices = [choice for event in events for choice in event.get("choices", [])]
+                output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                assert [choice["finish_reason"] for choice in choices
+                        if choice.get("finish_reason")] == ["length"]
+            else:
+                result = await k.KERNEL.run(request)
+                output = result.content
+                assert result.finish_reason == "length"
+                assert not result.tool_calls
+        assert output.count(partial) == 1
+        assert k.MAX_OUTPUT in output
+        assert len(attempts) == 3
+        assert len(failed_turns) == 1
+        lifecycle = k._AGENTIC_TURN_LIFECYCLES[failed_turns[0]]
+        assert lifecycle.status == "stage1_failed"
+        assert lifecycle.failure == "durable_failure_disposition_unavailable"
+        assert journal.get(failed_turns[0])["status"] == "stage1_active"
+
+        # Resume a host-owned tool frontier using only its accepted result.
+        # The missing redundant user message must not prevent exact H
+        # authentication or cause prior usage to be charged twice.
+        from cryptography.fernet import Fernet
+        k.KERNEL._pending_authority._durable = k.DurablePendingStore(
+            tmp_path / "handoff-pending.sqlite3", Fernet.generate_key().decode("ascii"),
+            b"handoff-owner-contract", lambda _: True)
+
+        async def compact_terminal(index, *, publication_outage=False):
+            original = [{"role": "user", "content": "Inspect clock source " + str(index)}]
+            turn = k._agentic_begin_turn(original, fresh=True)
+            frontier = call(index, "read", {"path": "clock.py"})
+            prior_usage = {"prompt_tokens": 31, "completion_tokens": 4, "total_tokens": 35}
+            await k.KERNEL._register_stage_tool_resume(
+                stage_key="extended_initial", history=original, secondary_system="",
+                usage=prior_usage, tools=None, tool_choice="auto",
+                data={"choices": [{"finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
+            compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
+                                     "content": "Exact clock source."}]}
+
+            def unavailable_publication(*args, **kwargs):
+                raise k.sqlite3.OperationalError("simulated H publication outage")
+
+            with monkeypatch.context() as patch:
+                if publication_outage:
+                    patch.setattr(journal, "commit_incomplete_handoff", unavailable_publication)
+                if streamed:
+                    events = []
+                    async for packet in k.KERNEL.stream(compact):
+                        for line in packet.decode("utf-8").splitlines():
+                            if line.startswith("data: ") and line != "data: [DONE]":
+                                events.append(json.loads(line[6:]))
+                    choices = [choice for event in events for choice in event.get("choices", [])]
+                    output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                    assert [choice["finish_reason"] for choice in choices
+                            if choice.get("finish_reason")] == ["length"]
+                    assert [event["usage"] for event in events if "usage" in event][-1] == reported_usage
+                else:
+                    result = await k.KERNEL.run(compact)
+                    output = result.content
+                    assert result.finish_reason == "length"
+                    assert result.usage == reported_usage
+                    assert not result.tool_calls
+            assert output.count(partial) == 1
+            assert frontier["id"] not in k.KERNEL._pending_tool_resumes
+            row = journal.get(turn)
+            locator = [*original, {"role": "assistant", "content": "", "tool_calls": [frontier]}]
+            retained = await k.KERNEL._recover_interrupted_task_evidence(locator)
+            assert retained["generation_authority"] is False
+            assert retained["client_delivery"] == "unknown"
+            assert retained["evidence"][-1]["content"] == "Exact clock source."
+            if publication_outage:
+                assert row["status"] == "stage1_failed"
+                assert retained["retained_incomplete_handoff"] == output
+                assert retained["handoff_verification"] == "journal_unconfirmed"
+                assert "incomplete_handoff" not in retained
+            else:
+                assert row["status"] == "incomplete_handoff"
+                assert row["wire_sha256"] == k._sha256_text(output)
+                assert row["request_sha256"] == k._agentic_shadow_capture_user_request(original).sha256
+                assert journal.match_incomplete_handoff(row["request_sha256"], row["wire_sha256"])["turn_id"] == turn
+                assert journal.match_incomplete_handoff(row["request_sha256"], k._sha256_text(output + " altered")) is None
+                assert retained["incomplete_handoff"] == output
+                assert retained["handoff_verification"] == "journal_verified"
+                with monkeypatch.context() as patch:
+                    patch.setattr(journal, "get", unavailable_publication)
+                    unconfirmed = await k.KERNEL._recover_interrupted_task_evidence(locator)
+                assert unconfirmed["retained_incomplete_handoff"] == output
+                assert unconfirmed["handoff_verification"] == "journal_unconfirmed"
+                assert "incomplete_handoff" not in unconfirmed
+            assert retained["generation_authority"] is False
+
+        await compact_terminal(1702)
+        assert len(attempts) == 4
+        await compact_terminal(1703, publication_outage=True)
+        assert len(attempts) == 5
+
+        # A reported tool failure may reach the existing recovery ceiling
+        # before any subsequent inference starts. Authenticate the host
+        # handoff from the retired owner, not a newly minted active turn.
+        from jack_tool_recovery import HARD_ATTEMPTS
+        for disposition_outage in (False, True):
+            original = [{"role": "user", "content": "Inspect the blocked clock source."}]
+            turn = k._agentic_begin_turn(original, fresh=True)
+            frontier = call(1705 if disposition_outage else 1704, "read", {"path": "clock.py"})
+            tracker = k.ToolRecoveryState()
+            for index in range(HARD_ATTEMPTS - 1):
+                tracker.fail("read:clock.py", "missing source", call_id="prior-" + str(index))
+            tracker_token = k._TOOL_RECOVERY_STATE.set(tracker)
+            try:
+                await k.KERNEL._register_stage_tool_resume(
+                    stage_key="extended_initial", history=original, secondary_system="",
+                    usage=dict(reported_usage), tools=None, tool_choice="auto",
+                    data={"choices": [{"finish_reason": "tool_calls", "message": {
+                        "role": "assistant", "content": "", "tool_calls": [frontier]}}]})
+            finally:
+                k._TOOL_RECOVERY_STATE.reset(tracker_token)
+            compact = {"messages": [{"role": "tool", "tool_call_id": frontier["id"],
+                                     "content": "missing source", "is_error": True}]}
+            # Isolate the deterministic host handoff; optional summary generation
+            # is not required to establish this ownership invariant.
+            with monkeypatch.context() as patch:
+                patch.setattr(k.KERNEL, "_optional_recovery_summary_allowed", lambda exc: False)
+                if disposition_outage:
+                    patch.setattr(journal, "fail", unavailable)
+                if streamed:
+                    events = []
+                    async for packet in k.KERNEL.stream(compact):
+                        for line in packet.decode("utf-8").splitlines():
+                            if line.startswith("data: ") and line != "data: [DONE]":
+                                events.append(json.loads(line[6:]))
+                    choices = [choice for event in events for choice in event.get("choices", [])]
+                    output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                    assert [choice["finish_reason"] for choice in choices
+                            if choice.get("finish_reason")] == ["operational_incomplete"]
+                    assert [event["usage"] for event in events if "usage" in event][-1] == dict.fromkeys(reported_usage, 0)
+                else:
+                    result = await k.KERNEL.run(compact)
+                    output = result.content
+                    assert result.finish_reason == "operational_incomplete"
+                    assert result.usage == dict.fromkeys(reported_usage, 0)
+                    assert not result.tool_calls
+            assert len(attempts) == 5
+            assert "TASK INCOMPLETE" in output
+            assert frontier["id"] not in k.KERNEL._pending_tool_resumes
+            row = journal.get(turn)
+            locator = [*original, {"role": "assistant", "content": "", "tool_calls": [frontier]}]
+            retained = await k.KERNEL._recover_interrupted_task_evidence(locator)
+            assert retained["generation_authority"] is False
+            assert retained["evidence"][-1]["reported_outcome"] == k.TOOL_FAILED
+            if disposition_outage:
+                assert row["status"] == "awaiting_tool"
+                assert "Durable failure disposition verification was unavailable" in output
+                assert retained["handoff_verification"] == "journal_unconfirmed"
+                assert retained["retained_incomplete_handoff"] == output
+                assert "incomplete_handoff" not in retained
+            else:
+                assert row["status"] == "incomplete_handoff"
+                assert retained["handoff_verification"] == "journal_verified"
+                assert retained["incomplete_handoff"] == output
+
+        # The optional cognition boundary is independent of recovery counts.
+        # Internal Deep Research and Debugger stages cannot publish summaries
+        # as answers; the final answer stages retain the existing option.
+        meter_token = k._DYNAMIC_REASONING_TURN.set(k.GenerationBudgetMonitor())
+        try:
+            exc = k.ToolRecoveryExhausted(state=tracker, history=original,
+                stage_key="extended_initial", secondary_system="", usage={})
+            with monkeypatch.context() as patch:
+                patch.setattr(k, "AGENTIC_MODE", False)
+                patch.setattr(k, "ULTRA_MODE", True)
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                exc.stage_key = "extended_reflection"
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                exc.stage_key = "extended_synthesis"
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                # A fresh allowance is distinct from an already consumed or
+                # uncertain conventional attempt. Both handoff transports use
+                # this gate before starting optional inference.
+                meter = k._DYNAMIC_REASONING_TURN.get()
+                meter.begin(exc.stage_key, True)
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.reconcile({"completion_tokens": 0,
+                    "completion_tokens_details": {"reasoning_tokens": 0}})
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.begin(exc.stage_key, True)
+                meter.reconcile({"completion_tokens": 20,
+                    "completion_tokens_details": {"reasoning_tokens": 5}})
+                # An unresolved route cannot mint another allowance.
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                # Established conventional inference retains its existing
+                # tools-off handoff, without resetting accounting.
+                meter._policy_resolved = True
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.accounting.reasoning_known = False
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                assert meter.accounting.completion == 20
+                assert not meter.accounting.reasoning_known
+                meter.accounting.reasoning_known = True
+                meter.context = 100
+                meter.reasoning_limit = 90
+                meter.output_limit = 100
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter._extended_controls_prepared = True
+                assert k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.output_limit = 15
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                meter.output_limit = 100
+                meter.accounting.reasoning_known = False
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+                exc.stage_key = "debug_intake"
+                assert not k.KERNEL._optional_recovery_summary_allowed(exc)
+        finally:
+            k._DYNAMIC_REASONING_TURN.reset(meter_token)
+
+        # Exercise the actual optional-summary paths, not only eligibility.
+        # The backend may emit useful answer text and an inadmissible tool
+        # proposal in the same response. Neither transport releases the
+        # proposal, discards the text, or declares successful completion.
+        backend.with_proposal = True
+        fresh_summary = k.ToolRecoveryExhausted(
+            state=tracker, history=original, stage_key="extended_initial",
+            secondary_system="", usage=dict.fromkeys(reported_usage, 0))
+        meter_token = k._DYNAMIC_REASONING_TURN.set(k.GenerationBudgetMonitor())
+        active_token = k._AGENTIC_ACTIVE_TURN.set(None)
+        try:
+            # Exercise conventional handoff with prior consumption and
+            # no reasoning breakdown. Preserve the cumulative ledger.
+            conventional = k._DYNAMIC_REASONING_TURN.get()
+            conventional.begin("extended_initial", True)
+            conventional._policy_resolved = True
+            conventional.reconcile({"completion_tokens": 20})
+            assert not conventional.accounting.reasoning_known
+            assert k.KERNEL._optional_recovery_summary_allowed(fresh_summary)
+            if streamed:
+                events = []
+                async for packet in k.KERNEL._tool_recovery_handoff_stream(fresh_summary):
+                    for line in packet.decode("utf-8").splitlines():
+                        if line.startswith("data: ") and line != "data: [DONE]":
+                            events.append(json.loads(line[6:]))
+                choices = [choice for event in events for choice in event.get("choices", [])]
+                assert not any(choice.get("delta", {}).get("tool_calls") for choice in choices)
+                output = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+                assert [choice["finish_reason"] for choice in choices
+                        if choice.get("finish_reason")] == ["operational_incomplete"]
+                assert [event["usage"] for event in events if "usage" in event][-1] == reported_usage
+            else:
+                result = await k.KERNEL._tool_recovery_handoff_nonstream(fresh_summary)
+                output = result.content
+                assert not result.tool_calls
+                assert result.finish_reason == "operational_incomplete"
+                assert result.usage == reported_usage
+            assert output == (tracker.host_report() + partial
+                              + "\nAdditional tool proposal withheld; no additional tool execution "
+                                "was authorized for this recovery summary.\n"
+                              + "\n[END RECOVERY HANDOFF — TASK INCOMPLETE]")
+            assert proposal["id"] not in k.KERNEL._pending_tool_resumes
+            assert len(attempts) == 6
+            assert attempts[-1]["tools"] is None
+            assert attempts[-1]["tool_choice"] == "none"
+            assert conventional.accounting.completion == 20 + reported_usage["completion_tokens"]
+            assert not conventional.accounting.reasoning_known
+        finally:
+            k._AGENTIC_ACTIVE_TURN.reset(active_token)
+            k._DYNAMIC_REASONING_TURN.reset(meter_token)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("sequential", [False, True])
+def test_omni_sequential_scheduling_restricts_actual_stage_release(
+        monkeypatch, tmp_path, streamed, sequential):
+    k = load(monkeypatch, tmp_path, mode="off")
+    h = [{"role": "user", "content": "Inspect the sources."}]
+    offered = [{"type": "function", "function": {"name": "read",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                               "required": ["path"]}}}]
+    proposals = [call(1801, "read", {"path": "first.py"}),
+                 call(1802, "read", {"path": "second.py"})]
+    checked = []
+    reported_usage = {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
+
+    class Backend:
+        async def chat(self, **kwargs):
+            return {"choices": [{"message": {"role": "assistant", "content": "",
+                                             "tool_calls": proposals},
+                                  "finish_reason": "tool_calls"}],
+                    "usage": dict(reported_usage)}
+
+        async def chat_stream(self, **kwargs):
+            yield {"choices": [{"delta": {"tool_calls": [
+                dict(item, index=i) for i, item in enumerate(proposals)]},
+                "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+            yield {"choices": [], "usage": dict(reported_usage)}
+
+    def admit(calls):
+        checked.extend(calls)
+        return calls, []
+
+    k.KERNEL.backend = Backend()
+    monkeypatch.setattr(k, "_phase4_partition_structured_tool_calls", admit)
+
+    async def run():
+        token = k._SEQUENTIAL_TOOL_CALLS.set(sequential)
+        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        try:
+            kwargs = dict(tools=offered, tool_choice="auto", append=False)
+            if streamed:
+                packets = [x async for x in k.KERNEL._run_stage_streamed(h, "", "thesis", usage, **kwargs)]
+                result = next(x["data"] for x in packets if x.get("kind") == "result")
+            else:
+                result = await k.KERNEL._run_stage(h, "", "thesis", usage, **kwargs)
+            message = result["choices"][0]["message"]
+            assert checked == proposals
+            expected = proposals[:1] if sequential else proposals
+            assert message["tool_calls"] == expected
+            if sequential:
+                assert message["_jack_phase4_withheld_tool_call_ids"] == [proposals[1]["id"]]
+                assert k._SEQUENTIAL_WITHHELD_NOTICE in message["_jack_phase4_deferred_tool_rejection_errors"]
+            release = await k.KERNEL._register_stage_tool_resume(
+                stage_key="thesis", history=h, secondary_system="", usage=usage,
+                tools=offered, tool_choice="auto", data=result)
+            assert release.tool_calls == expected
+            state = k.KERNEL._pending_tool_resumes[proposals[0]["id"]]
+            assert state.sequential_tools is sequential
+            assert usage == reported_usage
+            assert release.usage == reported_usage
+            assert state.usage == reported_usage
+            if sequential:
+                assert proposals[1]["id"] not in k.KERNEL._pending_tool_resumes
+                owner_token = k._REQUEST_RESUME_OWNER.set(
+                    {"kernel": k.KERNEL, "task": asyncio.current_task(), "state": None})
+                request_token = k._SEQUENTIAL_TOOL_CALLS.set(False)
+                try:
+                    k.KERNEL._claim_request_resume(state)
+                    assert k._SEQUENTIAL_TOOL_CALLS.get() is True
+                finally:
+                    k._SEQUENTIAL_TOOL_CALLS.reset(request_token)
+                    k._REQUEST_RESUME_OWNER.reset(owner_token)
+                state.sequential_tools = False
+                with pytest.raises(k.DynamicAuthorityUnavailable):
+                    k.KERNEL._pending_authority.verify(state)
+            else:
+                await k.KERNEL._retire_pending_tool_resume(state)
+        finally:
+            k._SEQUENTIAL_TOOL_CALLS.reset(token)
+
+    asyncio.run(run())
+
+
+def test_omni_request_restrictions_across_chat_and_responses(monkeypatch, tmp_path):
+    import jack_responses_compat as compat
+    k = load(monkeypatch, tmp_path, mode="off")
+    body = {"messages": [{"role": "user", "content": "Inspect"}]}
+    assert k.sanitize_agent_request({**body, "parallel_tool_calls": False})["parallel_tool_calls"] is False
+    assert "parallel_tool_calls" not in k.sanitize_agent_request({**body, "parallel_tool_calls": True})
+    with pytest.raises(k.HTTPException, match="must be a boolean"):
+        k.sanitize_agent_request({**body, "parallel_tool_calls": "false"})
+    json_object = {"type": "json_object"}
+    assert k.sanitize_agent_request({**body, "response_format": json_object})["response_format"] == json_object
+    with pytest.raises(k.HTTPException, match="Unsupported or invalid native structured-output schema"):
+        k.sanitize_agent_request({**body, "response_format": {**json_object, "extra": True}})
+    with pytest.raises(k.HTTPException, match="Unsupported or invalid native structured-output schema"):
+        k.sanitize_agent_request({**body, "response_format": {"type": "json_schema", "json_schema": {"name": "answer"}}})
+    # Staged cognitive contracts still do not accept a strict format request.
+    with monkeypatch.context() as staged:
+        staged.setattr(k, "AGENTIC_MODE", True)
+        with pytest.raises(k.HTTPException, match="Strict structured output is not qualified"):
+            k.sanitize_agent_request({**body, "response_format": json_object})
+    assert k.sanitize_agent_request({**body, "response_format": {"type": "text"}})["messages"] == body["messages"]
+    chat, _ = compat._chat_body({"input": "Inspect", "parallel_tool_calls": False,
+                                 "text": {"format": {"type": "text"}}})
+    assert k.sanitize_agent_request(chat)["parallel_tool_calls"] is False
+    chat, _ = compat._chat_body({"input": "Inspect", "text": {"format": json_object}})
+    assert k.sanitize_agent_request(chat)["response_format"] == json_object
+    chat, _ = compat._chat_body({"input": "Inspect", "text": {"format": {
+        "type": "json_schema", "name": "answer", "schema": {"type": "object"}, "strict": True}}})
+    assert chat["response_format"]["json_schema"]["strict"] is True
+    assert k.sanitize_agent_request(chat)["response_format"] == chat["response_format"]
+    assert k.sanitize_agent_request({**body, "response_format": chat["response_format"]})["response_format"] == chat["response_format"]

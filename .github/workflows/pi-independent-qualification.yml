@@ -3,7 +3,7 @@ name: Independent Pi bridge qualification
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, experimental/inspector]
 
 permissions:
   contents: read

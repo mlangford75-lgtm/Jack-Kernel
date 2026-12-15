@@ -4,6 +4,8 @@ import sys
 import uuid
 from pathlib import Path
 
+import pytest
+
 SRC = Path(__file__).resolve().parents[1] / "jack_kernel.py"
 
 
@@ -213,3 +215,113 @@ def test_debugging_read_names_and_host_instruction_projection():
     assert k._runtime_activity_stage_number("coder_planner") == 0
     assert [k._runtime_activity_stage_number("deep_reasoning_" + stage)
             for stage in ("thesis", "antithesis", "synthesis")] == [1, 2, 3]
+
+
+def test_omni_debugger_without_inspection_tools_retains_report_only_contract():
+    k = load("code-debugging")
+    for catalog in (None, [], [
+        {"type": "function", "function": {"name": "write_file",
+                                           "parameters": {"type": "object"}}},
+    ]):
+        assert k._debugging_report_only_tool_surface(catalog, "auto") == ([], "none")
+    read = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
+    write = {"type": "function", "function": {"name": "write_file", "parameters": {"type": "object"}}}
+    kept, choice = k._debugging_report_only_tool_surface([read, write], "auto")
+    assert kept == [read]
+    assert choice == "auto"
+    synopsis = k._jack_kernel_message(k.STAGES["debug_pass_1"], {})
+    assert "Report-only" in synopsis
+    assert "External files and runtime behavior are unverified" in synopsis
+
+
+def test_omni_debugger_durable_commit_requires_completed_stage(tmp_path):
+    k = load("code-debugging")
+    report = tmp_path / "report.md"
+    run = k.DebuggingRunState(
+        run_id="test-debug-run", report_path=report, created_at="test",
+        initial_request="Review supplied code", intake_history=[],
+        summaries={0: "User-supplied evidence"}, intake_frozen=True,
+    )
+    report.write_text(k._debugging_render_report_through(run, 0), encoding="utf-8")
+    original = report.read_bytes()
+
+    def stage(reason, content, calls=None):
+        message = {"role": "assistant", "content": content}
+        if calls is not None:
+            message["tool_calls"] = calls
+        return {"choices": [{"finish_reason": reason, "message": message}]}
+
+    for reason in (None, "length", "content_filter", "cancelled", "unknown", "tool_calls"):
+        with pytest.raises(k.HTTPException, match="did not complete successfully"):
+            k._debugging_commit_pass_summary(run, 1, stage(reason, "Partial diagnosis"))
+        with pytest.raises(k.HTTPException, match="did not complete successfully"):
+            k._debugging_user_question_from_result(
+                stage(reason, k._DEBUGGING_USER_QUESTION_PREFIX + "Partial question?"))
+        assert run.summaries == {0: "User-supplied evidence"}
+        assert run.pending_summaries == {}
+        assert report.read_bytes() == original
+
+    # A completed pass remains eligible regardless of harmless format variance.
+    for number in range(1, k.DEBUGGING_PASS_COUNT + 1):
+        assert k._debugging_commit_pass_summary(
+            run, number, stage("eos", f"Diagnostic evidence {number}")) == f"Diagnostic evidence {number}"
+    prior_report = report.read_bytes()
+
+    for result in (
+        stage("length", "Partial final report"),
+        stage(None, "Unknown completion"),
+        stage("content_filter", "Filtered completion"),
+        stage("stop", "Proposal, not a completed report",
+              [{"id": "withheld", "function": {"name": "read", "arguments": "{}"}}]),
+    ):
+        with pytest.raises(k.HTTPException, match="did not complete successfully"):
+            k._debugging_commit_final_report(run, result)
+        assert not run.final_report_committed
+        assert run.pending_final_report == ""
+        assert run.final_report == ""
+        assert report.read_bytes() == prior_report
+
+    assert k._debugging_commit_final_report(run, stage("stop", "Final report")) == "Final report"
+    assert run.final_report_committed
+    assert "Diagnostic evidence 1" in report.read_text(encoding="utf-8")
+    assert "Final report" in report.read_text(encoding="utf-8")
+
+
+def test_omni_debugger_generation_ceiling_preserves_partial_report_without_reemission(monkeypatch):
+    import asyncio
+
+    async def check():
+        k = load("code-debugging")
+        kernel = k.KERNEL
+        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        calls = []
+
+        async def chat(**kwargs):
+            calls.append("nonstream")
+            return {"choices": [{"message": {"role": "assistant", "content": "Partial report"},
+                                 "finish_reason": "length"}]}
+
+        async def stream(**kwargs):
+            calls.append("stream")
+            yield {"choices": [{"delta": {"content": "Partial report"}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "length"}]}
+
+        monkeypatch.setattr(kernel.backend, "chat", chat)
+        monkeypatch.setattr(kernel.backend, "chat_stream", stream)
+        # Test conventional backend ceilings independently of optional extension.
+        monkeypatch.setattr(k, "_qualified_dynamic_reasoning_controls", lambda *args: None)
+        history = [{"role": "user", "content": "Completed diagnostic passes"}]
+        with pytest.raises(k.GenerationBudgetExceeded) as exc:
+            await kernel._run_stage(list(history), "", "debug_summary", dict(usage), append=False)
+        assert exc.value.public_content() == "Partial report\n\n" + k.MAX_OUTPUT
+        packets = []
+        with pytest.raises(k.GenerationBudgetExceeded) as exc:
+            async for packet in kernel._run_stage_streamed(
+                    list(history), "", "debug_summary", dict(usage), append=False):
+                packets.append(packet)
+        assert "".join(p["text"] for p in packets if p["kind"] == "content") == "Partial report"
+        assert not any(p["kind"] == "result" for p in packets)
+        assert exc.value.public_content() == k.MAX_OUTPUT
+        assert calls == ["nonstream", "stream"]
+
+    asyncio.run(check())

@@ -119,7 +119,7 @@ def kernel(mode, key):
                     "JACK_API_KEY": local_token, "JACK_REASONING_LEVEL": level,
                     "JACK_AGENTIC_PROFILE": profile, "JACK_CODER_PLANNER_PROFILE": planner,
                     "JACK_QWEN_CONTROL_SHAPE": "template_kwargs", "JACK_BACKEND_TIMEOUT_SECONDS": "100",
-                    "JACK_REASONING_BUDGET_TOKENS": "8192", "JACK_OUTPUT_BUDGET_TOKENS": "4096",
+                    "JACK_DYNAMIC_REASONING_DEFAULTS": "0", "JACK_DYNAMIC_REASONING_ROLLING": "0",
                     "JACK_CANARY_POLICY_JSON": json.dumps({"version": 1, "max_window": 4096,
                         "patterns": [{"id": "synthetic-live", "tier": "B", "value": synthetic}]}),
                     "JACK_PATH_POLICY_JSON": json.dumps({"version": 1, "workspace_root": str(path), "never_paths": []})})

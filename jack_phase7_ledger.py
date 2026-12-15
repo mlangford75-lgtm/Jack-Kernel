@@ -28,6 +28,7 @@ _CREDENTIAL_BOUNDARIES = frozenset(
         "orchestration_http_release",
         "orchestration_event_release",
         "tool_evidence_http_release",
+        "private_tool_proposal",
         "diagnostic_http_exception_release",
         "diagnostic_stream_exception_release",
         "diagnostic_log_release",

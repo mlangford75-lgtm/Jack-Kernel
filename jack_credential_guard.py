@@ -41,6 +41,7 @@ class CredentialClass(str, Enum):
     BACKEND_BASIC_WIRE = "BACKEND_BASIC_WIRE"
     BACKEND_AUTHORIZATION = "BACKEND_AUTHORIZATION"
     PI_CONTROL = "PI_CONTROL"
+    DURABLE_CHECKPOINT = "DURABLE_CHECKPOINT"
 
 
 _CREDENTIAL_IDS = {
@@ -51,6 +52,7 @@ _CREDENTIAL_IDS = {
     CredentialClass.BACKEND_BASIC_WIRE: "credential:backend-basic-wire",
     CredentialClass.BACKEND_AUTHORIZATION: "credential:backend-authorization",
     CredentialClass.PI_CONTROL: "credential:pi-control",
+    CredentialClass.DURABLE_CHECKPOINT: "credential:durable-checkpoint",
 }
 
 
@@ -128,6 +130,8 @@ class RuntimeCredentialPolicy:
     lane_id: str
     credentials: Tuple[ProtectedCredential, ...]
     protected_resources: Tuple[str, ...] = ()
+    # Explicit runtime-owned override; never selected from model/tool metadata.
+    pi_config_override: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.runtime_id, str) or not self.runtime_id:
@@ -138,6 +142,8 @@ class RuntimeCredentialPolicy:
             raise TypeError("credentials must be a tuple")
         if not isinstance(self.protected_resources, tuple):
             raise TypeError("protected_resources must be a tuple")
+        if not isinstance(self.pi_config_override, str):
+            raise TypeError("pi_config_override must be a string")
 
         ids = set()
         values = set()
@@ -361,7 +367,22 @@ def _logical_sources(jk: Any) -> Tuple[tuple, ...]:
                 source_kind="resolved_pi_control_token",
             )
 
+    durable_key = None
+    if getattr(cfg, "durable_tool_state_dir", ""):
+        loader = getattr(jk, "_durable_checkpoint_key", None)
+        if not callable(loader):
+            raise RuntimeError("Durable checkpoint credential source unavailable")
+        durable_key = _validated_secret(loader(), source_kind="durable_checkpoint_key")
+        if durable_key is None:
+            raise RuntimeError("Durable checkpoint credential unavailable")
+
     return (
+        (
+            CredentialClass.DURABLE_CHECKPOINT,
+            "durable_checkpoint_key",
+            durable_key,
+            frozenset(),
+        ),
         (
             CredentialClass.JACK_API,
             "CFG.api_key",
@@ -463,11 +484,15 @@ def build_runtime_credential_policy(jk: Any) -> RuntimeCredentialPolicy:
             )
         )
 
+    # Match Pi's path.resolve semantics without requiring the file to exist.
+    # Capture once with the other host-owned credential resources.
+    explicit_pi = os.getenv("JACK_PI_CONTROL_CONFIG", "").strip()
     return RuntimeCredentialPolicy(
         runtime_id=runtime_id,
         lane_id=lane_id,
         credentials=tuple(credentials),
         protected_resources=_credential_resource_paths(),
+        pi_config_override=os.path.abspath(explicit_pi) if explicit_pi else "",
     )
 
 
@@ -525,6 +550,84 @@ def merge_runtime_canary_policy(canary_policy: Any, credential_policy: RuntimeCr
         canaries=DeterministicCanarySet(combined, max_window=max_window),
         sensitivity_percent=sensitivity,
     )
+
+
+# Fixed, non-secret witness text representative of ordinary model work.
+# A match demonstrates a real collision with the current scanner, not an
+# estimate of entropy. This is deliberately not an exhaustive weak-key list.
+_CREDENTIAL_COLLISION_WITNESSES = (
+    "Jack Kernel Message: Continue using available evidence.",
+    "Connect to the local server at localhost.",
+    "The admin user manages administrator permissions.",
+    "The example password is password123.",
+    "Example numeric sequence: 1234567890.",
+    "The default username is root or user.",
+    'Content-Type: application/json',
+    '{"role":"assistant","content":"The task is complete."}',
+)
+
+
+# Actual string values in ordinary Chat Completions request structure.
+# RuntimeCredentialPolicy.find scans string VALUES, not object keys. These
+# are exact input-DLP witnesses, not extra output-fragment restrictions.
+# A configured secret equal to or contained in such a value can interrupt
+# otherwise legitimate inference before the backend receives any request.
+_MODEL_INPUT_PROTOCOL_VALUES = (
+    "system", "developer", "user", "assistant", "tool",
+    "function", "auto", "none", "required",
+    "object", "array", "string", "number", "integer", "boolean", "null",
+    "text", "image_url",
+)
+
+
+class CredentialSuitabilityError(RuntimeError):
+    """Host-generated, value-free diagnostic for a demonstrated collision."""
+
+
+def credential_collision_count(
+    effective_canary_policy: Any, credential_policy: RuntimeCredentialPolicy
+) -> int:
+    """Return the count of automatic credentials with demonstrated collisions.
+
+    Use the exact runtime matching semantics, including configured fragment
+    sensitivity on ordinary text and exact input-DLP on protocol values.
+    Never disclose the matching value, fragment, or witness.
+    Custom Canaries are outside this automatic-credential suitability check.
+    A zero count is not a certificate of entropy or general suitability.
+    """
+    from jack_evidence_guard import DeterministicCanarySet, RuntimeCanaryPolicy
+
+    if not isinstance(effective_canary_policy, RuntimeCanaryPolicy):
+        raise TypeError("effective_canary_policy must be a RuntimeCanaryPolicy")
+    if not isinstance(credential_policy, RuntimeCredentialPolicy):
+        raise TypeError("credential_policy must be a RuntimeCredentialPolicy")
+    if (effective_canary_policy.runtime_id != credential_policy.runtime_id
+            or effective_canary_policy.lane_id != credential_policy.lane_id):
+        raise RuntimeError("Credential suitability policy ownership mismatch")
+    patterns = {item.canary_id: item for item in effective_canary_policy.canaries._patterns}
+    count = 0
+    for credential in credential_policy.credentials:
+        pattern = patterns.get(credential.credential_id)
+        if pattern is None or pattern.value != credential.value:
+            raise RuntimeError("Credential suitability policy binding mismatch")
+        scanner = DeterministicCanarySet((pattern,))
+        if (any(scanner.find(witness) is not None for witness in _CREDENTIAL_COLLISION_WITNESSES)
+                or any(credential.value in value for value in _MODEL_INPUT_PROTOCOL_VALUES)):
+            count += 1
+    return count
+
+
+def require_credential_suitability(
+    effective_canary_policy: Any, credential_policy: RuntimeCredentialPolicy
+) -> None:
+    """Refuse an unusable secured configuration without reducing protection."""
+    if credential_collision_count(effective_canary_policy, credential_policy):
+        raise CredentialSuitabilityError(
+            "Credential configuration collides with ordinary model text or protocol "
+            "under active credential protection. Replace the affected configured credentials "
+            "with distinct high-entropy values at both ends of their authorized "
+            "route before starting Jack. Credential protection remains required."
+        )
 
 
 def _chat_completion_url(value: Any) -> bool:

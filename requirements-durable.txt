@@ -1,0 +1,2 @@
+# Optional authenticated encryption for explicitly configured durable tool state.
+cryptography==51.0.1

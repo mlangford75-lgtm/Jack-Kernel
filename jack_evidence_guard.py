@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 import json
 from dataclasses import dataclass, field
 from enum import Enum
@@ -2121,8 +2123,18 @@ def _install_private_tool_recovery_screen(jk: Any, canary_policy: RuntimeCanaryP
     def screen(calls: Any) -> bool:
         values = _private_tool_proposal_values(calls)
         match = _policy_match(credential_policy, values, boundary="private_tool_proposal",
-                              direction="model_bound")
+                              direction="caller_bound")
         if match is not None:
+            # The model-originated proposal is intercepted before tool release
+            # or private recovery. Record at the owning boundary exactly once.
+            ledger = getattr(jk, "_JACK_AUTHORITY_LEDGER", None)
+            if ledger is not None:
+                from jack_phase7_ledger import record_credential_match_failsoft
+                record_credential_match_failsoft(
+                    ledger, boundary=match.boundary, direction=match.direction,
+                    credential_id=match.credential_id, credential_class=match.credential_class,
+                    producer_code="phase7.private_tool_proposal",
+                )
             raise ProtectedCredentialInterrupt(match)
         match = _find_canary_in_evidence_value(canary_policy.canaries, values)
         if match is not None:
@@ -2253,6 +2265,7 @@ def install(
             canary_policy,
             credential_policy,
         )
+        credential_guard.require_credential_suitability(canary_policy, credential_policy)
 
     if canary_policy.canaries.short_match_count():
         import logging
@@ -2333,3 +2346,33 @@ def install(
     _install_recovery_provenance(jk)
     _install_tool_evidence_release(jk, canary_policy, credential_policy)
     _install_private_tool_recovery_screen(jk, canary_policy, credential_policy)
+
+@contextlib.asynccontextmanager
+async def nonstream_client_lifetime(request: Any):
+    """Own the ASGI disconnect receiver without moving inference to another task.
+
+    The route must consume the body before entering this scope. Cancelling the
+    owner leaves existing checkpoint settlement and context variables intact.
+    """
+    owner = asyncio.current_task()
+
+    async def watch_disconnect():
+        try:
+            while True:
+                message = await request.receive()
+                if message.get("type") == "http.disconnect":
+                    if owner is not None and not owner.done():
+                        owner.cancel()
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Nonstream disconnect receiver unavailable", exc_info=True)
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        yield
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)

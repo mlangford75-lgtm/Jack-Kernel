@@ -125,6 +125,147 @@ def test_shared_resume_preserves_legacy_shape_and_marks_reported_failures():
     assert failed["_jack_failure_carry_hops"] == 1
     assert failed["content"] == "actual output"
 
+    # Mixed batches are not chronological executions. A reported successful
+    # sibling resets the existing global streak regardless of return order;
+    # the failed sibling remains in the exact-operation advisory tracker.
+    import copy
+    from types import SimpleNamespace
+    from jack_tool_recovery import HARD_ATTEMPTS
+    calls = [
+        {"id": "failed-sibling", "function": {"name": "edit", "arguments": '{"path":"a.txt"}'}},
+        {"id": "successful-sibling", "function": {"name": "read", "arguments": '{"path":"b.txt"}'}},
+        {"id": "unknown-sibling", "function": {"name": "read", "arguments": '{"path":"c.txt"}'}},
+    ]
+    batch_state = SimpleNamespace(history=[{"role": "assistant", "tool_calls": calls}],
+        expected_tool_call_ids=tuple(call["id"] for call in calls),
+        stage_key="thesis", accepted_executor_context=None)
+    prior = kernel.ToolRecoveryState()
+    for index in range(HARD_ATTEMPTS - 1):
+        prior.fail("edit:a.txt", "failed", call_id="earlier-" + str(index))
+    returns = [
+        {"tool_call_id": "failed-sibling", "content": "failed", "_jack_tool_outcome": FAILED},
+        {"tool_call_id": "successful-sibling", "content": "read result", "_jack_tool_outcome": SUCCESS},
+        {"tool_call_id": "unknown-sibling", "content": "opaque", "_jack_tool_outcome": UNKNOWN},
+    ]
+    forward = copy.deepcopy(prior)
+    reverse = copy.deepcopy(prior)
+    kernel._tool_recovery_record_results(batch_state, returns, tracker=forward)
+    kernel._tool_recovery_record_results(batch_state, list(reversed(returns)), tracker=reverse)
+    assert forward == reverse
+    assert forward.consecutive_failures == 0 and not forward.exhausted
+    assert len(forward.operation_observations) == 1
+    assert next(iter(forward.operation_observations.values()))["failures"] == 1
+    assert forward.successful_calls[-1]["call_id"] == "successful-sibling"
+    before = copy.deepcopy(forward)
+    kernel._tool_recovery_record_results(batch_state, returns, tracker=forward)
+    assert forward == before
+    # An all-failure batch still counts failed attempts against the existing
+    # ceiling, without inventing the last chronological operation.
+    all_failed = copy.deepcopy(prior)
+    kernel._tool_recovery_record_results(batch_state, [
+        returns[0], {**returns[1], "_jack_tool_outcome": FAILED},
+        returns[2],
+        {"tool_call_id": "not-admitted", "content": "not admitted", "_jack_tool_outcome": FAILED},
+    ], tracker=all_failed)
+    assert all_failed.consecutive_failures == HARD_ATTEMPTS + 1
+    assert all_failed.exhausted and all_failed.same_operation_failures == 0
+    assert "not-admitted" not in all_failed.seen_tool_ids
+
+    # The shared working-history projection must preserve effect uncertainty
+    # even when a reported success resets the ordinary failure streak.
+    state = kernel.PendingToolResume(
+        resume_id="mixed-effects", stage_key="thesis",
+        history=[{"role": "user", "content": "Correct the source"},
+                 {"role": "assistant", "tool_calls": calls,
+                  "_jack_internal_tool_exchange": True}],
+        secondary_system="", usage={}, tools=None, tool_choice="auto",
+        expected_tool_call_ids=tuple(call["id"] for call in calls),
+        created_at=time.time(), tool_recovery=copy.deepcopy(prior),
+    )
+    recovery_token = kernel._TOOL_RECOVERY_STATE.set(None)
+    pending_token = kernel._TOOL_RECOVERY_PENDING.set(None)
+    try:
+        history = kernel.JackQwenKernel._pending_tool_resume_history(state, returns)
+        assert kernel._TOOL_RECOVERY_STATE.get().consecutive_failures == 0
+        assert "not proof that no changes occurred" in history[-1]["content"]
+        assert "Continue legitimate corrective work" in history[-1]["content"]
+        assert history[-1]["_jack_internal_tool_validation_rejection"] is True
+        assert state.history[0]["content"] == "Correct the source"
+        assert len(state.history) == 2
+        assert "not proof that no external effect occurred" in all_failed.host_report()
+        # Another failure in this task/stage is still recorded without
+        # growing the same general caution on each return.
+        repeat_state = copy.deepcopy(state)
+        repeat_state.history = history
+        repeat_state.tool_recovery = kernel.ToolRecoveryState()
+        repeat_history = kernel.JackQwenKernel._pending_tool_resume_history(repeat_state, returns)
+        assert sum(item.get("_jack_internal_failed_effect_advisory") == "thesis"
+                   for item in repeat_history) == 1
+        assert kernel._TOOL_RECOVERY_STATE.get().successful_calls[-1]["call_id"] == "successful-sibling"
+        # A failed observation of a positively classified read-only call
+        # does not require possible-mutation guidance.
+        read_state = copy.deepcopy(state)
+        read_state.tool_recovery = kernel.ToolRecoveryState()
+        read_state.expected_tool_call_ids = ("successful-sibling",)
+        read_history = kernel.JackQwenKernel._pending_tool_resume_history(
+            read_state, [{**returns[1], "_jack_tool_outcome": FAILED}])
+        assert not any("not proof that no changes occurred" in str(item.get("content"))
+                       for item in read_history)
+
+        # Repeated accepted non-failed evidence is advisory regardless of
+        # reported outcome or tool name. Exercise the actual shared history
+        # projection and checkpoint material, not a separate model call.
+        from jack_tool_recovery import SOFT_ATTEMPTS, STRONG_ATTEMPTS
+        from jack_phase10_dynamic_authority import _recovery_material
+        for status, name in ((SUCCESS, "read"), (UNKNOWN, "custom_inspect")):
+            tracker = kernel.ToolRecoveryState()
+            notices = []
+            for index in range(1, STRONG_ATTEMPTS + 2):
+                call_id = f"repeat-{status}-{index}"
+                call = {"id": call_id, "function": {
+                    "name": name, "arguments": '{"path":"same.txt"}'}}
+                probe = copy.deepcopy(read_state)
+                probe.expected_tool_call_ids = (call_id,)
+                probe.history = [
+                    {"role": "user", "content": "Inspect until ready"},
+                    {"role": "assistant", "tool_calls": [call],
+                     "_jack_internal_tool_exchange": True},
+                ]
+                probe.tool_recovery = tracker
+                result = {"role": "tool", "tool_call_id": call_id,
+                          "content": "unchanged", "_jack_tool_outcome": status}
+                projected = kernel.JackQwenKernel._pending_tool_resume_history(
+                    probe, [result])
+                current = kernel._TOOL_RECOVERY_STATE.get()
+                assert not current.exhausted and current.consecutive_failures == 0
+                assert result["content"] == projected[2]["content"]
+                assert len(probe.history) == 2
+                if len(projected) > 3:
+                    notices.append(index)
+                    assert "repeatedly returned the same evidence" in projected[-1]["content"]
+                    assert "Continue necessary inspection, polling" in projected[-1]["content"]
+                    assert projected[-1]["_jack_internal_tool_validation_rejection"] is True
+                assert _recovery_material(current)["unchanged_return_observations"]
+                # A duplicate return cannot add another observation.
+                snapshot = copy.deepcopy(current)
+                assert not kernel._tool_recovery_record_results(
+                    probe, [result], tracker=current)
+                assert current == snapshot
+                tracker = current
+            assert notices == [SOFT_ATTEMPTS, STRONG_ATTEMPTS]
+            # New evidence breaks the same-return count, not the task.
+            call_id = "changed-" + status
+            probe.history[-1]["tool_calls"][0]["id"] = call_id
+            probe.expected_tool_call_ids = (call_id,)
+            assert not kernel._tool_recovery_record_results(
+                probe, [{**result, "tool_call_id": call_id, "content": "changed"}],
+                tracker=tracker)
+            assert next(iter(tracker.unchanged_return_observations.values()))["count"] == 1
+            assert not tracker.exhausted
+    finally:
+        kernel._TOOL_RECOVERY_PENDING.reset(pending_token)
+        kernel._TOOL_RECOVERY_STATE.reset(recovery_token)
+
 
 def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     from pathlib import Path
@@ -141,3 +282,53 @@ def test_pi_forwards_explicit_host_outcomes_without_parsing_error_text():
     import re
     assert re.search(r"return\s*\{\s*\.\.\.message,\s*is_error:\s*true\s*[,}]", source)
     assert 'return { ...message, is_error: false }' in source
+
+
+def test_admitted_legacy_goal_failure_counts_and_guides_without_guessing(monkeypatch, tmp_path):
+    import time
+    from test_agentic_coder_planner_executor import load
+    k = load(monkeypatch, tmp_path, profile="balanced", reasoning_level="inspector")
+    k._bind_runtime_path_policy()
+    exact = "cannot update goal because this thread has no goal"
+    tracker = k.ToolRecoveryState()
+    async def run():
+        for index in range(1, 26):
+            call_id = "goal-failure-" + str(index)
+            call = {"id": call_id, "type": "function", "function": {
+                "name": "update_goal", "arguments": '{"status":"complete"}'}}
+            state = k.PendingToolResume(
+                resume_id="goal-resume-" + str(index), stage_key="extended_initial",
+                history=[{"role": "user", "content": "Create a clock"},
+                         {"role": "assistant", "content": "", "tool_calls": [call],
+                          "_jack_internal_tool_exchange": True}],
+                secondary_system="", usage={}, tools=[{"type": "function", "function": {
+                    "name": "update_goal", "parameters": {"type": "object"}}}],
+                tool_choice="auto", expected_tool_call_ids=(call_id,),
+                created_at=time.time(), debugging_run_id=None, tool_recovery=tracker,
+            )
+            k.KERNEL._pending_authority.register(state)
+            k.KERNEL._pending_tool_resumes[call_id] = state
+            try:
+                selected = await k.KERNEL._consume_pending_tool_resume([
+                    {"role": "tool", "tool_call_id": call_id, "content": exact}])
+                assert selected[1][0]["_jack_tool_outcome"] == k.TOOL_FAILED
+                assert selected[1][0]["content"] == exact
+                if index == 25:
+                    import pytest
+                    with pytest.raises(k.ToolRecoveryExhausted) as err:
+                        k.JackQwenKernel._pending_tool_resume_history(*selected)
+                    assert err.value.state.consecutive_failures == 25
+                else:
+                    history = k.JackQwenKernel._pending_tool_resume_history(*selected)
+                    if index in (1, 2):
+                        assert "Goal update failed because no goal exists" in history[-1]["content"]
+                        assert "non-executing deliverable" in history[-1]["content"]
+                    assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == index
+                    # Simulate the next checkpoint, not a mutation of this one.
+                    current = k._TOOL_RECOVERY_STATE.get()
+                    tracker.__dict__.update(current.__dict__)
+            finally:
+                await k.KERNEL._retire_pending_tool_resume(state)
+        assert not k._known_legacy_tool_failure({"function": {"name": "read"}}, exact)
+        assert not k._known_legacy_tool_failure({"function": {"name": "update_goal"}}, "Quoted documentation: " + exact)
+    asyncio.run(run())

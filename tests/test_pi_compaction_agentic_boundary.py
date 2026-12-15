@@ -5,6 +5,7 @@ production-code modification. Pi's compactionSummary is converted to a
 user-role message containing the documented <summary> wrapper.
 """
 import asyncio
+import copy
 import importlib.util
 import json
 import sys
@@ -147,3 +148,162 @@ def test_compaction_discards_all_historical_r2_and_preserves_memory(monkeypatch)
     assert projected[6]["content"] == "recent A"
     assert projected[5]["content"] == MEMORY_PREFIX + "recent M"
     assert projected[6]["content"] == "recent A"
+
+
+
+@pytest.mark.parametrize("flash", [False, True])
+def test_k8_real_commit_and_next_turn_boundary(monkeypatch, tmp_path, flash):
+    k = load(monkeypatch)
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    monkeypatch.setattr(k, "AGENTIC_FLASH_MODE", flash)
+    monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
+    from test_tool_history_retirement import exchange, DATA, replay
+    current = exchange("read-current", DATA)
+    history = [{"role": "user", "content": "original request"}]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    answer = "Verified output:\\n" + DATA
+    frozen = k.append_extended_candidate_response(history, {"content": answer})
+    record = k._agentic_forensic_turn(history)
+    if flash:
+        result = asyncio.run(k.KERNEL._complete_flash_stage1(history, {}, frozen))
+        visible = result.content
+    else:
+        k._agentic_forensic_start_stage2(history)
+        result = asyncio.run(k.KERNEL._complete_commit(history, "", {}, frozen, "distilled memory"))
+        visible = k._format_agentic_completed_response(result.frozen_xml, result.frozen_answer,
+                                                        turn_id=record.turn_id)
+    assert k._agentic_forensic_journal().get(record.turn_id)["retirement_manifest"]
+    active = [{"role": "user", "content": "original request"}, *replay(current)]
+    assert any(m.get("role") == "tool" for m in k.compact_incoming_history(active))
+    incoming = active + [{"role": "assistant", "content": visible},
+                         {"role": "user", "content": "next request"}]
+    original = copy.deepcopy(incoming)
+    projected = k.compact_incoming_history(incoming)
+    assert incoming == original
+    assert not any(m.get("role") == "tool" for m in projected)
+    if flash:
+        assert any("Jack host-recorded historical tool evidence" in m.get("content", "")
+                   for m in projected)
+    else:
+        assert any("Jack Tool History - Host-Recorded Receipt" in m.get("content", "")
+                   for m in projected)
+        assert not any("Jack host-recorded historical tool evidence" in m.get("content", "")
+                       for m in projected)
+    assert any(m.get("content") == answer for m in projected)
+    assert projected[-1]["content"] == "next request"
+
+
+
+def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch, tmp_path):
+    from test_tool_history_retirement import exchange, DATA, replay
+    from dataclasses import replace
+    monkeypatch.setenv("JACK_API_KEY", "test-archive-owner-key")
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    k = load(monkeypatch)
+    monkeypatch.setattr(k, "CFG", replace(k.CFG, forensic_archive_mode="stage",
+                                         forensic_archive_dir=str(tmp_path / "forensic")))
+    monkeypatch.setattr(k, "_recovery_tool_effect", lambda *a, **kw: "READ")
+    user = {"role": "user", "content": "Inspect the original source."}
+    current = exchange("archive-read", DATA)
+    current[0]["tool_calls"][0]["function"]["name"] = "web_search"
+    history = [dict(user)]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    msg = {"content": "The source was inspected."}
+    msg["_jack_agentic_stage1_forensic_snapshot"] = k._capture_agentic_stage1_forensic_snapshot(history, msg)
+    frozen = k.append_extended_candidate_response(history, msg)
+    owner = k._agentic_forensic_turn(history)
+    k._agentic_forensic_start_stage2(history)
+    original_archive = k._archive_agentic_stage1_forensic_async
+    archive_observations = []
+
+    async def inspect_commit_before_archive(h, answer, memory, **kwargs):
+        record = k._agentic_forensic_journal().get(owner.turn_id)
+        ledger = k._agentic_forensic_journal().ledger(owner.turn_id)
+        assert record["status"] == "complete"
+        assert k._k8_retirement.uses_archive(record["retirement_manifest"])
+        assert not ledger["evidence_ref"]
+        closing = k._format_agentic_completed_response(memory, answer, turn_id=owner.turn_id)
+        premature = [user, *replay(current), {"role": "assistant", "content": closing},
+                     {"role": "user", "content": "next"}]
+        assert any(item.get("role") == "tool" and item.get("content") == DATA
+                   for item in k.compact_incoming_history(premature, allow_off_context=True))
+        archive_observations.append(kwargs.get("k8_commit"))
+        return await original_archive(h, answer, memory, **kwargs)
+
+    monkeypatch.setattr(k, "_archive_agentic_stage1_forensic_async", inspect_commit_before_archive)
+    result = asyncio.run(k.KERNEL._complete_commit(history, "", {}, frozen, "Distilled findings."))
+    assert archive_observations == [True]
+    visible = k._format_agentic_completed_response(
+        result.frozen_xml, result.frozen_answer, turn_id=owner.turn_id)
+    record = k._agentic_forensic_journal().get(owner.turn_id)
+    ledger = k._agentic_forensic_journal().ledger(owner.turn_id)
+    assert record["status"] == "complete"
+    assert k._k8_retirement.uses_archive(record["retirement_manifest"])
+    archive = Path(ledger["evidence_ref"])
+    assert archive.is_file()
+    assert len(list((tmp_path / "forensic").rglob("*_stage1.json"))) == 1
+    closing = {"role": "assistant", "content": visible}
+    incoming = [user, *replay(current), closing, {"role": "user", "content": "next"}]
+    unqualified = k.compact_incoming_history(incoming)
+    assert any(item.get("role") == "tool" and item.get("content") == DATA for item in unqualified)
+    compact = k.compact_incoming_history(incoming, allow_off_context=True)
+    assert not any(item.get("role") == "tool" for item in compact)
+    assert any("jack_recall_evidence" in item.get("content", "") for item in compact)
+    result_hash = k._sha256_text(DATA)
+    recovered = k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
+    assert recovered["result"] == DATA and recovered["generation_authority"] is False
+    with pytest.raises(k.HTTPException):
+        k._k8_recover_committed_archive([{"role": "user", "content": "wrong task"}, closing],
+                                        "archive-read", result_hash)
+    with pytest.raises(k.HTTPException):
+        k._k8_recover_committed_archive([user, closing], "archive-read", "0" * 64)
+    # A missing or tampered existing archive restores original caller evidence.
+    archive.write_text("{}", encoding="utf-8")
+    fallback = k.compact_incoming_history(incoming, allow_off_context=True)
+    assert any(item.get("role") == "tool" and item.get("content") == DATA for item in fallback)
+    with pytest.raises(k.HTTPException):
+        k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
+
+
+def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch, tmp_path):
+    k = load(monkeypatch)
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    from test_tool_history_retirement import exchange, replay
+    current = []
+    for ident, name, args, content, effect, outcome in [
+        ("list", "ls", '{"path":"."}', "bitcoin.txt", "READ", "SUCCESS"),
+        ("write", "write", '{"path":"bitcoin.txt","content":"Bitcoin summary"}',
+         "Successfully wrote bitcoin.txt", "MUTATION", "SUCCESS"),
+        ("read", "read", '{"path":"bitcoin.txt"}', "Bitcoin summary", "READ", "SUCCESS"),
+        ("shell", "bash", '{"command":"ls -a ."}', ".\\n..\\nbitcoin.txt", "READ", "SUCCESS"),
+        ("external", "web_search", '{"query":"unique"}', "Unique external observation", "READ", "SUCCESS"),
+        ("failed", "read", '{"path":"missing.txt"}', "not found", "READ", "FAILED"),
+    ]:
+        group = exchange(ident, content, args=args, effect=effect, status=outcome)
+        group[0]["tool_calls"][0]["function"]["name"] = name
+        current.extend(group)
+    history = [{"role": "user", "content": "Create and inspect a Bitcoin summary."}]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    answer = k.append_extended_candidate_response(history, {"content": "Created and checked bitcoin.txt."})
+    owner = k._agentic_forensic_turn(history)
+    k._agentic_forensic_start_stage2(history)
+    result = asyncio.run(k.KERNEL._complete_commit(
+        history, "", {}, answer, "Listed workspace, wrote and verified bitcoin.txt."))
+    visible = k._format_agentic_completed_response(result.frozen_xml, result.frozen_answer,
+                                                    turn_id=owner.turn_id)
+    incoming = [{"role": "user", "content": "Create and inspect a Bitcoin summary."},
+                *replay(current), {"role": "assistant", "content": visible},
+                {"role": "user", "content": "next"}]
+    before = copy.deepcopy(incoming)
+    projected = k.compact_incoming_history(incoming)
+    assert incoming == before
+    assert [m["tool_call_id"] for m in projected if m.get("role") == "tool"] == ["external", "failed"]
+    assert any("Jack Tool History - Host-Recorded Receipt" in m.get("content", "") for m in projected)
+    assert not any("Jack host-recorded historical tool evidence" in m.get("content", "") for m in projected)
+    changed = copy.deepcopy(incoming)
+    changed[2]["content"] = "changed replay"
+    assert any(m.get("role") == "tool" and m.get("tool_call_id") == "list"
+               for m in k.compact_incoming_history(changed))

@@ -31,7 +31,11 @@ class ForensicConflict(RuntimeError):
 class AgenticForensicJournal:
     """Persistent SQLite transition journal; records cannot synthesize model content."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, *, runtime_id=None, lane_id=None):
+        if (runtime_id is None) != (lane_id is None):
+            raise ValueError("forensic owner requires both runtime and lane")
+        self.runtime_id = runtime_id
+        self.lane_id = lane_id
         configured = path or os.environ.get("JACK_AGENTIC_FORENSIC_DB")
         self.path = Path(configured).expanduser() if configured else (
             Path.home() / ".jack_kernel" / "agentic_forensic.sqlite3"
@@ -58,6 +62,13 @@ class AgenticForensicJournal:
                 updated REAL NOT NULL
                 )"""
             )
+            # Upgrade in place without losing historical fingerprints or evidence.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
+            for column in ("runtime_id", "lane_id"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE turns ADD COLUMN {column} TEXT")
+            if "retirement_manifest" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN retirement_manifest TEXT")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,9 +135,12 @@ class AgenticForensicJournal:
         finally:
             db.close()
 
-    @staticmethod
-    def _get(db, key):
-        return db.execute("SELECT * FROM turns WHERE turn_id=?", (key,)).fetchone()
+    def _get(self, db, key):
+        """Active transitions require the runtime/lane that minted the turn."""
+        return db.execute(
+            "SELECT * FROM turns WHERE turn_id=? AND runtime_id IS ? AND lane_id IS ?",
+            (key, self.runtime_id, self.lane_id),
+        ).fetchone()
 
     @staticmethod
     def _utc_now():
@@ -140,7 +154,7 @@ class AgenticForensicJournal:
         )
         # The ledger mirrors committed journal transitions in the SAME SQLite
         # transaction, so a crash cannot report a status from another stage.
-        terminal = status in {"complete", "stage1_failed", "memory_failed"}
+        terminal = status in {"complete", "stage1_failed", "memory_failed", "incomplete_handoff"}
         db.execute(
             "UPDATE turn_ledger SET status=?,completed_utc="
             "CASE WHEN ? THEN COALESCE(completed_utc,?) ELSE completed_utc END "
@@ -178,11 +192,14 @@ class AgenticForensicJournal:
                     )
                     self._event(db, turn_id, a1_attempt, "stage1_active")
                 return
+            self._check(db.execute("SELECT 1 FROM turns WHERE turn_id=?", (turn_id,)).fetchone() is None,
+                        "forensic turn belongs to another runtime or lane")
             now = time.time()
             db.execute(
                 "INSERT INTO turns(turn_id,request_sha256,stage1_attempt,status,"
-                "created,updated) VALUES(?,?,?,?,?,?)",
-                (turn_id, request_hash, a1_attempt, "stage1_active", now, now),
+                "created,updated,runtime_id,lane_id) VALUES(?,?,?,?,?,?,?,?)",
+                (turn_id, request_hash, a1_attempt, "stage1_active", now, now,
+                 self.runtime_id, self.lane_id),
             )
             # BEGIN IMMEDIATE serializes allocations even across processes.
             # Caller hints may group ordinal labels, never authorize evidence,
@@ -219,7 +236,11 @@ class AgenticForensicJournal:
                 )
                 self._event(db, turn_id, a1_attempt, "awaiting_tool")
 
-    def freeze(self, turn_id, a1_attempt, answer):
+    def freeze(self, turn_id, a1_attempt, answer, *, before_publish=None):
+        """Validate the owned attempt, then persist eligible answer evidence
+        before committing the fingerprint. The other store is not an
+        execution grant: restart still requires this journal's frozen row.
+        """
         self._check(isinstance(answer, str) and bool(answer.strip()),
                     "Stage 1 has no completed answer")
         fingerprint = sha256(answer)
@@ -232,9 +253,13 @@ class AgenticForensicJournal:
             if old["status"] == "stage1_frozen":
                 self._check(old["a1_sha256"] == fingerprint,
                             "frozen Stage-1 answer cannot be replaced")
+                if before_publish is not None:
+                    before_publish()
                 return fingerprint
             self._check(old["status"] in ("stage1_active", "awaiting_tool"),
                         "Stage 1 cannot freeze in current state")
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='stage1_frozen',a1_sha256=?,updated=? "
                 "WHERE turn_id=?", (fingerprint, time.time(), turn_id),
@@ -265,7 +290,8 @@ class AgenticForensicJournal:
             )
             self._event(db, turn_id, a2_attempt, "stage2_active", answer_hash)
 
-    def commit(self, turn_id, a2_attempt, answer, memory, receipt):
+    def commit(self, turn_id, a2_attempt, answer, memory, receipt, *, before_publish=None,
+               retirement_manifest=None):
         self._check(isinstance(memory, str) and bool(memory.strip()),
                     "cannot commit an empty Agentic Memory")
         a1_hash = sha256(answer)
@@ -278,16 +304,19 @@ class AgenticForensicJournal:
                 and old["a1_sha256"] == a1_hash,
                 "memory does not belong to frozen Stage-1 attempt",
             )
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
-                "wire_sha256=?,memory_chars=?,receipt_chars=?,answer_chars=?,updated=? "
-                "WHERE turn_id=?",
+                "wire_sha256=?,memory_chars=?,receipt_chars=?,answer_chars=?,updated=?,"
+                "retirement_manifest=? WHERE turn_id=?",
                 (sha256(memory), sha256(receipt), sha256(wire), len(memory),
-                 len(receipt), len(answer), time.time(), turn_id),
+                 len(receipt), len(answer), time.time(), retirement_manifest, turn_id),
             )
             self._event(db, turn_id, a2_attempt, "complete", sha256(memory))
 
-    def commit_flash(self, turn_id, stage1_attempt, answer, wire):
+    def commit_flash(self, turn_id, stage1_attempt, answer, wire, *, before_publish=None,
+                     retirement_manifest=None):
         """Commit Flash directly from a frozen Stage 1, without a Stage 2 attempt.
 
         The caller-visible wire includes a host-generated trailing Work ID; only
@@ -308,12 +337,14 @@ class AgenticForensicJournal:
                 and old["a1_sha256"] == a1_hash,
                 "Flash direct commit does not own the frozen Stage-1 answer",
             )
+            if before_publish is not None:
+                before_publish()
             db.execute(
                 "UPDATE turns SET status='complete',memory_sha256=?,tool_sha256=?,"
-                "wire_sha256=?,memory_chars=0,receipt_chars=0,answer_chars=?,updated=? "
-                "WHERE turn_id=?",
+                "wire_sha256=?,memory_chars=0,receipt_chars=0,answer_chars=?,updated=?,"
+                "retirement_manifest=? WHERE turn_id=?",
                 (sha256(""), sha256(""), sha256(wire), len(answer),
-                 time.time(), turn_id),
+                 time.time(), retirement_manifest, turn_id),
             )
             self._event(db, turn_id, stage1_attempt, "complete", a1_hash)
 
@@ -321,7 +352,7 @@ class AgenticForensicJournal:
         with self._write() as db:
             old = self._get(db, turn_id)
             if old is None or old["status"] in (
-                "complete", "stage1_failed", "memory_failed",
+                "complete", "stage1_failed", "memory_failed", "incomplete_handoff",
             ):
                 return
             if old["status"] in ("stage1_active", "awaiting_tool"):
@@ -340,11 +371,50 @@ class AgenticForensicJournal:
             )
             self._event(db, turn_id, attempt, state)
 
+    def commit_incomplete_handoff(self, turn_id, attempt, request_hash, wire, host_report,
+                                  *, before_publish=None):
+        """Bind exact incomplete text to its failed owned attempt, not to success.
+        The journal stores fingerprints, never raw handoff or tool contents.
+        """
+        self._check(isinstance(wire, str) and bool(wire.strip())
+                    and isinstance(host_report, str) and wire.startswith(host_report),
+                    "invalid incomplete handoff")
+        fingerprint = sha256(wire)
+        with self._write() as db:
+            old = self._get(db, turn_id)
+            self._check(old is not None
+                        and old["status"] in {"stage1_failed", "memory_failed"}
+                        and old["request_sha256"] == request_hash
+                        and attempt == (old["stage2_attempt"] or old["stage1_attempt"]),
+                        "incomplete handoff requires its failed owned attempt")
+            if before_publish is not None:
+                before_publish()
+            db.execute(
+                "UPDATE turns SET status='incomplete_handoff',wire_sha256=?,tool_sha256=?,"
+                "receipt_chars=?,answer_chars=?,updated=? WHERE turn_id=?",
+                (fingerprint, sha256(host_report), len(host_report), len(wire),
+                 time.time(), turn_id),
+            )
+            self._event(db, turn_id, attempt, "incomplete_handoff", fingerprint)
+
+    def match_incomplete_handoff(self, request_hash, wire_hash):
+        """Exact unambiguous replay, scoped to the runtime/lane that minted H."""
+        with self._read() as db:
+            rows = db.execute(
+                "SELECT * FROM turns WHERE request_sha256=? AND wire_sha256=? "
+                "AND status='incomplete_handoff' AND runtime_id IS ? AND lane_id IS ? LIMIT 2",
+                (request_hash, wire_hash, self.runtime_id, self.lane_id),
+            ).fetchall()
+            return dict(rows[0]) if len(rows) == 1 else None
+
     def ledger(self, turn_id):
         """Host-only turn number, timestamps and evidence reference."""
         with self._read() as db:
             row = db.execute(
-                "SELECT * FROM turn_ledger WHERE turn_id=?", (turn_id,)
+                "SELECT turn_ledger.* FROM turn_ledger JOIN turns USING(turn_id) "
+                "WHERE turn_id=? AND (turns.status='complete' OR "
+                "(turns.runtime_id IS ? AND turns.lane_id IS ?))",
+                (turn_id, self.runtime_id, self.lane_id)
             ).fetchone()
             return dict(row) if row is not None else None
 
@@ -381,7 +451,11 @@ class AgenticForensicJournal:
 
     def get(self, turn_id):
         with self._read() as db:
-            obj = self._get(db, turn_id)
+            # Completed fingerprints support exact caller replay after a restart;
+            # no other owner can inspect or modify an active transaction.
+            obj = db.execute("SELECT * FROM turns WHERE turn_id=? AND "
+                             "(status='complete' OR (runtime_id IS ? AND lane_id IS ?))",
+                             (turn_id, self.runtime_id, self.lane_id)).fetchone()
             return dict(obj) if obj is not None else None
 
     def match_visible(self, request_hash, wire_hash):
@@ -415,8 +489,10 @@ class AgenticForensicJournal:
     def events(self, turn_id):
         with self._read() as db:
             return [dict(x) for x in db.execute(
-                "SELECT * FROM events WHERE turn_id=? ORDER BY seq",
-                (turn_id,),
+                "SELECT events.* FROM events JOIN turns USING(turn_id) "
+                "WHERE turn_id=? AND (turns.status='complete' OR "
+                "(turns.runtime_id IS ? AND turns.lane_id IS ?)) ORDER BY seq",
+                (turn_id, self.runtime_id, self.lane_id),
             )]
 
     def retry_stage1(self, turn_id, request_hash, new_attempt):

@@ -56,9 +56,9 @@ def history():
     ]
 
 
-@pytest.mark.parametrize("profile", ("flash",))
+@pytest.mark.parametrize("profile", ("flash", "balanced"))
 @pytest.mark.parametrize("stream", (False,))
-def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
+def test_all_profiles_receive_only_frozen_native_reasoning(
     monkeypatch, tmp_path, profile, stream,
 ):
     k = load(monkeypatch, tmp_path, profile=profile)
@@ -112,7 +112,11 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
     payload = seen[0]
     wire_messages = payload["messages"]
     assert [m["role"] for m in wire_messages] == ["system", "user"]
+    # The memory-only directive is authoritative; the operational synopsis
+    # is not repeated in this tools-off stage.
+    assert not k.STAGES["extended_reflection"].allow_tools
     assert wire_messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
+    assert not wire_messages[0]["content"].startswith("Jack Kernel Message:")
     assert k.AGENTIC_SOURCE_ONLY_WORKING_STATE
     assert k.AGENTIC_STAGE2_WITHHOLD_A1
     assert k.AGENTIC_STAGE2_FROZEN_CONVERSATION
@@ -126,7 +130,9 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
     assert REQUEST not in wire
     assert ANSWER not in wire
     assert (REASONING in wire) is (profile != "flash")
-    assert RESULT in wire
+    assert RESULT not in wire
+    assert ARGS not in wire
+    assert "call-a1" not in wire
     if profile == "balanced":
         assert payload["chat_template_kwargs"]["enable_thinking"] is False
         assert k.AGENTIC_36_STAGE2_PROMPT == k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
@@ -139,23 +145,16 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
     assert "native_reasoning" not in capsule
     assert "tool_records" not in capsule
     events = capsule["events"]
-    expected_types = (
-        ["issued_calls", "returned_result"] if profile == "flash"
-        else ["reasoning_segment", "issued_calls", "returned_result", "reasoning_segment"]
-    )
+    expected_types = [] if profile == "flash" else ["reasoning_segment", "reasoning_segment"]
     assert [event["type"] for event in events] == expected_types
     if profile != "flash":
         phase = "initial"
         assert events[0] == {"type": "reasoning_segment", "phase": phase, "content": REASONING}
-        assert events[3] == {
+        assert events[1] == {
             "type": "reasoning_segment",
             "phase": phase,
             "content": "Tool returned success; actual artifact correctness remains unverified.",
         }
-    issued, returned = (events[0], events[1]) if profile == "flash" else (events[1], events[2])
-    assert issued["calls"][0]["function"]["arguments"] == ARGS
-    assert returned["call_id"] == "call-a1"
-    assert returned["content"] == RESULT
     assert k.AGENTIC_36_STAGE2_PROMPT == (
         k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
         if profile in {"balanced", "thorough", "translated"} else k._AGENTIC_SOURCE_ONLY_WORKING_STATE_DIRECTIVE
@@ -178,8 +177,8 @@ def test_all_profiles_receive_only_frozen_reasoning_and_complete_tool_evidence(
         assert k.STAGES["extended_reflection"].thinking is (profile in {"thorough", "translated"})
 
 
-@pytest.mark.parametrize("profile", ("flash",))
-def test_chronological_source_preserves_interleaved_reasoning_tools_and_review(
+@pytest.mark.parametrize("profile", ("flash", "balanced"))
+def test_chronological_source_preserves_reasoning_across_tools_and_review(
     monkeypatch, tmp_path, profile,
 ):
     k = load(monkeypatch, tmp_path, profile=profile)
@@ -204,15 +203,9 @@ def test_chronological_source_preserves_interleaved_reasoning_tools_and_review(
     events = k._agentic_stage2_chronological_source(h)
     assert h == saved
     if profile == "flash":
-        assert [e["type"] for e in events] == [
-            "issued_calls", "returned_result", "issued_calls", "returned_result"
-        ]
+        assert events == []
     else:
-        assert [e["type"] for e in events] == [
-            "reasoning_segment", "issued_calls", "returned_result",
-            "reasoning_segment", "issued_calls", "returned_result",
-            "reasoning_segment"
-        ]
+        assert [e["type"] for e in events] == ["reasoning_segment"] * 3
         # Translated uses Thorough chronology with its extension marked as translation.
         expected_phases = (
             ["initial", "initial", "translation"] if profile == "translated"
@@ -224,9 +217,8 @@ def test_chronological_source_preserves_interleaved_reasoning_tools_and_review(
             "Observed first result; changing approach.",
             "Verified second action after review.",
         ]
-    assert [e["call_id"] for e in events if e["type"] == "returned_result"] == [
-        "call-1", "call-2"
-    ]
+    assert all(e["type"] == "reasoning_segment" for e in events)
+    assert "call-1" not in json.dumps(events) and "call-2" not in json.dumps(events)
     assert REQUEST not in json.dumps(events)
     assert ANSWER not in json.dumps(events)
 

@@ -117,6 +117,7 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
                 {"choices": [{"delta": {"reasoning_content": "think"}}]},
                 {"choices": [{"delta": {"content": "OK"}}]},
                 {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "shell_command", "arguments": "{}"}}]}}]},
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
                 {"usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}, "choices": []},
             ]:
                 yield ("data: " + json.dumps(obj) + "\n\n").encode()
@@ -141,7 +142,18 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
 
     events = asyncio.run(collect())
     kinds = [event["type"] for event in events]
-    assert "response.reasoning_summary_text.delta" in kinds
+    assert kinds.index("response.reasoning_summary_part.added") < kinds.index("response.reasoning_summary_text.delta") < kinds.index("response.reasoning_summary_text.done") < kinds.index("response.reasoning_summary_part.done")
+    added = next(e for e in events if e["type"] == "response.reasoning_summary_part.added")
+    done = next(e for e in events if e["type"] == "response.reasoning_summary_part.done")
+    assert added["item_id"] == done["item_id"]
+    assert added["summary_index"] == done["summary_index"] == 0
+    assert added["part"] == {"type": "summary_text", "text": ""}
+    assert done["part"] == {"type": "summary_text", "text": "think"}
+    assert "response.reasoning_text.delta" not in kinds
+    assert "".join(e["delta"] for e in events if e["type"] == "response.reasoning_summary_text.delta") == "think"
+    reasoning_item = next(item for item in events[-1]["response"]["output"] if item["type"] == "reasoning")
+    assert reasoning_item["summary"] == [{"type": "summary_text", "text": "think"}]
+    assert reasoning_item["content"] == []
     assert "response.output_text.delta" in kinds
     assert kinds[-1] == "response.completed"
     completed = events[-1]["response"]
@@ -158,6 +170,7 @@ def test_stream_item_index_stays_with_item(fields):
         for field in fields + fields:
             payload = {"choices": [{"delta": {field: "sample"}}]}
             yield ("data: " + json.dumps(payload) + "\n\n").encode()
+        yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
 
     async def cleanup(_):
         pass
@@ -193,7 +206,7 @@ def test_responses_stream_settles_agentic_turn_on_success_and_failure():
             active.set("owned-turn")
             if fail:
                 raise HTTPException(status_code=502, detail="synthetic")
-            yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\\n\\n'
+            yield b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
 
         jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"),
                              KERNEL=SimpleNamespace(stream=stream), AGENTIC_MODE=True,
@@ -209,8 +222,8 @@ def test_responses_stream_settles_agentic_turn_on_success_and_failure():
 
 
 
-@pytest.mark.parametrize("call_id", [None])
-@pytest.mark.parametrize("kind", ["function_call_output"])
+@pytest.mark.parametrize("call_id", [None, ""])
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
 def test_unlinked_historical_output_is_preserved_without_claiming_execution(call_id, kind):
     diagnostics = {}
     text = "useful historical fixture output\nsecond line"
@@ -223,11 +236,40 @@ def test_unlinked_historical_output_is_preserved_without_claiming_execution(call
     }, diagnostics=diagnostics)
     assert messages[0]["content"] == "original task"
     assert messages[-1]["content"] == "continue"
-    assert messages[1]["role"] == "assistant"
-    assert "identity and execution unverified" in messages[1]["content"]
-    assert messages[1]["content"].endswith(text)
-    assert "tool_call_id" not in messages[1]
+    # Preserve identity absence until the Kernel authenticates the task
+    # frontier. An assistant message here could silently restart an old task.
+    assert messages[1] == {"role": "tool", "content": text}
     assert diagnostics == {"unlinked_tool_output": 1}
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_responses_tool_output_retains_safe_siblings_and_reports_opaque_parts(linked):
+    blocks = [
+        {"type": "input_text", "text": "before"},
+        {"type": "unknown", "payload": "opaque-private-data"},
+        {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        {"type": "input_image", "file_id": "unresolved-private-file"},
+        {"type": "output_text", "text": "after"},
+    ]
+    item = {"type": "function_call_output", "id": "item-not-call",
+            "output": {"body": blocks}, "is_error": True}
+    if linked:
+        item["call_id"] = "known-call"
+    original = json.dumps(item)
+    diagnostics = {}
+    message = compat._messages({"input": [item]}, diagnostics=diagnostics)[0]
+    assert message["role"] == "tool" and message["tool_outcome"] == "FAILED"
+    assert ("tool_call_id" in message) is linked
+    assert diagnostics == ({} if linked else {"unlinked_tool_output": 1})
+    content = message["content"]
+    assert content[0]["text"].startswith("before")
+    assert "Unsupported tool output part" in content[0]["text"]
+    assert content[1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    assert "Unsupported tool output part" in content[2]["text"]
+    assert content[2]["text"].endswith("after")
+    assert "opaque-private-data" not in str(message)
+    assert "unresolved-private-file" not in str(message)
+    assert json.dumps(item) == original
 
 
 def test_opaque_history_limitations_are_reported_without_injecting_payloads():
@@ -437,3 +479,203 @@ def test_shell_guidance_does_not_invent_login_parameter():
     assert function["parameters"] == shell["parameters"]
     assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in function["description"]
     assert "Set login to false." not in function["description"]
+
+
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_audit_linked_multimodal_output(kind, wrapped):
+    blocks = [
+        {"type": "input_text", "text": "before"},
+        {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ==", "detail": "high"}},
+        {"type": "output_text", "text": "after"},
+    ]
+    output = {"body": blocks} if wrapped else blocks
+    original = json.dumps(output)
+    messages = compat._messages({"input": [{"type": kind, "call_id": "image-call", "output": output}]})
+    assert messages == [{"role": "tool", "tool_call_id": "image-call", "content": [
+        {"type": "text", "text": "before"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ==", "detail": "high"}},
+        {"type": "text", "text": "after"},
+    ]}]
+    assert json.dumps(output) == original
+
+
+@pytest.mark.parametrize("namespace", ["mcp__jack_inspector", "jack_inspector"])
+def test_managed_inspector_namespace_round_trip(namespace):
+    operations = ("list_directory", "find_files", "read_file", "search_file", "file_metadata")
+    schema = {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"], "additionalProperties": False}
+    body = {
+        "input": "List the workspace",
+        "tools": [
+            {"type": "function", "name": "get_goal", "parameters": {"type": "object"}},
+            {"type": "namespace", "name": namespace, "tools": [
+                {"type": "function", "name": name, "parameters": schema}
+                for name in operations
+            ]},
+            {"type": "namespace", "name": "mcp__node_repl", "tools": [
+                {"type": "function", "name": "js", "parameters": {"type": "object"}}
+            ]},
+        ],
+    }
+    chat, kinds = compat._chat_body(body, managed_inspector=True)
+    assert [item["function"]["name"] for item in chat["tools"]] == [
+        "get_goal", *["mcp__jack_inspector__" + name for name in operations]]
+    assert chat["tools"][1]["function"]["parameters"] == schema
+    alias = "mcp__jack_inspector__list_directory"
+    call = {"id": "call-native", "function": {"name": alias, "arguments": '{"path":"C:\\\\Workspace"}'}}
+    item = compat._tool_item(call, kinds)
+    assert item["namespace"] == namespace and item["name"] == "list_directory"
+    assert item["call_id"] == call["id"] and item["arguments"] == call["function"]["arguments"]
+    chat2, _ = compat._chat_body({**body, "input": [
+        item, {"type": "function_call_output", "call_id": "call-native", "output": "[]"}
+    ]}, managed_inspector=True)
+    assert chat2["messages"][0]["tool_calls"][0]["function"] == call["function"]
+    assert chat2["messages"][1]["tool_call_id"] == call["id"]
+    normal, _ = compat._chat_body(body)
+    assert [item["function"]["name"] for item in normal["tools"]] == ["get_goal"]
+    forced, _ = compat._chat_body({**body, "tool_choice": {
+        "type": "function", "name": "list_directory", "namespace": namespace}},
+        managed_inspector=True)
+    assert forced["tool_choice"] == "required"
+    assert [item["function"]["name"] for item in forced["tools"]] == [alias]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_managed_inspector_namespace_collision_fails_closed(reverse):
+    schema = {"type": "object"}
+    definitions = [
+        {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+            {"type": "function", "name": "list_directory", "parameters": schema}]},
+        {"type": "function", "name": "mcp__jack_inspector__list_directory", "parameters": schema},
+    ]
+    if reverse:
+        definitions.reverse()
+    with pytest.raises(HTTPException, match="Ambiguous Inspector tool identity"):
+        compat._chat_body({"tools": definitions}, managed_inspector=True)
+
+
+def test_managed_inspector_missing_or_deferred_catalog_not_invented():
+    diagnostics = {}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+            {"type": "function", "name": "list_directory", "parameters": {"type": "object"},
+             "defer_loading": True},
+            {"type": "function", "name": "write_file", "parameters": {"type": "object"}},
+            {"type": "function", "name": "read_file"},
+        ]},
+    ]}, managed_inspector=True, diagnostics=diagnostics)
+    assert not kinds and "tools" not in chat
+    assert diagnostics["inspector_catalog_missing"] == 1
+
+
+def test_responses_reasoning_display_requests_do_not_change_jack_inference():
+    body = {"input": "Inspect the workspace", "stream": True}
+    baseline = compat._chat_body(body)
+    for effort in ("none", "low", "high", "xhigh"):
+        assert compat._chat_body({**body, "reasoning": {"effort": effort, "summary": "detailed"},
+                                  "max_output_tokens": 1, "temperature": 0.0}) == baseline
+
+
+def test_nonstream_reasoning_projection_preserves_committed_content():
+    from types import SimpleNamespace
+    committed = "distilled memory\n\n[Jack Tool History - Host-Recorded Receipt]\nreceipt\n\nFrozen answer\n\n[Agentic Turn ID: 1234567890123456789012]"
+    result = SimpleNamespace(reasoning_content="stage one and stage two", content=committed, tool_calls=[], usage={}, finish_reason="stop")
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
+    response = compat._nonstream(jk, result, {})
+    assert response["output_text"] == committed
+    assert response["output"][0]["summary"] == [{"type": "summary_text", "text": result.reasoning_content}]
+    assert response["output"][0]["content"] == []
+    assert response["output"][1]["content"][0]["text"] == committed
+
+
+def test_responses_explicit_executor_outcomes_preserved_but_transport_status_is_neutral():
+    import jack_responses_compat as compat
+    for kind in ("function_call_output", "custom_tool_call_output"):
+        def result(**fields):
+            return compat._messages({"input": [{"type": kind, "call_id": "bound",
+                "output": "ordinary text", **fields}]})[0]
+        assert result(is_error=True)["tool_outcome"] == "FAILED"
+        assert result(success=True)["tool_outcome"] == "SUCCESS"
+        assert result(exit_code=1)["tool_outcome"] == "FAILED"
+        assert "tool_outcome" not in result(status="completed")
+        assert "tool_outcome" not in result(output={"content": "error", "is_error": True})
+
+
+@pytest.mark.parametrize("mode", ["auto", "required"])
+def test_allowed_tools_narrows_existing_responses_catalog(mode):
+    chat, kinds = compat._chat_body({
+        "input": "inspect",
+        "tools": [
+            {"type": "function", "name": "read", "parameters": {"type": "object"}},
+            {"type": "custom", "name": "edit"},
+        ],
+        "tool_choice": {"type": "allowed_tools", "mode": mode,
+                        "tools": [{"type": "function", "name": "read"}]},
+    })
+    assert kinds == {"read": "function", "edit": "custom"}
+    assert chat["tool_choice"] == mode
+    assert [tool["function"]["name"] for tool in chat["tools"]] == ["read"]
+
+
+@pytest.mark.parametrize("selectors", [
+    [{"type": "function", "name": "missing"}],
+    [{"type": "custom", "name": "read"}],
+    [{"type": "function", "name": "read", "namespace": "untrusted"}],
+    [{"type": "web_search"}],
+    [],
+])
+def test_required_allowed_tools_rejects_unavailable_or_empty_selection(selectors):
+    with pytest.raises(HTTPException) as exc:
+        compat._chat_body({
+            "input": "inspect",
+            "tools": [{"type": "function", "name": "read", "parameters": {"type": "object"}}],
+            "tool_choice": {"type": "allowed_tools", "mode": "required", "tools": selectors},
+        })
+    assert exc.value.status_code == 400
+
+
+def test_empty_auto_allowed_tools_does_not_restore_unrestricted_catalog():
+    chat, _ = compat._chat_body({
+        "input": "answer without tools",
+        "tools": [{"type": "function", "name": "read", "parameters": {"type": "object"}}],
+        "tool_choice": {"type": "allowed_tools", "mode": "auto", "tools": []},
+    })
+    assert chat["tools"] == []
+    assert chat["tool_choice"] == "none"
+
+@pytest.mark.parametrize("reason,status,detail", [
+    ("length", "incomplete", "max_output_tokens"),
+    ("content_filter", "incomplete", "content_filter"),
+    ("unknown", "failed", None),
+    (None, "failed", None),
+])
+def test_omni_responses_preserves_partial_output_without_false_success(reason, status, detail):
+    from types import SimpleNamespace
+    proposal = {"id": "not-admitted", "function": {"name": "read", "arguments": "{}"}}
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
+    partial = "Safe partial work"
+    result = SimpleNamespace(reasoning_content="", content=partial, tool_calls=[proposal],
+                             usage={}, finish_reason=reason)
+    plain = compat._nonstream(jk, result, {})
+    async def source(_):
+        yield ("data: " + json.dumps({"choices": [{"delta": {"content": partial,
+                    "tool_calls": [{"index": 0, **proposal}]}, "finish_reason": reason}]})
+               + "\n\n").encode()
+        yield b"data: [DONE]\n\n"
+    jk.KERNEL = SimpleNamespace(stream=source)
+    async def run():
+        return [json.loads(line[6:]) async for chunk in compat._stream(jk, {}, {})
+                for line in chunk.decode().splitlines() if line.startswith("data: ")]
+    events = asyncio.run(run())
+    assert events[-1]["type"] == "response." + status
+    assert not any(event["type"] == "response.completed" for event in events)
+    for value in (plain, events[-1]["response"]):
+        assert value["status"] == status
+        assert value["output_text"] == partial
+        assert value["incomplete_details"] == ({"reason": detail} if detail else None)
+        assert not any(item["type"] in {"function_call", "custom_tool_call"} for item in value["output"])
+        assert "not-admitted" not in json.dumps(value)
+        assert value["output"][0]["status"] == "incomplete"

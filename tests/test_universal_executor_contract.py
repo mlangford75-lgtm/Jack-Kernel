@@ -323,9 +323,9 @@ def test_replay_guard_uses_explicit_failure_in_legacy_receipts_and_live_exchange
     assert not kernel._recovery_repeats_completed_mutation([user, assistant, result], [fresh])
 
 
-@pytest.mark.parametrize("older_outcome,latest_outcome,latest_name,valid_owner,expected", [("SUCCESS", "SUCCESS", "write", True, False)])
+@pytest.mark.parametrize("older_outcome,latest_outcome,latest_name,valid_owner,expected", [("SUCCESS", "SUCCESS", "write", True, True)])
 @pytest.mark.parametrize("compact", [False])
-def test_recovery_frontier_requires_authenticated_successful_mutation(
+def test_recovery_boundary_is_not_reconciled_by_unrelated_reported_success(
         monkeypatch, older_outcome, latest_outcome, latest_name, valid_owner, expected, compact):
     import copy
     from types import SimpleNamespace
@@ -356,6 +356,17 @@ def test_recovery_frontier_requires_authenticated_successful_mutation(
         if latest_name == "write":
             assert kernel._recovery_repeats_completed_mutation(
                 history, [dict(latest, id="fresh-latest")], stage_key=stage)
+            # An actual interruption boundary, not the later reported
+            # success, distinguishes new work from interrupted work.
+            bounded = [*prior[:-1], {"role": "user",
+                "content": "Host recovery advisory",
+                "_jack_internal_tool_validation_rejection": True,
+                "_jack_internal_abrupt_inference_recovery": stage},
+                checkpoint, accepted]
+            assert kernel._recovery_repeats_completed_mutation(
+                bounded, [dict(old, id="fresh-old")], stage_key=stage)
+            assert not kernel._recovery_repeats_completed_mutation(
+                bounded, [dict(latest, id="fresh-latest")], stage_key=stage)
     finally:
         kernel._TOOL_RECOVERY_PENDING.reset(token)
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -11,9 +12,11 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from jack_tool_outcomes import reported_tool_outcome, UNKNOWN as TOOL_UNKNOWN
 from jack_evidence_guard import (
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
     merge_tool_argument_fragment, tool_argument_text,
+    nonstream_client_lifetime,
 )
 
 
@@ -54,12 +57,17 @@ def _message_content(value: Any) -> Any:
         if typ in {"input_text", "output_text", "text"}:
             text_buf.append(str(item.get("text") or ""))
         elif typ in {"input_image", "image_url"}:
-            url = item.get("image_url") or item.get("url")
-            if url:
+            image = item.get("image_url") or item.get("url")
+            url = image.get("url") if isinstance(image, dict) else image
+            if isinstance(url, str) and url:
                 if text_buf:
                     blocks.append({"type": "text", "text": "".join(text_buf)})
                     text_buf = []
-                blocks.append({"type": "image_url", "image_url": {"url": str(url)}})
+                image_url = {"url": url}
+                detail = image.get("detail") if isinstance(image, dict) else item.get("detail")
+                if isinstance(detail, str):
+                    image_url["detail"] = detail
+                blocks.append({"type": "image_url", "image_url": image_url})
     if text_buf:
         blocks.append({"type": "text", "text": "".join(text_buf)})
     if blocks and all(x.get("type") == "text" for x in blocks):
@@ -67,8 +75,58 @@ def _message_content(value: Any) -> Any:
     return blocks or ""
 
 
+def _tool_output_content(value: Any) -> Any:
+    """Keep supported image evidence and preserve text-only output semantics."""
+    if isinstance(value, dict):
+        for key in ("body", "content"):
+            if key in value:
+                return _tool_output_content(value[key])
+    if isinstance(value, list):
+        # Preserve safe siblings without guessing at opaque content or
+        # reflecting its payload. Keep the established text-only join.
+        parts = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+                continue
+            if isinstance(item, dict):
+                typ = item.get("type")
+                if typ in ("input_text", "output_text", "text") and isinstance(item.get("text"), str):
+                    parts.append(item)
+                    continue
+                if typ in ("input_image", "image_url"):
+                    image = item.get("image_url") or item.get("url")
+                    url = image.get("url") if isinstance(image, dict) else image
+                    if isinstance(url, str) and url:
+                        parts.append(item)
+                        continue
+            parts.append({"type": "text", "text":
+                          "[Unsupported tool output part; source not interpreted.]"})
+        projected = _message_content(parts)
+        if isinstance(projected, list):
+            return projected
+        return _text(parts)
+    return _text(value)
+
+
+# Only this startup-bound local service gains namespace compatibility here.
+# Do not promote an arbitrary namespace (including REPL or hosted services)
+# into previously unsupported local execution authority.
+_INSPECTOR_NAMESPACES = frozenset({"mcp__jack_inspector", "jack_inspector"})
+_INSPECTOR_OPERATIONS = frozenset({"list_directory", "find_files", "read_file", "search_file", "file_metadata"})
+_INSPECTOR_PREFIX = "mcp__jack_inspector__"
+
+
+def _inspector_namespace_alias(namespace: Any, name: Any) -> Optional[str]:
+    if (isinstance(namespace, str) and namespace in _INSPECTOR_NAMESPACES
+            and isinstance(name, str) and name in _INSPECTOR_OPERATIONS):
+        return _INSPECTOR_PREFIX + name
+    return None
+
+
 def _tools(
     value: Any, *, workspace_locked: bool = False,
+    managed_inspector: bool = False, diagnostics: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
@@ -78,6 +136,35 @@ def _tools(
         if not isinstance(tool, dict):
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
+        if typ == "namespace":
+            if diagnostics is not None:
+                diagnostics["namespace_definitions"] = diagnostics.get("namespace_definitions", 0) + 1
+            members = tool.get("tools")
+            if not (managed_inspector and name in _INSPECTOR_NAMESPACES and isinstance(members, list)):
+                continue
+            for member in members:
+                if not isinstance(member, dict) or member.get("type") != "function":
+                    continue
+                alias = _inspector_namespace_alias(name, member.get("name"))
+                params = member.get("parameters")
+                # Do not invent a schema or load tools that the native client
+                # has marked deferred. Only direct, advertised functions.
+                if alias is None or not isinstance(params, dict) or member.get("defer_loading") is True:
+                    continue
+                if alias in kinds:
+                    raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
+                out.append({"type": "function", "function": {
+                    "name": alias, "description": str(member.get("description") or ""),
+                    "parameters": params,
+                }})
+                # Request-local reversible mapping, never a model-supplied
+                # namespace or an implicit tool grant.
+                kinds[alias] = "namespace:" + name
+                if diagnostics is not None:
+                    diagnostics["inspector_namespace_functions"] = diagnostics.get("inspector_namespace_functions", 0) + 1
+            continue
+        if managed_inspector and name.startswith(_INSPECTOR_PREFIX) and name in kinds:
+            raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
         description = str(tool.get("description") or "")
         # Operational assistance is descriptive only, never execution authority.
         # Do not infer a shell from Jack's host or invent native tools.
@@ -151,6 +238,7 @@ def _tools(
 
 def _messages(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
+    managed_inspector: bool = False,
 ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if body.get("instructions"):
@@ -191,28 +279,36 @@ def _messages(
         elif typ in {"function_call", "custom_tool_call"}:
             call_id = str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}")
             name = str(item.get("name") or "")
+            if managed_inspector and typ == "function_call":
+                alias = _inspector_namespace_alias(item.get("namespace"), name)
+                if alias is not None:
+                    name = alias
             args = item.get("arguments", "{}") if typ == "function_call" else json.dumps({"input": str(item.get("input") or "")}, separators=(",", ":"))
             if not isinstance(args, str):
                 args = json.dumps(args, separators=(",", ":"))
             pending.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": args}})
         elif typ in {"function_call_output", "custom_tool_call_output"}:
             flush()
-            # A Responses item ID is not a tool call ID. Preserve unlinked
-            # text as explicitly unverified historical data, not as a tool
-            # result, a new user request, or proof of execution. The existing
-            # Kernel admission and content screening still apply.
+            # A Responses item ID is not a tool call ID. Preserve the
+            # reported result role even if identity is unavailable. Only the
+            # Kernel may distinguish a trailing unbound continuation (which
+            # must not restart an old task) from inert historical data before
+            # a genuinely new user request. No fabricated ID or authority.
             call_id = item.get("call_id")
+            result = {"role": "tool", "content": _tool_output_content(item.get("output"))}
             if isinstance(call_id, str) and call_id.strip():
-                out.append({"role": "tool", "tool_call_id": call_id, "content": _text(item.get("output"))})
+                result["tool_call_id"] = call_id
             else:
                 note("unlinked_tool_output")
-                output = _text(item.get("output"))
-                if output:
-                    out.append({
-                        "role": "assistant",
-                        "content": "[Unlinked historical tool output; identity and execution unverified]\n"
-                                   + output,
-                    })
+            # Transport status is not executor success, including for
+            # unlinked historical results.
+            fields = ("is_error", "isError", "success", "tool_outcome",
+                      "error", "exit_code", "exitCode", "details")
+            signals = {key: item[key] for key in fields if key in item}
+            outcome = reported_tool_outcome(signals)
+            if outcome != TOOL_UNKNOWN:
+                result["tool_outcome"] = outcome
+            out.append(result)
         elif typ == "reasoning":
             # External/opaque reasoning is not re-injected; Jack owns reasoning state.
             continue
@@ -237,17 +333,68 @@ def _choice(value: Any) -> Any:
 def _chat_body(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
     workspace_locked: bool = False,
+    managed_inspector: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked)
+    tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked,
+                          managed_inspector=managed_inspector, diagnostics=diagnostics)
+    if managed_inspector and diagnostics is not None:
+        if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
+            diagnostics["inspector_catalog_missing"] = 1
     chat: Dict[str, Any] = {
-        "messages": _messages(body, diagnostics=diagnostics),
+        "messages": _messages(body, diagnostics=diagnostics, managed_inspector=managed_inspector),
         "stream": bool(body.get("stream", False)),
     }
     if diagnostics is not None and body.get("previous_response_id"):
         diagnostics["previous_response_id_unresolved"] = 1
     if body.get("model") is not None:
         chat["model"] = body["model"]  # virtual only; sanitize_agent_request removes authority.
+    # Preserve caller presentation and scheduling constraints across APIs.
+    # Kernel admission owns supported-format decisions and executable release.
+    if "parallel_tool_calls" in body:
+        chat["parallel_tool_calls"] = body["parallel_tool_calls"]
+    text_options = body.get("text")
+    if isinstance(text_options, dict) and "format" in text_options:
+        fmt = text_options["format"]
+        if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+            chat["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {key: value for key, value in fmt.items() if key != "type"},
+            }
+        else:
+            chat["response_format"] = fmt
     requested_choice = body.get("tool_choice", "auto")
+    # A caller's restricted catalog is an additional constraint, not an
+    # authority grant. Resolve identities only against the already translated
+    # request-local catalog; the kernel still applies its own admission policy.
+    if isinstance(requested_choice, dict) and requested_choice.get("type") == "allowed_tools":
+        mode = requested_choice.get("mode")
+        selectors = requested_choice.get("tools")
+        if mode not in ("auto", "required") or not isinstance(selectors, list):
+            raise HTTPException(status_code=400, detail="Invalid Responses allowed_tools restriction")
+        names = set()
+        for selector in selectors:
+            if not isinstance(selector, dict):
+                raise HTTPException(status_code=400, detail="Invalid Responses allowed_tools selector")
+            kind, name = selector.get("type"), selector.get("name")
+            if kind not in ("function", "custom") or not isinstance(name, str) or not name:
+                raise HTTPException(status_code=400, detail="Unsupported Responses allowed_tools selector")
+            if "namespace" in selector:
+                namespace = selector["namespace"]
+                alias = _inspector_namespace_alias(namespace, name) if managed_inspector and kind == "function" else None
+                if alias is None:
+                    raise HTTPException(status_code=400, detail="Unsupported Responses allowed_tools namespace")
+                name, kind = alias, "namespace:" + namespace
+            if kinds.get(name) != kind or sum(
+                (tool.get("function") or {}).get("name") == name for tool in tools
+            ) != 1:
+                raise HTTPException(status_code=400, detail="Responses allowed_tools selector is ambiguous or unavailable")
+            names.add(name)
+        selected = [tool for tool in tools if (tool.get("function") or {}).get("name") in names]
+        if mode == "required" and not selected:
+            raise HTTPException(status_code=400, detail="Responses required allowed_tools needs an available tool")
+        chat["tools"] = selected
+        chat["tool_choice"] = mode if selected else "none"
+        return chat, kinds
     if not tools and requested_choice not in (None, "auto", "none"):
         raise HTTPException(
             status_code=400,
@@ -261,7 +408,13 @@ def _chat_body(
         ):
             requested_type = str(requested_choice["type"])
             requested_name = str(requested_choice["name"])
-            if kinds.get(requested_name) != requested_type:
+            expected_kind = requested_type
+            if managed_inspector and requested_type == "function":
+                namespace = requested_choice.get("namespace")
+                alias = _inspector_namespace_alias(namespace, requested_name)
+                if alias is not None:
+                    requested_name, expected_kind = alias, "namespace:" + namespace
+            if kinds.get(requested_name) != expected_kind:
                 raise HTTPException(status_code=400, detail="Responses named tool_choice does not match an available tool")
             selected = [
                 tool for tool in tools
@@ -301,7 +454,16 @@ def _tool_item(call: Dict[str, Any], kinds: Dict[str, str]) -> Dict[str, Any]:
         except Exception:
             pass
         return {"id": f"ctc_{uuid.uuid4().hex}", "type": "custom_tool_call", "call_id": call_id, "name": name, "input": raw, "status": "completed"}
-    return {"id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "call_id": call_id, "name": name, "arguments": args, "status": "completed"}
+    item = {"id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "call_id": call_id, "name": name, "arguments": args, "status": "completed"}
+    kind = kinds.get(name, "")
+    if kind.startswith("namespace:"):
+        namespace = kind.removeprefix("namespace:")
+        operation = name.removeprefix(_INSPECTOR_PREFIX)
+        if _inspector_namespace_alias(namespace, operation) != name:
+            raise HTTPException(status_code=502, detail="Invalid Inspector namespace projection")
+        item["namespace"] = namespace
+        item["name"] = operation
+    return item
 
 
 def _sse(kind: str, data: Dict[str, Any]) -> bytes:
@@ -340,6 +502,22 @@ def _terminal_loop_notice(jk: Any, exc: Exception) -> Optional[str]:
     return None
 
 
+def _response_terminal(reason: Any, has_calls: bool) -> tuple[str, Any, Any]:
+    """Map the kernel's terminal disposition, not the presence of text."""
+    if (reason == "stop" and not has_calls) or (reason == "tool_calls" and has_calls):
+        return "completed", None, None
+    if reason in ("length", "max_tokens", "max_output_tokens"):
+        return "incomplete", {"reason": "max_output_tokens"}, None
+    if reason == "content_filter":
+        return "incomplete", {"reason": "content_filter"}, None
+    if reason == "operational_incomplete":
+        return "failed", None, {"code": "jack_incomplete_task", "message": "Jack task incomplete"}
+    return "failed", None, {
+        "code": "jack_response_terminal_unavailable",
+        "message": "Jack response did not reach a valid terminal state",
+    }
+
+
 async def _stream(
     jk: Any,
     chat: Dict[str, Any],
@@ -355,6 +533,9 @@ async def _stream(
         msg_id, rs_id = f"msg_{uuid.uuid4().hex}", f"rs_{uuid.uuid4().hex}"
         visible: List[str] = []; reasoning: List[str] = []; tool_acc: Dict[int, Dict[str, Any]] = {}; usage = None
         msg_index = rs_index = None
+        terminal_reason = None
+        conflicting_terminal = False
+        operational_error = None
         tool_identities: Dict[int, Optional[str]] = {}
         try:
             if executor_context is None:
@@ -371,17 +552,26 @@ async def _stream(
                         if isinstance(obj.get("usage"), dict): usage = obj["usage"]
                         choices = obj.get("choices")
                         if not isinstance(choices, list) or not choices: continue
-                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                        choice = choices[0]
+                        if not isinstance(choice, dict): continue
+                        reason = choice.get("finish_reason")
+                        if reason is not None:
+                            if terminal_reason is not None and terminal_reason != reason:
+                                conflicting_terminal = True
+                            terminal_reason = reason
+                        delta = choice.get("delta")
                         if not isinstance(delta, dict): continue
                         _, r = native_reasoning_delta(delta)
                         if r:
                             if rs_index is None:
                                 rs_index = int(msg_index is not None)
                                 yield _sse("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
+                                yield _sse("response.reasoning_summary_part.added", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": ""}})
                             r = str(r); reasoning.append(r)
-                            # Codex consumes reasoning_summary_text.delta as live reasoning telemetry.
+                            # Project each reasoning fragment once through the
+                            # Responses summary channel, not both summary and raw
+                            # channels. Jack owns the original reasoning and A1/M.
                             yield _sse("response.reasoning_summary_text.delta", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "delta": r})
-                            yield _sse("response.reasoning_text.delta", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "delta": r})
                         c = delta.get("content")
                         if c:
                             if msg_index is None:
@@ -412,19 +602,44 @@ async def _stream(
                     security[1] if security is not None else type(exc).__name__)
             notice = _terminal_loop_notice(jk, exc) if security is None else None
             if notice is not None:
-                # Same terminal operational disposition as Chat Completions.
-                # The transport completes an explicit incomplete-task notice;
-                # the interrupted cognition and pending tool calls do not.
+                # Preserve the explicit incomplete-task notice and safe text,
+                # without certifying completion or releasing pending proposals.
+                terminal_reason = "operational_incomplete"
                 tool_acc.clear()
-                if msg_index is None:
-                    msg_index = int(rs_index is not None)
-                    yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
-                notice = "\n\n" + notice
-                visible.append(notice)
-                yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+                # A strict document's content must remain byte-exact. Carry
+                # operational guidance in the terminal error instead of prose.
+                if chat.get("response_format") or getattr(exc, "structured", False):
+                    operational_error = {"code": "jack_incomplete_task", "message": notice}
+                else:
+                    if msg_index is None:
+                        msg_index = int(rs_index is not None)
+                        yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                    notice = "\n\n" + notice
+                    visible.append(notice)
+                    yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+            elif security is None and any(
+                    isinstance(cls, type) and isinstance(exc, cls)
+                    for cls in (getattr(jk, "StructuredOutputIncomplete", None),
+                                getattr(jk, "BackendStreamInterrupted", None))):
+                # These are host-classified operational failures. Retain only
+                # already emitted content, not exception payloads or proposals.
+                terminal_reason = "operational_incomplete"
+                tool_acc.clear()
+                operational_error = {
+                    "code": "jack_incomplete_task",
+                    "message": "Jack response incomplete; no successful output contract was established",
+                }
             else:
                 code = security[1] if security is not None else "jack_responses_stream_error"
                 message = security[2] if security is not None else "Jack Responses stream failed"
+                continuation_error = getattr(jk, "TaskContinuationUnavailable", None)
+                if (security is None and isinstance(continuation_error, type)
+                        and isinstance(exc, continuation_error)):
+                    code, message = "jack_task_continuation", exc.public_notice()
+                budget_error = getattr(jk, "GenerationBudgetExceeded", None)
+                if (security is None and isinstance(budget_error, type)
+                        and isinstance(exc, budget_error) and exc.admission_blocked):
+                    code, message = "jack_context_admission", exc.message
                 if isinstance(exc, HTTPException):
                     detail = exc.detail
                     if (
@@ -442,16 +657,24 @@ async def _stream(
                           "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
                 yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
 
+        status, incomplete, error = _response_terminal(
+            None if conflicting_terminal else terminal_reason, bool(tool_acc))
+        if operational_error is not None:
+            status, incomplete, error = "failed", None, operational_error
+        if status != "completed":
+            tool_acc.clear()
+        item_status = "completed" if status == "completed" else "incomplete"
         output: List[Dict[str, Any]] = []; oi = 0
         completed_items = {}
         if rs_index is not None:
             text = "".join(reasoning)
-            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [{"type": "reasoning_text", "text": text}], "status": "completed"}
+            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [], "status": item_status}
             completed_items[rs_index] = item
             yield _sse("response.reasoning_summary_text.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "text": text})
+            yield _sse("response.reasoning_summary_part.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": text}})
         if msg_index is not None:
             text = "".join(visible)
-            item = {"id": msg_id, "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": text, "annotations": []}]}
+            item = {"id": msg_id, "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": text, "annotations": []}]}
             completed_items[msg_index] = item
         for oi, item in sorted(completed_items.items()):
             output.append(item)
@@ -460,10 +683,13 @@ async def _stream(
         for idx in sorted(tool_acc):
             item = _tool_item(tool_acc[idx], kinds); output.append(item)
             yield _sse("response.output_item.done", {"output_index": oi, "item": item}); oi += 1
-        completed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "completed",
-                     "error": None, "incomplete_details": None, "model": jk.CFG.virtual_model, "output": output,
-                     "output_text": "".join(visible), "usage": _usage(usage), "metadata": {}}
-        yield _sse("response.completed", {"response": completed})
+        final = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": status,
+                 "error": error, "incomplete_details": incomplete, "model": jk.CFG.virtual_model, "output": output,
+                 "output_text": "".join(visible), "usage": _usage(usage), "metadata": {}}
+        payload = {"response": final}
+        if error is not None:
+            payload["error"] = error
+        yield _sse("response." + status, payload)
     finally:
         if getattr(jk, "AGENTIC_MODE", False):
             jk._AGENTIC_ACTIVE_TURN.set(None)
@@ -473,38 +699,23 @@ def _nonstream(jk: Any, result: Any, kinds: Dict[str, str]) -> Dict[str, Any]:
     output: List[Dict[str, Any]] = []; now = int(time.time())
     reasoning = str(getattr(result, "reasoning_content", "") or "")
     content = str(getattr(result, "content", "") or "")
+    calls = getattr(result, "tool_calls", None) or []
+    status, incomplete, error = _response_terminal(
+        getattr(result, "finish_reason", None), bool(calls))
+    item_status = "completed" if status == "completed" else "incomplete"
     if reasoning:
-        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [{"type": "reasoning_text", "text": reasoning}], "status": "completed"})
+        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [], "status": item_status})
     if content:
-        output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": content, "annotations": []}]})
-    for call in getattr(result, "tool_calls", None) or []:
+        output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": content, "annotations": []}]})
+    for call in calls if status == "completed" else []:
         if isinstance(call, dict): output.append(_tool_item(call, kinds))
-    return {"id": f"resp_jack_{uuid.uuid4().hex}", "object": "response", "created_at": now, "completed_at": now, "status": "completed",
-            "error": None, "incomplete_details": None, "model": jk.CFG.virtual_model, "output": output, "output_text": content,
+    return {"id": f"resp_jack_{uuid.uuid4().hex}", "object": "response", "created_at": now, "completed_at": now, "status": status,
+            "error": error, "incomplete_details": incomplete, "model": jk.CFG.virtual_model, "output": output, "output_text": content,
             "usage": _usage(getattr(result, "usage", None)), "metadata": {}}
 
 
 _CALLER_SYSTEM_STAGE_DELIMITER = "\n\n--- JACK RUNTIME STAGE CONTRACT ---\n"
 _CALLER_SYSTEM_COMPAT_MARKER = "_JACK_CALLER_SYSTEM_CONTRACT_COMPAT_INSTALLED"
-
-
-def _leading_caller_system_contract(jk: Any, messages: Any) -> str:
-    """Return only the leading caller-owned system contract.
-
-    Pi projects its current rendered system prompt as the leading provider-facing
-    ``system`` message. Jack deliberately does not promote caller ``developer``
-    material into this contract: developer/internal scaffolding remains outside
-    the caller-owned cognitive surface.
-    """
-    if not isinstance(messages, list) or not messages:
-        return ""
-    first = messages[0]
-    if not isinstance(first, dict) or first.get("role") != "system":
-        return ""
-    content = first.get("content")
-    if isinstance(content, str):
-        return content
-    return jk._content_to_text(content)
 
 
 def _install_caller_system_contract_compat(jk: Any) -> None:
@@ -521,15 +732,6 @@ def _install_caller_system_contract_compat(jk: Any) -> None:
 
     original_build_stage_system_prompt = jk.build_stage_system_prompt
 
-    def merged_caller_system_prompt(messages: List[Dict[str, Any]]) -> str:
-        contract = _leading_caller_system_contract(jk, messages)
-        if contract:
-            jk.LOG.info(
-                "Preserving leading caller system contract for backend stages (chars=%d)",
-                len(contract),
-            )
-        return contract
-
     def build_stage_system_prompt(
         caller_system: str,
         profile: Any,
@@ -537,18 +739,15 @@ def _install_caller_system_contract_compat(jk: Any) -> None:
     ) -> str:
         stage_contract = original_build_stage_system_prompt("", profile, messages)
         caller_contract = caller_system if isinstance(caller_system, str) else str(caller_system or "")
-        # Agentic retrospective is Jack-governed, even if a caller directly
-        # invokes the system-prompt composer. Backend dispatch also enforces
-        # isolation against the Phase-3E synthetic Stage-1 cache profile.
-        if getattr(jk, "AGENTIC_MODE", False) and profile.name == "Agentic native pass 2":
-            caller_contract = ""
+        # Reuse the same actual-stage policy as native backend dispatch.
+        # Dedicated roles never receive outside system/developer instructions.
+        caller_contract = jk._agentic_caller_system_for_actual_stage(caller_contract, profile)
         if not caller_contract:
             return stage_contract
         if not stage_contract:
             return caller_contract
         return caller_contract + _CALLER_SYSTEM_STAGE_DELIMITER + stage_contract
 
-    jk.merged_secondary_system_prompt = merged_caller_system_prompt
     jk.build_stage_system_prompt = build_stage_system_prompt
     setattr(jk, _CALLER_SYSTEM_COMPAT_MARKER, True)
 
@@ -571,6 +770,7 @@ def register(jk: Any) -> None:
         chat, kinds = _chat_body(
             body, diagnostics=diagnostics,
             workspace_locked=bool(getattr(active_policy, "workspace_enabled", False)),
+            managed_inspector=bool(getattr(jk, "_inspector_local_mcp_enabled", lambda: False)()),
         )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.
@@ -629,13 +829,18 @@ def register(jk: Any) -> None:
             )
         tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
         try:
-            if executor_context is None:
-                result = await jk.KERNEL.run(chat)
-            else:
-                result = await jk.KERNEL.run(
-                    chat,
-                    executor_context=executor_context,
-                )
+            async with nonstream_client_lifetime(request):
+                if executor_context is None:
+                    result = await jk.KERNEL.run(chat)
+                else:
+                    result = await jk.KERNEL.run(
+                        chat,
+                        executor_context=executor_context,
+                    )
+        except asyncio.CancelledError:
+            if getattr(jk, "AGENTIC_MODE", False):
+                jk._agentic_mark_stage1_failure("CancelledError")
+            raise
         except Exception as exc:
             if getattr(jk, "AGENTIC_MODE", False):
                 jk._agentic_mark_stage1_failure(type(exc).__name__)

@@ -60,7 +60,7 @@ def _http_authority_scopes(scope: Any) -> tuple[str, ...]:
         # Both depend on authenticated Pi transport, not just observation.
         return ("orchestration", "authority")
     if method == "POST" and path in (
-        "/v1/chat/completions", "/v1/responses",
+        "/v1/chat/completions", "/v1/responses", "/jack/recovery/evidence",
     ):
         # Model result is permitted only after the protected tool-release
         # gate has separately verified executor authority for tool calls.
@@ -212,6 +212,7 @@ def _consequential_stream_frame(chunk: Any) -> bool:
         return True
     if stripped.startswith((
         "event: response.completed\n", "event: response.failed\n",
+        "event: response.incomplete\n",
         "event: response.output_item.done\n",
         "event: response.function_call_arguments.done\n",
     )):
@@ -260,6 +261,7 @@ def _selected_required_routes(jk: Any) -> tuple[Any, ...]:
         ("/health", "GET"): "health",
         ("/v1/models", "GET"): "models",
         ("/api/v1/models", "GET"): "backend-models",
+        ("/jack/recovery/evidence", "POST"): "recovery-evidence",
     }
     secured = getattr(jk, "_JACK_PHASE10_PATH_AUTHORITY", None) is not None
     required.update(extended if secured else {
@@ -522,6 +524,10 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
         ("planner-registered-inspection", jk, "_coder_registered_inspection_contract", "model"),
         ("planner-inspection-surface", jk, "_coder_planner_tools", "model"),
         ("planner-inspection-validation", jk, "_coder_planner_tool_errors", "model"),
+        ("inspector-startup-selection", jk, "_inspector_enabled", "shared"),
+        ("inspector-local-tool-blocklist", jk, "_inspector_tool_blocked", "shared"),
+        ("inspector-inspection-validation", jk, "_inspector_call_allowed", "shared"),
+        ("inspector-inspection-surface", jk, "_inspector_project_tools", "model"),
         ("consequence", consequence, "evaluate_consequence", "shared"),
         ("responses-stream", responses, "_stream", "model"),
         ("responses-nonstream", responses, "_nonstream", "model"),
@@ -578,7 +584,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
 
     for label, route in _selected_required_routes(jk):
         scope = ("model" if label in ("chat", "responses", "tool-evidence",
-                                      "health", "models", "backend-models") else
+                                      "health", "models", "backend-models", "recovery-evidence") else
                  "executor" if label == "executor" else "orchestration")
         for attribute in ("endpoint", "app"):
             guard.register(name=f"route-{label}-{attribute}",
@@ -678,6 +684,24 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
             ("credential-authority-holder", jk, "_JACK_PHASE10_CREDENTIAL_AUTHORITY", "authority"),
         ):
             guard.register_holder(name=name, owner=owner, attribute=attr, scope=scope)
+        if getattr(jk.KERNEL._pending_authority, "_durable", None) is not None:
+            guard.register_holder(name="pending-durable-holder", owner=jk.KERNEL._pending_authority,
+                                  attribute="_durable", scope="authority")
+            for method in ("publish", "load", "load_interrupted_evidence", "seal_committed_wire", "attach_incomplete_handoff", "_exact_record",
+                           "_interrupted_owner_absent", "_abrupt_conventional_retry",
+                           "mark", "_seal", "_open", "_transaction", "_locator"):
+                guard.register(name="pending-durable-" + method, owner=dynamic.DurablePendingStore,
+                               attribute=method, scope="authority")
+            guard.register(name="pending-durable-restore", owner=jk.KERNEL,
+                           attribute="_restore_durable_tool_resume", scope="model")
+            guard.register(name="pending-durable-evidence", owner=jk.KERNEL,
+                           attribute="_recover_interrupted_task_evidence", scope="model")
+            guard.register(name="pending-incomplete-handoff-publish", owner=jk.KERNEL,
+                           attribute="_publish_incomplete_handoff", scope="model")
+            guard.register(name="pending-committed-wire-publish", owner=jk.KERNEL,
+                           attribute="_committed_wire_publisher", scope="model")
+            guard.register(name="pending-durable-corroboration", owner=jk.KERNEL,
+                           attribute="_corroborate_durable_frontier", scope="model")
         for name, owner, attr in (
             ("canary-pattern-class", evidence, "CanaryPattern"),
             ("canary-set-class", evidence, "DeterministicCanarySet"),
@@ -710,6 +734,7 @@ def install(jk: Any, *, consolidated_source: RuntimeSourceAuthority | None = Non
             ("tool-recovery-fail", recovery.ToolRecoveryState, "fail", "model"),
             ("tool-recovery-progress", recovery.ToolRecoveryState, "progress", "model"),
             ("tool-recovery-observed-return", recovery.ToolRecoveryState, "observed_return", "model"),
+            ("tool-recovery-operation-observations", recovery.ToolRecoveryState, "observe_operation_batch", "model"),
             ("tool-recovery-reset-streak", recovery.ToolRecoveryState, "_reset_failure_streak", "model"),
             ("tool-outcome", jk, "reported_tool_outcome", "model"),
             ("pending-register", dynamic.PendingAuthority, "register", "authority"),

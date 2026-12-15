@@ -82,7 +82,9 @@ Select **3 — Agents** in the launcher. Off, Medium and X-High (default) are na
 
 Coder is experimental, with Flash, Balanced and Thorough Architect profiles. Architect specifies and may inspect read-only; Coder independently implements, verifies and answers. Coder Flash and Balanced use a thinking-off Stage-2 memory inference; Thorough permits thinking there. Debugger and Debugger (Deep) remain report-only launcher selections but were deferred from the latest agent qualification. Legacy TAS/Deep Reasoning and Ultra are not current launcher selections.
 
-Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. For Codex, read the [integration guide](../Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
+Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. On the experimental candidate, interactive launching preserves normal harness configuration, extensions/plugins, MCP and session history; only the selected Jack connection is session-local. Isolated test/worker profiles remain separate. For Codex, read the [integration guide](../Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
+
+On the experimental candidate, Inspector and One-Shot Max are additional cognitive programs. See [Inspector](../Agents/Inspector/README.md) and [Dynamic Reasoning](DYNAMIC_REASONING.md); these are not qualified Main features.
 
 ## 4. Optional Pi provider/context synchronization
 
