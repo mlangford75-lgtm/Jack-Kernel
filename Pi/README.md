@@ -1,4 +1,4 @@
-# Pi Integration for Jack Kernel v0.1.1
+# Pi Integration for Jack Kernel
 
 This directory contains two separate Pi integrations:
 

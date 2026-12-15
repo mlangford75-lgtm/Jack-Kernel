@@ -49,7 +49,8 @@ def main():
     standard = load("code-debugging")
     deep = load("code-debugging-deep")
 
-    assert standard.PUBLIC_VERSION == "v.0.1.1"
+    assert standard.PUBLIC_VERSION == "v0.5.0-dev.1"
+    assert deep.PUBLIC_VERSION == standard.PUBLIC_VERSION
     assert standard.CONFIG_SCHEMA_VERSION == 1
     assert standard.CFG.port == 8001
     assert standard.CFG.agent_base_url == "http://127.0.0.1:8001/v1"

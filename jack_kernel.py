@@ -123,7 +123,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-PUBLIC_VERSION = "v.0.1.1"
+PUBLIC_VERSION = "v0.5.0-dev.1"
 CONFIG_SCHEMA_VERSION = 1
 
 
@@ -24782,7 +24782,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     if not choice:
         return
     if choice in {"2", "low"}:
-        print(_ansi_rgb("Low is disabled in Jack Kernel v0.1.1 and cannot be selected.", _JACK_MUTED))
+        print(_ansi_rgb("Low is disabled in Jack Kernel and cannot be selected.", _JACK_MUTED))
         return
     mapping = {
         "1": "off", "off": "off", "flash": "off",

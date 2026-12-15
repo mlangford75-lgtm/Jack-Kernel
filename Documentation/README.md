@@ -39,6 +39,6 @@ The central technical reference. Start with the [project overview](../README.md)
 
 ## Qualification and historical records
 
-[Release Status](RELEASE_STATUS.md) distinguishes current source and the v0.5 experimental program. See [Test-suite rationalization](TEST_SUITE_RATIONALIZATION.md), [Independent audit register](Independent_Audit_Remediation_Register.md) and [Audit 4 evidence](Audit4_Step0_Evidence.md). These are scoped engineering records, not general model-quality guarantees.
+[Release Status](RELEASE_STATUS.md) distinguishes the current v0.5.0-dev.1 Main development version, the last published package and final Omni qualification. See [Test-suite rationalization](TEST_SUITE_RATIONALIZATION.md), [Independent audit register](Independent_Audit_Remediation_Register.md) and [Audit 4 evidence](Audit4_Step0_Evidence.md). These are scoped engineering records, not general model-quality guarantees.
 
 The [Debugger demonstrations](Historical-Build-Record/Demonstrations/Debugging/) retain original reports and logs. [Historical Build Record](Historical-Build-Record/README.md) preserves dated design papers. Obsolete Agentic reports remain in Git history at [the pre-cleanup revision](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/321b0d0177ac633d7b08d52560282a30a7428509/Documentation/Agentic). Historical designs are not current operating instructions. Runtime-dependent and existing security evidence paths are preserved.

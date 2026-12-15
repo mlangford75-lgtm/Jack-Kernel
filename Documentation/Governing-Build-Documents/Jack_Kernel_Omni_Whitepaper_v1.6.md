@@ -320,6 +320,10 @@ The Context Monitor must observe the actual receiving sequence, not present cumu
 
 **IMPLEMENTED — VALIDATE:** common production observation path, monitor presentation and native-adapter seam. The standard generic HTTP transport does not itself supply a universally qualified retained-occupancy measurement; actual backend-specific native occupancy qualification remains open under the existing F1/BCI/exact accounting work. Do not claim exact live occupancy on servers that only emit completed-request usage. Preserve the independent Dynamic Reasoning budgets and all previously retained Omni obligations. This is an observational upgrade, not a new backend-control subsystem or release qualification claim.
 
+## 11. Versioned Main development milestone — December 15, 2026
+
+Owner directive: advance the public runtime version to **v0.5.0-dev.1**, reflecting the major architectural and operational progress since the v0.1.1 published package. The immediately preceding functional checkpoint [4aac9d26](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/4aac9d26608f47819665bd1af3a33082bfff34c4) passed [1,401 deterministic cases](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49659559095), Main CI, combined security, independent Pi and agent connection qualification; native-path Windows and Linux passed, macOS cancelled. The milestone version changes the displayed runtime/product identity and corresponding version oracles/documentation, not configuration schema, orchestration protocol, tool authority, cognitive policy or inference behavior. The intended annotated Git milestone tag is v0.5.0-dev.1, bound to the exact version-bump commit. The development milestone is not a packaged release, final Omni closure or authorization to discard outstanding work. Continue existing approved completion and applicable qualification from Main; retain prior release tags and evidence.
+
 ---
 
 ### Document control

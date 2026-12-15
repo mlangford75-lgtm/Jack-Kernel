@@ -16,7 +16,7 @@ With Orchestration Gateway v2 enabled, Jack can also mediate a supervisory contr
 Supervisor -> Jack :8001/jack/orchestration -> private worker bridge -> worker
 ```
 
-Primary Pi remains the reference local worker. The published package version is **v0.1.1**; see [Release Status](RELEASE_STATUS.md). Jack's current Main development baseline remains distinct from a final Omni release; **Orchestration Gateway v2** is the orchestration subsystem/protocol revision.
+Primary Pi remains the reference local worker. The current Main runtime is **v0.5.0-dev.1**; the last published package remains **v0.1.1**. See [Release Status](RELEASE_STATUS.md). The development version remains distinct from final Omni release; **Orchestration Gateway v2** is the orchestration subsystem/protocol revision.
 
 > **Read first:** [README](../README.md). The [original plain-English guide](Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) is historical.
 >
@@ -48,7 +48,7 @@ The recommended Windows runtime and pinned qualification baseline is **Python 3.
 
 **Why this matters:** Security tests intentionally replace `HOME`, `USERPROFILE`, and `APPDATA` inside child processes. Packages installed in a per-user Python directory can disappear under that isolation even when pytest itself starts. The local `.venv` keeps `httpx` and other dependencies available to child processes without weakening the security tests or their isolated environment.
 
-The runtime requirements pin FastAPI, Uvicorn, and HTTPX; `requirements-test.txt` includes pytest. `constraints.txt` pins their validated transitive dependencies. The scripts do not change the caller's environment variables, system Python installation, or external model backend. The Python 3.14.11 maintenance release passed the targeted Windows listener remediation test; full updated-baseline CI remains to be established. Other compatible Python versions are not blocked. Existing virtual environments must be recreated explicitly using the [migration instructions](../GETTING_STARTED.md#update-an-existing-windows-environment). The test environment also installs the existing pinned durable-state encryption dependency for complete regression coverage; requirements.txt remains runtime-only.
+The runtime requirements pin FastAPI, Uvicorn, and HTTPX; `requirements-test.txt` includes pytest. `constraints.txt` pins their validated transitive dependencies. The scripts do not change the caller's environment variables, system Python installation, or external model backend. The Python 3.14.11 maintenance release passed the targeted Windows listener remediation test and the updated-baseline Main CI. Other compatible Python versions are not blocked. Existing virtual environments must be recreated explicitly using the [migration instructions](../GETTING_STARTED.md#update-an-existing-windows-environment). The test environment also installs the existing pinned durable-state encryption dependency for complete regression coverage; requirements.txt remains runtime-only.
 
 ## 2. Start Jack
 
