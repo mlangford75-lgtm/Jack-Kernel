@@ -1,7 +1,7 @@
 # Jack Kernel Omni Whitepaper v1.6
 ## Focused Completion and Evidence-Driven Engineering
 
-**Governing build document | December 14, 2026 | K8 live-evidence amendment | PR #188 | experimental/inspector**
+**Governing build document | December 14, 2026 | amended December 15, 2026: Live Test Results and Discoveries | PR #188 | experimental/inspector**
 
 **Programmable Cognition, Deterministic Control.**
 
@@ -177,8 +177,94 @@ The release objective is a better functioning Jack, not a perfectly uniform univ
 
 **Stop developing when the approved requirement is met. Stop investigating when the applicable risk has a defensible disposition. Move from implementation to verification as soon as evidence allows. Finish the program without creating another program.**
 
+## 8. Live Test Results and Discoveries
+
+**December 15, 2026 — completed exploratory campaign; exact tested revision [845a7008](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/845a7008a15e48767c894bb9261c33aacbe41ae9), experimental/inspector, PR #188.**
+
+### 8.1 Purpose and evidence boundary
+
+The owner authorized Antigravity to exercise Jack's actual production pathways with 100 short, targeted tasks per profile. Ling is an inexpensive cognitive resource, not the subject of an intelligence, answer-quality or stochastic performance benchmark. A model mistake is not a kernel defect unless Jack violated an applicable deterministic contract. Successful terminal delivery does not independently prove correct task fulfillment. The campaign is exploratory evidence, not formal Omni release qualification or authorization to merge Main.
+
+The tested candidate supersedes the historical corrected-candidate status recorded in section 1 as the current verified checkpoint. Its existing [deterministic qualification](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49500829759), [combined security qualification](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49500829551) and [independent Pi qualification](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49500829606) all concluded successfully. The earlier checkpoints remain historical evidence and rollback references.
+
+Configuration: Windows, stock Pi, Intel Core i7-14700F, 12 independent secured loopback Jack runtimes (ports 8001–8012), two LM Studio model instances (`ling-3.0-tiny`, `ling-3.0-tiny:2`), six configured inference slots per instance, one scheduled active task per Jack runtime. Health responses reported 131,072 context tokens per model. Agentic and Coder occupied ports 8001–8006; Inspector and Native occupied 8007–8012. Debugger, Debugger Deep, One-Shot Max and legacy retirement modes were outside this campaign. No production configuration, security, CPU affinity or thread optimization was changed during the reported baseline.
+
+### 8.2 Final results
+
+| Measure | Observed result |
+| --- | ---: |
+| Scheduled and executed task records | 1,200 / 1,200 |
+| Normal terminal completions | 1,108 (92.3%) |
+| Ledger-classified verified_completed (subset of normal completions) | 1,102 |
+| Ledger-classified model_generated_mistake (subset of normal completions) | 6 |
+| Runner observation timeouts (120 seconds) | 80 (6.7%) |
+| Intentional cancellation tests | 12 (1.0%) |
+| Recorded hard failures / server crashes | 0 |
+| Tool calls / reported tool errors | 4,745 / 1,071 |
+| Tasks with recorded ACG/intervention | 32 |
+| Inspector tasks with recorded filesystem change | 0 / 300 |
+| Intact task canaries | 1,200 / 1,200 |
+| Wall duration / aggregate throughput | 6,046.5 s (1 h 40 min 46 s) / approximately 11.9 tasks/min |
+| Post-run health (operator report) | 12 / 12 idle; active_count = 0; zero restarts |
+| Mean aggregate Jack memory (operator report) | 999.5 MB, approximately 83.3 MB/runtime |
+
+| Profile | Executed | Normal completion | Timeout | Intentional cancellation |
+| --- | ---: | ---: | ---: | ---: |
+| Agentic Flash | 100 | 86 | 13 | 1 |
+| Agentic Balanced | 100 | 95 | 4 | 1 |
+| Agentic Thorough | 100 | 94 | 5 | 1 |
+| Coder Flash | 100 | 93 | 6 | 1 |
+| Coder Balanced | 100 | 84 | 15 | 1 |
+| Coder Thorough | 100 | 82 | 17 | 1 |
+| Inspector Flash | 100 | 99 | 0 | 1 |
+| Inspector Balanced | 100 | 98 | 1 | 1 |
+| Inspector Thorough | 100 | 97 | 2 | 1 |
+| Native Off | 100 | 88 | 11 | 1 |
+| Native Medium | 100 | 97 | 2 | 1 |
+| Native X-High | 100 | 95 | 4 | 1 |
+| **Total** | **1,200** | **1,108** | **80** | **12** |
+
+The supplied ledger was reconciled independently: 1,200 unique task IDs, 100 per profile, and the above dispositions and tool counts. Its classification labels are not an independent re-verification of each task's physical effects or semantic correctness. The ACG summary's earlier 1,098 clean-completion count is superseded by the final ledger's terminal/classification distinction. The earlier 815-versus-841 tool-error discrepancy was explained by asynchronous snapshots and in-flight records; the frozen completed-task snapshot reconciled exactly at 869 before the final total of 1,071.
+
+Native tool coverage: bash 2,185; read 1,699; ls 302; find 254; grep 143; write 81; edit 81. Reported errors include deliberate negative controls and ordinary model/executor failures. Counts do not establish exhaustive schema, stage or authority coverage. This campaign provides useful K1/K2, K6/K7, S2/A3, A4, R07 and R13 evidence on this configuration; it does not close those obligations universally. No Inspector mutation was observed in the recorded fixtures; 300 Inspector tasks are not 300 independently verified attempted unauthorized mutations. All 12 intentional cancellations reportedly settled without sibling interference, but this does not by itself establish all restart, physical-effect or executor-settlement contracts.
+
+### 8.3 Material discovery — universal operational-stall awareness (K7, R13-25–26, ACG)
+
+**FIX REQUIRED: a narrow advisory gap, not defective Bash admission.** The retrospective investigation found zero Bash errors attributed to incorrect Jack mediation or false security denial in its 541-error completed-task snapshot. Ordinary path mistakes, shell incompatibilities, nonzero statuses and deliberate failures explain the observed error categories. A nonzero status is not necessarily a failed task, and a zero status is not proof of productive progress.
+
+| Recorded task | Observed tool activity | Recorded errors / intervention |
+| --- | --- | --- |
+| Agentic_Balanced_049 | 34 Bash calls, reportedly only two distinct commands; timeout | 0 / none recorded |
+| Agentic_Balanced_053 | 26 Bash calls; timeout | 0 / none recorded |
+| Inspector_Balanced_081 | 22 grep, 2 read, 1 ls; timeout | 0 / none recorded |
+| Native_Off_047 | 40 Bash calls, reportedly 15 distinct commands; timeout | 2 / none recorded |
+
+The first case is the strongest reproduced observation of the gap: shell exit-code masking reported successful tool execution while repeated operations continued until the external runner cap. The Inspector example demonstrates that heavy read-only repetition is not confined to shell or mutation-capable profiles; exact repetition and unchanged evidence still require confirmation from its full trace. Across the final 80 timeout records, 65 involved Bash and 15 did not. Only two recorded an intervention. The original detailed retrospective covers 59 timeouts, not all 80: 45 involved varied shell commands and 15 interleaved successful calls between errors. These overlapping observations identify investigative patterns, not 45 or 15 proven Jack defects. Longer Coder stages, slow commands and inference queueing may also consume the 120-second external observation window. A runner timeout is not a kernel crash, definitive stall or mandatory Jack limit.
+
+Source review of the tested revision establishes that `_agentic_exact_tool_cycle` intentionally reserves terminal enforcement for mutation-bearing cycles and protects legitimate repeated inspection/polling. The existing `ToolRecoveryState.observe_operation_batch` already retains bounded per-operation reported-failure observations across unrelated successes; only the global consecutive-failure streak is reset by such successes. Therefore the observed interleaving alone does not prove failure-state loss. Different arguments may fragment exact operation identities, or guidance may be absent from the reporting capture. JF-02 remains an investigation within the existing obligation, not a confirmed second defect.
+
+**Approved corrective direction:** extend the existing shared operational observation and role-aware ACG path to identify repeated completed action/result patterns with unchanged evidence, independent of reported success or failure. Give concise, proportionate advisory guidance at meaningful threshold crossings: reassess whether repetition advances the task, consider another authorized method, preserve useful work, and report a genuine blocker if appropriate. Preserve the ability to continue necessary repetition. Evidence of repetition is not proof that no progress is possible. Use established task/stage/owner boundaries and authenticated tool-result correlation; do not infer execution chronology from parallel return order or mistake unknown effects for confirmed outcomes.
+
+The mechanism must be universal across agents, models, tools, harnesses and operating systems. Tool- or platform-specific knowledge may inform truthful guidance only where verified executor facts are available; detection, observation and recovery policy must remain shared. No Bash-, Ling-, Pi- or Windows-specific recovery policy, arbitrary retry ceiling, automatic read denial, fabricated error, semantic output validator, new mandatory inference, new static prompt, new supervisor or recovery subsystem. Preserve existing security denial semantics, mutation-cycle containment, role authority, active evidence, accounting and legitimate polling, research and verification. Any broader grouping of near-duplicate operations must be conservative and advisory; do not equate changed arguments or different tools with proven identical effects.
+
+Use the recorded examples and representative legitimate repetition, changed evidence, mixed outcomes, stage isolation and native/Agentic paths to establish the actual correction. Reuse existing qualification and representative live evidence. Do not rerun 1,200 tasks as an arbitrary development gate; repeat a targeted workload on the corrected exact candidate, and extend existing harness acceptance where interfaces genuinely differ. Stop when the existing contract is satisfied. This is work under K7/R13-25–26 and ACG, not a new feature program.
+
+### 8.4 Explicit non-findings and remaining work
+
+- Poor model reasoning, weak memory distillation, model-generated wrong paths or commands, inaccurate model prose and the six Coder task-instruction disregard classifications do not establish Jack defects. Preserve the approved Stage 2 native-reasoning-only contract and exact frozen A1; repair only direct evidence of incorrect Jack projection, delivery, authority, or outcome reporting. Do not add rigid memory-format checks or translate prose into deterministic security policy.
+- The earlier Coder Balanced eight-turn experiment reported retirement of 29 successful raw exchanges and retention of two failed edits; subsequent source-only Stage 2 correction [b04c9c79](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/b04c9c79ef5cc1a07cc95a7904211e3b3c2da8fd) and its oracle alignment at the tested revision remain part of K8's evidence lineage. This broad campaign is not complete backend-wire qualification of K8 or SCI across every profile; section 5C and the retained acceptance matrix remain binding.
+- The twelve-runtime baseline is encouraging, but aggregate CPU/GPU measurements and memory totals do not isolate Jack's computational overhead. Separate CPU/core/thread testing is deferred to an owner-directed experiment; no affinity, process-priority, thread-pool or scheduling optimization is authorized by this campaign. OPT-01 remains deferred on its existing terms.
+- MCP, web, vision, unknown schema variants, other harnesses, other operating systems, backend transitions, Dynamic Reasoning, restart/durable settlement, excluded agents and all other unfinished requirements retain their existing applicable acceptance/disposition obligations. No blanket qualification or deletion of outstanding work follows from zero recorded crashes or mutations.
+
+### 8.5 Evidence lineage and disposition
+
+Operator evidence directory: `Workspace/campaign_1200_20261215_042609` on the test host. Source artifacts: `EXPLORATORY_LIVE_TEST_REPORT.md`, `JACK_FAILURE_REGISTER.md` (JF-01 and JF-02), `ACG_FAILURE_REPORT.md`, `BASH_RECOVERY_INVESTIGATION.md`, `TOOL_COVERAGE_MATRIX.csv`, `TASK_MANIFEST.jsonl`, `TASK_RESULTS.jsonl`, `MULTI_INSTANCE_PERFORMANCE_REPORT.md`, `RESOURCE_TELEMETRY.csv` and supporting logs. The supplied failure/ACG/coverage/Bash reports and complete result ledger support this amendment; raw per-task backend requests, full tool traces and resource telemetry were not independently inspected in full. Post-run health, timing, physical canary and resource observations remain attributed to the operator's campaign report. Preserve local evidence and exact candidate lineage; do not publish private raw logs merely to document the result.
+
+Use the existing [R13 register](Omni_R13_Failure_Path_Register.md) for disposition. The recorded advisory gap is FIX REQUIRED; its correction is not yet implemented or qualified. Other existing implementations remain subject to their applicable validation, and unresolved obligations remain binding. No new production change, formal release approval or Main merge is authorized by this documentation amendment.
+
+
 ---
 
 ### Document control
 
-Active revision: v1.6. Technical baseline: v1.5 and its retained predecessor bodies. Permanent charter unchanged. Existing failure-path register retained. No unfinished mandatory work deleted; no new feature scope, production patch or qualification claim added by this document. The owner-directed process changes are effective for subsequent work. The green rollback checkpoint, observed pre-correction live evidence and corrected candidate's qualification status are recorded above. This surgical amendment is part of active v1.6; it does not remove outstanding work or claim post-correction live qualification or release authorization.
+Active revision: v1.6. Technical baseline: v1.5 and its retained predecessor bodies. Permanent charter unchanged. Existing failure-path register retained. No unfinished mandatory work deleted; no new feature scope, production patch or qualification claim added by this document. The owner-directed process changes are effective for subsequent work. The green rollback checkpoint, observed pre-correction live evidence and corrected candidate's qualification status are recorded above. The K8 and December 15 live-campaign amendments are part of active v1.6. Section 8 records the newer verified checkpoint, scoped live evidence and the existing R13 advisory correction obligation; neither amendment removes outstanding work or claims complete post-correction live qualification or release authorization.
