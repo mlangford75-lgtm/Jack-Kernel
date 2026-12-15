@@ -80,7 +80,7 @@ Jack is not a universal OS sandbox, shell-effects oracle or proof of physical ex
 
 ## Getting started
 
-On Windows, install Python (qualified baseline 3.14.6), start a compatible backend with a loaded model, and install the desired harness independently if needed.
+On Windows, install Python (recommended runtime and CI pin 3.14.11), start a compatible backend with a loaded model, and install the desired harness independently if needed.
 
 ```powershell
 git clone https://github.com/mlangford75-lgtm/Jack-Kernel.git

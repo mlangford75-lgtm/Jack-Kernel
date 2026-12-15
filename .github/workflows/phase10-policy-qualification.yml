@@ -3,6 +3,7 @@ name: Combined runtime integrity, policy authority and diagnostic privacy qualif
 on:
   push:
     branches:
+      - main
       - security/phase10-authority-policy-integrity-20261125
       - experimental/inspector
   pull_request:
@@ -45,10 +46,10 @@ jobs:
     steps:
       - name: Checkout exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Set up Python 3.14.6
+      - name: Set up Python 3.14.11
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: '3.14.6'
+          python-version: '3.14.11'
       - name: Install pinned test environment
         shell: pwsh
         run: |

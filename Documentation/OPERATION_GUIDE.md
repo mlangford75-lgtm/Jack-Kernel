@@ -16,7 +16,7 @@ With Orchestration Gateway v2 enabled, Jack can also mediate a supervisory contr
 Supervisor -> Jack :8001/jack/orchestration -> private worker bridge -> worker
 ```
 
-Primary Pi remains the reference local worker. The published package version is **v0.1.1**; see [Release Status](RELEASE_STATUS.md). Jack's current Main remains distinct from the experimental release; **Orchestration Gateway v2** is the orchestration subsystem/protocol revision.
+Primary Pi remains the reference local worker. The published package version is **v0.1.1**; see [Release Status](RELEASE_STATUS.md). Jack's current Main development baseline remains distinct from a final Omni release; **Orchestration Gateway v2** is the orchestration subsystem/protocol revision.
 
 > **Read first:** [README](../README.md). The [original plain-English guide](Historical-Build-Record/00_Jack_Kernel_Plain_English_Master_Guide_v0.1.1.docx) is historical.
 >
@@ -34,7 +34,7 @@ Historical acceptance/build evidence is indexed under `Documentation/Orchestrati
 - Python 3
 - A supported OpenAI-compatible backend with a model loaded
 
-The pinned qualification baseline is **Python 3.14.6**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
+The recommended Windows runtime and pinned qualification baseline is **Python 3.14.11**. The Pi control-bridge validation harnesses use **Node.js 24.16.0**. Other Python 3 and Node versions may work, but they are not the pinned CI baseline.
 
 **Recommended fresh-clone setup (PowerShell, from the repository root):**
 
@@ -48,7 +48,7 @@ The pinned qualification baseline is **Python 3.14.6**. The Pi control-bridge va
 
 **Why this matters:** Security tests intentionally replace `HOME`, `USERPROFILE`, and `APPDATA` inside child processes. Packages installed in a per-user Python directory can disappear under that isolation even when pytest itself starts. The local `.venv` keeps `httpx` and other dependencies available to child processes without weakening the security tests or their isolated environment.
 
-The runtime requirements pin FastAPI, Uvicorn, and HTTPX; `requirements-test.txt` includes pytest. `constraints.txt` pins their validated transitive dependencies. The scripts do not change the caller's environment variables, system Python installation, or external model backend. Python 3.14.6 is the verified Windows CI baseline; other versions are not guaranteed.
+The runtime requirements pin FastAPI, Uvicorn, and HTTPX; `requirements-test.txt` includes pytest. `constraints.txt` pins their validated transitive dependencies. The scripts do not change the caller's environment variables, system Python installation, or external model backend. The Python 3.14.11 maintenance release passed the targeted Windows listener remediation test; full updated-baseline CI remains to be established. Other compatible Python versions are not blocked. Existing virtual environments must be recreated explicitly using the [migration instructions](../GETTING_STARTED.md#update-an-existing-windows-environment). The test environment also installs the existing pinned durable-state encryption dependency for complete regression coverage; requirements.txt remains runtime-only.
 
 ## 2. Start Jack
 

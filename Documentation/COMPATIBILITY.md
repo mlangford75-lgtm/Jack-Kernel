@@ -1,6 +1,6 @@
 # Compatibility and Integration Scope
 
-Main is not the experimental release. A successful model request is not proof of native execution control.
+Main contains the promoted Omni development baseline; final release qualification remains open. A successful model request is not proof of native execution control.
 
 | Harness | Current scope |
 | --- | --- |
@@ -15,6 +15,6 @@ Integration evidence distinguishes inference (L0), represented proposals (L1), v
 
 LM Studio, Ollama, Jan, llama.cpp and custom compatible endpoints are connection options. Jan as a server is distinct from JanAI as a harness. Actual loaded model, context, token accounting, native rolling, optional controls and multimodal transport require evidence; API compatibility does not establish extended generation.
 
-Windows is the principal live qualification environment. Native-path and connection contract checks cover Windows, Linux and macOS; complete live POSIX serving and native harness lifecycle remain unqualified. Python 3.14.6 and Node.js 24.16.0 are pinned Windows regression and Pi bridge test baselines respectively.
+Windows is the principal live qualification environment. Native-path and connection contract checks cover Windows, Linux and macOS; complete live POSIX serving and native harness lifecycle remain unqualified. Python 3.14.11 and Node.js 24.16.0 are pinned Windows regression and Pi bridge test baselines respectively. The Python 3.14.11 listener correction passed targeted Windows stress validation; updated-baseline full CI remains to be established. The separate Python 3.12 connector portability check remains unchanged.
 
 [Release status](RELEASE_STATUS.md) · [Harness Launcher](../Harness_Launcher/README.md) · [Operation Guide](OPERATION_GUIDE.md)

@@ -1,2 +1,4 @@
 -r requirements.txt
+# Full regression coverage includes explicitly configured durable-state encryption.
+-r requirements-durable.txt
 pytest==9.1.1

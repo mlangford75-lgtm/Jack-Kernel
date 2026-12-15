@@ -3,6 +3,7 @@ name: Omni candidate deterministic qualification
 on:
   push:
     branches:
+      - main
       - experimental/inspector
   workflow_dispatch:
 
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   deterministic-regression:
-    if: github.ref == 'refs/heads/experimental/inspector'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/experimental/inspector'
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -29,7 +30,7 @@ jobs:
       - name: Set up validated Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: '3.14.6'
+          python-version: '3.14.11'
       - name: Install pinned dependencies
         shell: pwsh
         run: |
