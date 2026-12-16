@@ -31,6 +31,8 @@ The authority chain is:
 
 ### Native tool execution
 
+For the ordinary Pi default selection (`read`, `bash`, `edit`, `write`), the Jack provider activates genuine registered `ls`, `find` and `grep` wherever the authenticated runtime flow contains a tool-enabled stage, regardless of model reasoning. The kernel continues to project the effective catalog per stage and apply existing executor/security checks. No fabricated schemas or mutation authority are added. Pi's explicit tool selection flags (`--tools`, `--exclude-tools`, `--no-tools`, `--no-builtin-tools` and their short forms), resolved `defaultTools` when exposed by Pi, non-default active selections, and subsequent removal of Jack-added inspection tools take precedence. On older Pi versions without the settings API, identical default-looking selections cannot always be distinguished from an explicit SDK choice; use Pi's explicit launch flags for such configurations. This is a session-local extension adaptation; no upstream Pi or saved settings are changed. Existing separately bound managed MCP/recall capabilities retain their contracts.
+
 The current Pi extension does not ship the historical restricted numerical verifier. The installer copies `jack-kernel.ts` only. Native harness execution remains subject to the applicable harness and Jack authority boundaries. A fresh clone does not update a globally installed extension; rerun the installer and restart Pi or use `/reload` when updating a manual installation.
 
 ## Accepted Orchestration Gateway v2 control bridge

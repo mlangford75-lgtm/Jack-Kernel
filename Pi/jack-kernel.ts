@@ -397,6 +397,7 @@ export default async function (pi) {
   pi.on("agent_end", clearRecallReplay);
   pi.on("session_shutdown", clearRecallReplay);
   const activatedInspectionTools = new Set();
+  let nativeInspectionSelectionChanged = false;
   // Unshared, high-entropy capability; rotate on every Pi session change.
   let tasSessionId = null;
   let tasSessionCapability = null;
@@ -525,9 +526,11 @@ export default async function (pi) {
       }
       const health = await verifyRuntimeIdentity(url, token, expectedRuntimeId);
       const identity = health?.runtime_identity;
-      nativeInspectionEnabled = identity?.stage_controls?.coder_planner?.allow_tools === true ||
-        (identity?.reasoning_profile === "inspector" &&
-         identity?.stage_controls?.extended_initial?.allow_tools === true);
+      // Use only the actual authenticated cognitive flow, never a profile
+      // name or thinking setting. Jack still projects tools per stage.
+      nativeInspectionEnabled = Array.isArray(identity?.flow) &&
+        identity.flow.some(stage => typeof stage === "string" &&
+          identity.stage_controls?.[stage]?.allow_tools === true);
       const runtimeId = String(health?.runtime_id || "");
       const laneId = String(health?.lane_id || "");
       if (!laneId) {
@@ -1198,10 +1201,30 @@ export default async function (pi) {
     }
   });
 
-  // Use Pi's registered native inspection tools, not fabricated schemas.
-  // Architect and Inspector need the native inspection catalog even when
-  // Pi defaults to read/bash/edit/write. Jack still projects stage authority
-  // and enforces its existing admission policy for every invocation.
+  // Pi's selection options are authoritative, including when the chosen
+  // set happens to equal the stock default. Use the resolved settings API
+  // when available; never read or reinterpret untrusted project settings.
+  function hasExplicitPiToolSelection() {
+    for (const arg of process.argv.slice(2)) {
+      if (arg === "--") break;
+      if (/^(?:--tools|-t|--exclude-tools|-xt|--no-tools|-nt|--no-builtin-tools|-nbt)(?:=|$)/.test(arg)) return true;
+    }
+    if (typeof pi.getSettings === "function") {
+      try {
+        const settings = pi.getSettings();
+        if (!settings || typeof settings !== "object" || settings.defaultTools !== undefined) return true;
+      } catch {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Use only Pi's positively identified registered native inspection tools.
+  // Expand its ordinary read/bash/edit/write selection for every tool-enabled
+  // Jack flow. Do not restore an operator's later removal of a Jack-added
+  // tool. Explicit settings or a different active selection remain intact.
+  // The existing Jack stage projection and executor admission are unchanged.
   function reconcileNativeInspectionTools(ctx) {
     if (typeof pi.getAllTools !== "function" ||
         typeof pi.getActiveTools !== "function" ||
@@ -1213,15 +1236,22 @@ export default async function (pi) {
     if (!Array.isArray(active) || !Array.isArray(registered)) return;
     const next = new Set(active);
     if (provider === PROVIDER_NAME && nativeInspectionEnabled) {
-      for (const name of ["read", "ls", "find", "grep"]) {
-        const matches = registered.filter((entry) => entry?.name === name);
-        if (matches.length !== 1) continue;
-        const info = matches[0]?.sourceInfo;
-        if (info?.source !== "builtin" ||
-            String(info?.path || "").replace(/^<|>$/g, "") !== "builtin:" + name) continue;
-        if (!next.has(name)) {
-          next.add(name);
-          activatedInspectionTools.add(name);
+      if ([...activatedInspectionTools].some(name => !next.has(name))) {
+        nativeInspectionSelectionChanged = true;
+      }
+      const ordinarySelection = ["read", "bash", "edit", "write"].every(
+        name => next.has(name) || (name === "edit" && editHiddenByJack));
+      if (!hasExplicitPiToolSelection() && ordinarySelection && !nativeInspectionSelectionChanged) {
+        for (const name of ["read", "ls", "find", "grep"]) {
+          const matches = registered.filter((entry) => entry?.name === name);
+          if (matches.length !== 1) continue;
+          const info = matches[0]?.sourceInfo;
+          if (info?.source !== "builtin" ||
+              String(info?.path || "").replace(/^<|>$/g, "") !== "builtin:" + name) continue;
+          if (!next.has(name)) {
+            next.add(name);
+            activatedInspectionTools.add(name);
+          }
         }
       }
     } else {

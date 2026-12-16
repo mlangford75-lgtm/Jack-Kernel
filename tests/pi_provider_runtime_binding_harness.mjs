@@ -33,6 +33,9 @@ let healthLaneId = "lane-agentic-01";
 let activeThinking = true;
 let activeMode = "agentic";
 let activeEffort = "xhigh";
+let flowOverride = null;
+let controlsOverride = null;
+let piSettings = {};
 let mockLoadedContext = 16384;
 let mockMaxContext = 32768;
 let mockVision = false;
@@ -87,8 +90,10 @@ const server = http.createServer(async (req, res) => {
         inspector_local_mcp: managedMetadata,
         historical_evidence_replay_recall: managedRecall,
         context_policy: {context_length: configuredContext, context_length_source: configuredSource},
-        flow: activeMode === "coder" ? ["coder_planner", "extended_initial"] : ["extended_initial"],
-        stage_controls: {
+        flow: flowOverride ?? (activeMode === "coder" ? ["coder_planner", "extended_initial"] :
+          ["off", "medium", "x-high"].includes(activeMode) ? ["thesis"] : ["extended_initial"]),
+        stage_controls: controlsOverride ?? {
+          thesis: { thinking: activeThinking, reasoning_effort: activeEffort, allow_tools: true },
           extended_initial: { thinking: activeThinking, reasoning_effort: activeEffort, allow_tools: true },
           ...(activeMode === "coder" ? { coder_planner: { thinking: false, allow_tools: true } } : {}),
         },
@@ -141,11 +146,13 @@ fs.copyFileSync(source, modulePath);
 
 const handlers = new Map();
 const registrations = [];
-let activeTools = ["read", "bash", "write"];
-let toolRegistry = ["read", "bash", "write", "ls", "find", "grep"].map(name => ({
+const defaultPiTools = ["read", "bash", "edit", "write"];
+let activeTools = [...defaultPiTools];
+let toolRegistry = [...defaultPiTools, "ls", "find", "grep"].map(name => ({
   name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
 }));
 const pi = {
+  getSettings: () => piSettings,
   getActiveTools: () => [...activeTools],
   getAllTools: () => toolRegistry,
   setActiveTools: (names) => { activeTools = [...names]; },
@@ -257,42 +264,76 @@ assert.equal(JSON.stringify(observed).includes("still-running"), false,
   "No output or arguments may enter telemetry");
 console.log("Pi universal tool lifecycle observation: PASS");
 
-// Genuine registered Pi inspection tools are enabled for the Coder runtime.
-activeMode = "coder";
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find", "grep"]);
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.equal(new Set(activeTools).size, activeTools.length, "Repeated turns must not duplicate tools");
-activeMode = "agentic";
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original tool selection outside Coder");
-// Inspector shares the same verified native catalog, irrespective of
-// Flash/Balanced/Thorough (all have extended_initial.allow_tools).
+// Generalize the existing registered inspection catalog through actual
+// stage capability, not agent names or thinking settings.
+const runToolSelection = async (ctx = outcomeCtx) => {
+  for (const fn of handlers.get("before_agent_start") || []) await fn({}, ctx);
+};
+const fullPiTools = [...defaultPiTools, "ls", "find", "grep"];
+const otherProvider = {...outcomeCtx, model: {provider: "other"}};
+for (const mode of ["off", "medium", "x-high", "agentic", "coder", "inspector"]) {
+  activeMode = mode;
+  activeThinking = mode !== "off";
+  await runToolSelection();
+  assert.deepEqual(activeTools, fullPiTools, mode + " must receive the genuine inspection catalog");
+  await runToolSelection();
+  assert.equal(new Set(activeTools).size, activeTools.length, "Repeated turns must not duplicate tools");
+  await runToolSelection(otherProvider);
+  assert.deepEqual(activeTools, defaultPiTools, "Restore the original catalog on leaving Jack");
+}
+// A tools-off flow must not gain tools merely because unused stage
+// controls advertise tools or the runtime's label says Inspector.
 activeMode = "inspector";
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find", "grep"],
-  "Inspector must not be stranded with read-only file contents and no listing/search");
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.equal(new Set(activeTools).size, activeTools.length);
-activeMode = "agentic";
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original catalog outside inspection modes");
+flowOverride = ["debug_summary"];
+controlsOverride = {debug_summary: {allow_tools: false}, extended_initial: {allow_tools: true}};
+await runToolSelection();
+assert.deepEqual(activeTools, defaultPiTools);
+flowOverride = ["future_tool_stage", "memory"];
+controlsOverride = {future_tool_stage: {allow_tools: true}, memory: {allow_tools: false}};
+await runToolSelection();
+assert.deepEqual(activeTools, fullPiTools, "Future actual tool-enabled stages use the same path");
+await runToolSelection(otherProvider);
+flowOverride = controlsOverride = null;
+
+// Honor Pi's explicit tool selection even when it equals its stock default.
+// The existing tools are not removed or rewritten.
+piSettings = {defaultTools: [...defaultPiTools]};
+await runToolSelection();
+assert.deepEqual(activeTools, defaultPiTools);
+piSettings = {};
+for (const args of [["--tools", defaultPiTools.join(",")], ["-t", "read,bash,edit,write"],
+  ["--exclude-tools", "grep"], ["-xt", "grep"], ["--no-tools"], ["-nt"], ["--no-builtin-tools"], ["-nbt"]]) {
+  process.argv.push(...args);
+  try {
+    await runToolSelection();
+    assert.deepEqual(activeTools, defaultPiTools, "Respect explicit Pi selection: " + args[0]);
+  } finally { process.argv.splice(-args.length); }
+}
+activeTools = ["read", "bash"];
+await runToolSelection();
+assert.deepEqual(activeTools, ["read", "bash"], "A non-default active selection is not expanded");
+activeTools = [];
+await runToolSelection();
+assert.deepEqual(activeTools, [], "Tools-off selection remains empty");
+activeTools = [...defaultPiTools];
+
 toolRegistry = toolRegistry.map(tool => tool.name === "grep"
   ? {...tool, sourceInfo: {source: "extension", path: "/custom/grep.ts"}} : tool);
-activeMode = "coder";
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
+await runToolSelection();
+assert.deepEqual(activeTools, [...defaultPiTools, "ls", "find"],
   "Do not auto-activate unknown or third-party tools by name");
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
-assert.deepEqual(activeTools, ["read", "bash", "write"], "Do not alter other providers");
-activeMode = "inspector";
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, outcomeCtx);
-assert.deepEqual(activeTools, ["read", "bash", "write", "ls", "find"],
-  "Inspector must not auto-activate third-party tools by name");
-for (const fn of handlers.get("before_agent_start") || []) await fn({}, {...outcomeCtx, model: {provider: "other"}});
-assert.deepEqual(activeTools, ["read", "bash", "write"], "Restore original catalog for other providers");
+await runToolSelection(otherProvider);
+assert.deepEqual(activeTools, defaultPiTools);
+// Preserve user removal of a tool previously added by Jack, including on
+// later turns. Do this last because the removal is retained for this extension.
+await runToolSelection();
+activeTools = activeTools.filter(name => name !== "find");
+await runToolSelection();
+assert.deepEqual(activeTools, [...defaultPiTools, "ls"]);
+await runToolSelection(otherProvider);
+assert.deepEqual(activeTools, defaultPiTools);
 activeMode = "agentic";
-console.log("Pi Architect and Inspector native inspection availability: PASS");
+console.log("Pi universal native inspection availability and explicit tool selection: PASS");
 
 // Provider refresh follows host-owned stage capability, not display label.
 activeThinking = false;
@@ -608,7 +649,7 @@ healthRuntimeId = "runtime-agentic-01";
 const managedHandlers = new Map();
 const managedBus = new EventEmitter();
 const managedTools = new Map();
-let selectedTools = ["read", "bash"];
+let selectedTools = [...defaultPiTools];
 const metadataName = "mcp__jack_inspector__file_metadata";
 const managedPi = {
   events: {
@@ -619,7 +660,7 @@ const managedPi = {
     emit(name, payload) { managedBus.emit(name, payload); },
   },
   getActiveTools: () => [...selectedTools],
-  getAllTools: () => [...["read", "ls", "find", "grep", "bash"].map(name => ({
+  getAllTools: () => [...[...defaultPiTools, "ls", "find", "grep"].map(name => ({
     name, sourceInfo: {source: "builtin", path: "<builtin:" + name + ">"},
   })), ...managedTools.values()],
   setActiveTools(names) { selectedTools = [...names]; },
