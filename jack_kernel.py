@@ -1224,6 +1224,15 @@ def _inspector_enabled(_selected: bool = (_reasoning_level == "inspector")) -> b
     return _selected
 
 
+def _debugger_protected_inspection_enabled(_selected: bool = (
+    ACTIVE_REASONING_PROFILE["mode"] == "code_debugging"
+    and os.getenv("JACK_DEBUGGER_PROTECTED_INSPECTION", "0").strip().lower()
+    in {"1", "true", "yes", "on"}
+)) -> bool:
+    """Explicit startup-owned inspection fallback, not an OS sandbox."""
+    return _selected
+
+
 if _inspector_enabled() and CFG.agentic_profile not in {"flash", "balanced", "thorough"}:
     raise RuntimeError("Inspector requires JACK_AGENTIC_PROFILE flash, balanced, or thorough")
 TRANSLATOR_MODE = ACTIVE_REASONING_PROFILE["mode"] == "translator"
@@ -2931,6 +2940,14 @@ def _debugging_report_only_tool_surface(
     removed = [_debugging_tool_name(tool) or "<unnamed>" for tool in tools if _debugging_tool_is_direct_mutator(tool)]
     if removed:
         LOG.info("Code Debugging report-only policy removed direct mutation tools: %s", ", ".join(removed))
+    if _debugger_protected_inspection_enabled():
+        import jack_path_policy
+        # Reuse established inspection contracts. No existing native executor
+        # has qualified protected arbitrary command execution. An inspect label
+        # alone cannot qualify a general-purpose shell.
+        kept = [tool for tool in kept if not jack_path_policy.is_command_capability_tool_name(
+            _debugging_tool_name(tool))]
+        return _inspector_project_tools(kept, tool_choice)
     if not kept:
         # Withhold all mutators; keep the legitimate report-only task.
         return [], "none"
@@ -4256,6 +4273,14 @@ def _inspector_call_allowed(call: Any) -> bool:
         return _read_only_operation_allowed(function.get("arguments"), "op", ("view", "search"))
 
     return True
+
+
+def _debugger_protected_call_allowed(call: Any) -> bool:
+    """Reuse inspection operation contracts; never infer shell containment."""
+    if not _inspector_call_allowed(call):
+        return False
+    import jack_path_policy
+    return not jack_path_policy.is_command_capability_tool_name(call["function"].get("name"))
 
 
 def _inspector_project_tools(tools: Any, choice: Any) -> Tuple[List[Dict[str, Any]], Any]:
@@ -6474,6 +6499,8 @@ def _tool_call_validation_errors(
         if schema is None:
             if _inspector_enabled() and _inspector_tool_blocked(name):
                 errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
+            elif _debugger_protected_inspection_enabled() and not _debugger_protected_call_allowed(call):
+                errors.append(f"tool call {index}: Debugger protected inspection withheld tool: inspection authority not established")
             else:
                 errors.append(f"tool call {index} names unavailable tool {name!r}")
             continue
@@ -6499,6 +6526,8 @@ def _tool_call_validation_errors(
             errors.append(f"tool call {index} ({name}): missing required propert{'y' if len(missing)==1 else 'ies'} " + ", ".join(missing))
         elif _inspector_enabled() and not _inspector_call_allowed(call):
             errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
+        elif _debugger_protected_inspection_enabled() and not _debugger_protected_call_allowed(call):
+            errors.append(f"tool call {index}: Debugger protected inspection withheld tool: inspection authority not established")
     return errors
 
 
@@ -6559,6 +6588,8 @@ def _phase4_partition_structured_tool_calls(
                 continue
             if _inspector_enabled() and not _inspector_call_allowed(call):
                 errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
+            elif _debugger_protected_inspection_enabled() and not _debugger_protected_call_allowed(call):
+                errors.append(f"tool call {index}: Debugger protected inspection withheld tool: inspection authority not established")
             else:
                 allowed.append(copy.deepcopy(call))
         return allowed, errors
@@ -6585,6 +6616,9 @@ def _phase4_partition_structured_tool_calls(
     for index, call in enumerate(calls):
         if _inspector_enabled() and not _inspector_call_allowed(call):
             errors.append(f"tool call {index}: Inspector withheld tool: read-only authority not established for this operation")
+            continue
+        if _debugger_protected_inspection_enabled() and not _debugger_protected_call_allowed(call):
+            errors.append(f"tool call {index}: Debugger protected inspection withheld tool: inspection authority not established")
             continue
         if not isinstance(call, dict):
             continue
@@ -6923,6 +6957,15 @@ def _phase4_executor_admission_decision(
             "contract_applied": False, "reason_code": "INSPECTOR_READ_ONLY",
         }
 
+    if _debugger_protected_inspection_enabled() and (
+            expected_call is None or not _debugger_protected_call_allowed(call)):
+        return {
+            "protocol_version": PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
+            "runtime_id": RUNTIME_ID, "lane_id": LANE_ID,
+            "tool_call_id": tool_call_id, "outcome": "DENY_AND_CONTINUE",
+            "contract_applied": False, "reason_code": "DEBUGGER_PROTECTED_INSPECTION",
+        }
+
     decision, contract_applied = jack_path_policy.authorize_executor_tool_call(
         _runtime_path_policy(),
         call,
@@ -7039,6 +7082,13 @@ def _tool_rejection_notice(
             "Use available authorized research or inspection alternatives, or report the capability limitation. "
             "Authorized web, MCP and session interactions remain available under existing policy. "
             "Describe proposed local file changes rather than performing them. Preserve completed work."
+        )
+    elif _debugger_protected_inspection_enabled() and any("Debugger protected inspection" in item for item in items):
+        guidance = (
+            "The withheld operation was not executed. Protected inspection does not grant "
+            "arbitrary command execution. Continue using available authorized inspection "
+            "tools, preserve accepted evidence, and report verification limitations. "
+            "Do not retry a withheld capability through another tool."
         )
     elif is_planner and (rejected_planner_mutation or any(
             "shell command is outside the inspection-only grammar" in item for item in items)):
@@ -8352,6 +8402,10 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         lines.append("Authority: Read-only investigation and design; Coder owns implementation and the final answer.")
     elif role == "debugger":
         lines.append("Authority: Report-only; do not mutate project files. Any available command tools are for non-mutating diagnostics only.")
+        if _debugger_protected_inspection_enabled():
+            lines.append("Protected inspection enabled: use authorized inspection tools; arbitrary command execution is unavailable. Preserve findings and report unavailable verification.")
+        else:
+            lines.append("Generic command execution is not a guaranteed read-only sandbox. Existing path and executor policy still apply.")
     else:
         lines.append("Authority: Use tools within existing Jack and harness permissions.")
     if _RUNTIME_PATH_POLICY is not None:
@@ -16972,6 +17026,10 @@ class JackQwenKernel:
             projected, _ = _inspector_project_tools(tools, tool_choice)
             if _tool_call_validation_errors(calls, projected):
                 raise HTTPException(status_code=500, detail="Inspector attempted to checkpoint a call outside its read-only authority")
+        if _debugger_protected_inspection_enabled():
+            projected, _ = _debugging_report_only_tool_surface(tools, tool_choice)
+            if tool_choice == "none" or _tool_call_validation_errors(calls, projected):
+                raise HTTPException(status_code=500, detail="Debugger attempted to checkpoint a call outside its protected inspection authority")
         if AGENTIC_CODER_MODE and stage_key == "coder_planner":
             errors = _coder_planner_tool_errors(calls) + _tool_call_validation_errors(calls, _coder_planner_tools(tools))
             if errors or tool_choice == "none":
