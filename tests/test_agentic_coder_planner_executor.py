@@ -780,6 +780,65 @@ def test_executor_wire_projection_does_not_add_user_authority(monkeypatch, tmp_p
     assert wire2[:-1] == wire
 
 
+@pytest.mark.parametrize("reasoning_level,planner", [
+    ("Local Agentic (Preserve Thinking)", "flash"),
+    ("Local Agentic (Preserve Thinking)", "balanced"),
+    ("Local Agentic (Preserve Thinking)", "thorough"),
+    ("one-shot-max", "thorough"),
+])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_executor_projection_preserves_role_local_recovery(monkeypatch, tmp_path,
+                                                        reasoning_level, planner, streamed):
+    import copy
+
+    k = load(monkeypatch, tmp_path, planner=planner, reasoning_level=reasoning_level)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    active = {"role": "user", "content": "Investigate the missing file and implement the correction"}
+    rejection = k._tool_rejection_notice(
+        ["tool is not read-only"], k.STAGES["coder_planner"].name)
+    advisory = {"role": "user", "content": "Architect-only recovery advice",
+                "_jack_internal_tool_validation_rejection": True,
+                "_jack_internal_coder_planner_advisory": True}
+    prior_notice = {"role": "user", "content": "Prior Architect recovery",
+                    "_jack_internal_tool_validation_rejection": True,
+                    "_jack_stage_key": "coder_planner"}
+    history = [{"role": "user", "content": "Earlier genuine task"},
+               prior_notice, {"role": "assistant", "content": "Earlier answer"},
+               active, rejection, advisory]
+    assert rejection.get("_jack_internal_coder_planner_rejection") is True
+    k._coder_append_plan(history, response("Implement and verify"))
+    profile = k.STAGES["extended_initial"]
+
+    def wire():
+        payload, _ = backend._build_stage_request(
+            model="test-model", messages=history, secondary_system="",
+            profile=profile, tools=None, tool_choice=None, streamed=streamed)
+        return payload["messages"]
+
+    initial = copy.deepcopy(history)
+    first = wire()
+    assert [m["content"] for m in first if m["role"] == "user"] == [
+        "Earlier genuine task", active["content"]]
+    assert all(m["content"] not in (rejection["content"], advisory["content"],
+                                   prior_notice["content"]) for m in first)
+    assert history == initial
+
+    executor_notice = k._tool_rejection_notice(
+        ["Missing diagnostic input"], profile.name)
+    history.append(executor_notice)
+    frozen = copy.deepcopy(history)
+    resumed = wire()
+    assert [m["content"] for m in resumed if m["role"] == "user"] == [
+        "Earlier genuine task", active["content"], executor_notice["content"]]
+    assert history == frozen
+
+    # Keep the existing integrity failure for an actually missing user role.
+    projected = backend._stage_messages_for_profile(history, profile)
+    missing = [m for m in projected if m.get("content") != active["content"]]
+    with pytest.raises(k.ForensicConflict, match="Coder Executor changed user roles"):
+        k._coder_project_executor_request(missing, history)
+
+
 def test_thorough_is_unchanged(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, "thorough")
     assert not k.AGENTIC_CODER_MODE
