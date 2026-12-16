@@ -9183,6 +9183,23 @@ def _coder_plan_wire_content(message):
     )
 
 
+def _coder_omit_planner_history(message, message_index, active_user_index, *, executor):
+    """Shared Architect-history projection; never omit an authentic user turn."""
+    if not isinstance(message, dict) or _jack_is_authentic_user_message(message):
+        return False
+    return (
+        executor and (
+            message.get("_jack_internal_coder_planner_rejection") is True
+            or message.get("_jack_internal_coder_planner_advisory") is True
+        )
+    ) or (
+        message_index < active_user_index and (
+            message.get("_jack_stage_key") == "coder_planner"
+            or message.get("_jack_coder_plan") is True
+        )
+    )
+
+
 def _coder_project_executor_request(stage_messages, source_view):
     """Preserve the initial Executor prefix across tool continuations."""
     if not AGENTIC_CODER_MODE or not _coder_has_plan(source_view):
@@ -9190,7 +9207,15 @@ def _coder_project_executor_request(stage_messages, source_view):
     target = active_response_target(source_view)
     if target is None:
         raise ForensicConflict("Coder missing authenticated request")
-    sources = [m for m in source_view if m.get("role") == "user"]
+    # Use the same stage-local exclusion contract as model projection. Keep
+    # genuine user turns and Executor recovery messages in the invariant;
+    # Architect-only host notices are deliberately absent from this wire.
+    active_user_index = int(target["history_index"])
+    sources = [
+        m for i, m in enumerate(source_view)
+        if m.get("role") == "user"
+        and not _coder_omit_planner_history(m, i, active_user_index, executor=True)
+    ]
     wires = [m for m in stage_messages if m.get("role") == "user"]
     if len(sources) != len(wires):
         raise ForensicConflict("Coder Executor changed user roles")
@@ -12540,18 +12565,9 @@ class OpenAICompatibleBackend:
             # During Coder execution, preserve the plan and read-only evidence.
             # Planner-only repair directives are not Coder instructions. The
             # same-stage projection is stable and canonical history is untouched.
-            if (AGENTIC_CODER_MODE
-                    and profile.name == "Agentic native pass 1"
-                    and (message.get("_jack_internal_coder_planner_rejection") is True
-                         or message.get("_jack_internal_coder_planner_advisory") is True)):
-                continue
-            if (
-                AGENTIC_CODER_MODE
-                and message_index < active_user_index
-                and (
-                    message.get("_jack_stage_key") == "coder_planner"
-                    or message.get("_jack_coder_plan") is True
-                )
+            if AGENTIC_CODER_MODE and _coder_omit_planner_history(
+                message, message_index, active_user_index,
+                executor=profile.name == "Agentic native pass 1",
             ):
                 continue
             if (message_index < active_user_index
