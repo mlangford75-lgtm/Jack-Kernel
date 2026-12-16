@@ -1,6 +1,6 @@
 # Jack Kernel — Programmable Cognition, Deterministic Control
 
-**A universal inference kernel for staged reasoning, context management, tool authority and deterministic security.**
+**A universal inference kernel for programmable cognition, adaptive error recovery, context management, tool authority and deterministic security.**
 
 **Probabilistic cognition may propose, but deterministic software must dispose.**
 
@@ -9,6 +9,38 @@ Jack is a local-first, host-authoritative inference runtime designed to improve 
 **Current Main development version:** v0.5.0-dev.1 · **Last published package:** v0.1.1
 
 [Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
+
+## Adaptive Corrective Guidance — make mistakes recoverable
+
+**Jack is designed to make the same model and agent more capable in practice, not to require an infallible model.**
+
+A tool error is not necessarily a task failure. When an action fails, the model often has to infer what went wrong and how to proceed from an ambiguous tool response. Jack's **Adaptive Corrective Guidance (ACG)** adds concise, evidence-driven feedback at the existing inference continuation boundary. Rather than relying exclusively on a static system prompt to anticipate every possible mistake, Jack can respond to the problem that actually occurred.
+
+```mermaid
+flowchart LR
+    A["Model proposes action"] --> B["Jack validates authority"]
+    B --> C["Harness executes authorized tool"]
+    C --> D["Jack binds reported outcome"]
+    D --> E{"Corrective guidance warranted?"}
+    E -->|Yes| F["Jack Kernel Message"]
+    E -->|No| G["Continue with evidence"]
+    F --> H["Model adapts and continues"]
+    G --> H
+    H --> A
+```
+
+For example, a directory-read failure can prompt Jack to identify available listing or search tools; a failed edit can prompt verification of the current file before another attempt. These are targeted recovery opportunities, not new task instructions. Jack preserves successful sibling operations, distinguishes failed from unknown effects, and leaves the next authorized action to the model.
+
+- **Adaptive, not merely static prompting:** guidance reflects the observed outcome, active cognitive stage and actual callable tool catalog.
+- **Model-independent by design:** the recovery path does not require native thinking or a particular model family.
+- **No additional supervisory inference:** deterministic classification and guidance operate within the normal tool/continuation cycle. Guidance consumes context tokens; total efficiency remains a measured outcome.
+- **Proportional assistance:** independent recovery remains possible; legitimate repeated inspection is not automatically a failure. Genuine security denials remain binding.
+
+**The objective is not zero tool errors. It is fewer recoverable errors becoming task failures, without sacrificing useful work or legitimate authority.**
+
+ACG is implemented on the v0.5.0-dev.1 Main development line. Shared recovery behavior and the Pi inspection-catalog extension have repository-verifiable automated evidence. The operator's matched thinking-off/thinking-on experiments with a quantized local model provide a promising live lead: backend request captures reportedly show context-specific Jack messages followed by changed tool choices or arguments. The private captures and runner have not been independently reviewed or published; this is not a causal benchmark, a guarantee of recovery, or final cross-harness qualification.
+
+[How ACG works, examples and evidence](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md) · [Universal Jack Kernel Message](Documentation/UNIVERSAL_KERNEL_MESSAGE.md)
 
 ## Architecture
 
@@ -25,6 +57,7 @@ The analogy is host-authoritative mediation, not equivalent OS privilege. Determ
 | **Programmable cognition** | Native reasoning controls, staged investigation, independent implementation and cognitive memory. |
 | **Context management** | Authenticated history projection, useful evidence retention and retirement of historical native reasoning. |
 | **Deterministic security** | Host-owned authority, pre-release screening, consequence enforcement and integrity. |
+| **Adaptive Corrective Guidance** | Evidence-driven, role-aware feedback after actual failures or unchanged returns; no additional supervisory inference. |
 | **Operational resilience** | Bounded tool recovery, same-task continuation and preservation of legitimate work. |
 | **Universal integration** | Independent harnesses and compatible backends without rewriting third-party harnesses. |
 | **Orchestration** | Optional authenticated supervisor-to-Pi-worker control, separate from inference. |

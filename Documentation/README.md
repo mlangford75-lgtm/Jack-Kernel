@@ -6,6 +6,10 @@ The central technical reference. Start with the [project overview](../README.md)
 
 [Jack Building Philosophy](../JACK_BUILDING_PHILOSOPHY.md) is the permanent engineering charter. [Governing Build Documents](Governing-Build-Documents/README.md) contains the active governing plans; completed programs are archived without retiring the charter.
 
+## Adaptive Corrective Guidance
+
+[Adaptive Corrective Guidance (ACG)](ADAPTIVE_CORRECTIVE_GUIDANCE.md) is a central Jack capability: concise evidence-driven feedback after actual operational obstacles, preserving the model's judgment, legitimate work and stage authority without an additional supervisory inference. Read the control loop, concrete examples and evidence-based recovery metrics, and see the [Universal Jack Kernel Message](UNIVERSAL_KERNEL_MESSAGE.md) for the underlying host-owned messages. The implementation is on the Main development line; full live qualification and causal benchmarking remain outstanding.
+
 ## Architecture and cognition
 
 | Subject | Reference |
@@ -14,7 +18,7 @@ The central technical reference. Start with the [project overview](../README.md)
 | Cognitive stages, memory and evidence | [Cognition and Context Management](COGNITION_AND_CONTEXT.md) · [Agent profiles](../Agents/README.md) |
 | Inspector (experimental) | [Read-only cognitive operation](INSPECTOR.md) |
 | Dynamic Reasoning (experimental) | [Independent reasoning and output budgets; One-Shot Max](DYNAMIC_REASONING.md) |
-| Adaptive Corrective Guidance (experimental) | [Evidence-driven operational recovery](ADAPTIVE_CORRECTIVE_GUIDANCE.md) |
+| Adaptive Corrective Guidance (Main development) | [Evidence-driven recovery, examples and qualification](ADAPTIVE_CORRECTIVE_GUIDANCE.md) |
 | Context efficiency (development) | [Authenticated completed-turn evidence retirement](EVIDENCE_RETIREMENT.md) |
 | Recovery | [Loop Detector](LOOP_DETECTOR.md) · [Recovery boundaries](../docs/security/RECOVERY_BOUNDARIES.md) |
 | Optional worker supervision | [Orchestration](Orchestration/README.md) |
