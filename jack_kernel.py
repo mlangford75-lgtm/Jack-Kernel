@@ -7088,6 +7088,11 @@ def _tool_rejection_notice(
             guidance += " For work intended inside the workspace, correct the destination to a workspace-relative filename."
         if is_planner:
             guidance += " Remain read-only; correct an authorized inspection using its actual schema, or finish the specification if the evidence is sufficient."
+    if (CODE_DEBUGGING_MODE and stage_name.startswith("Code Debugging Pass ")
+            and _TOOLS_OFF_RECOVERY_ERROR not in items):
+        guidance += (" Jack Kernel Message: Remain report-only. Correct only non-mutating "
+                     "diagnostic operations; describe any required project changes or "
+                     "state-changing verification for the work agent. Preserve existing findings.")
     notice = {
         "role": "user",
         "content": (
@@ -7536,8 +7541,12 @@ def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
         return advisory + " Report unresolved work honestly; do not assert successful completion."
     if _inspector_enabled() and stage_key == "extended_initial":
         return advisory + " Inspector: remain read-only and distinguish supported findings from unverified gaps."
-    if CODE_DEBUGGING_MODE:
-        return advisory + " Debugger: distinguish diagnostic-tool limitations from target-code defects and preserve pass findings."
+    if CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(stage_key) is not None:
+        return advisory + (
+            " Jack Kernel Message: Debugger is report-only. Continue non-mutating diagnostics, "
+            "distinguish tool limitations from target-code defects, preserve pass findings, "
+            "and describe required changes or state-changing verification for the work agent."
+        )
     if not AGENTIC_CODER_MODE:
         return advisory
     if stage_key == "extended_initial":
@@ -17767,6 +17776,8 @@ class JackQwenKernel:
             and call.get("id") in state.expected_tool_call_ids
         }
         uncertain_failed_effect = False
+        debugger_effect_observed = False
+        debugger_pass = CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(state.stage_key) is not None
         for item in tool_messages:
             call_id = item.get("tool_call_id")
             call = admitted_calls.get(call_id)
@@ -17782,6 +17793,13 @@ class JackQwenKernel:
                 # This is advisory, not an additional replay prohibition.
                 uncertain_failed_effect = True
             function = call.get("function", {}) if isinstance(call, dict) else {}
+            if (debugger_pass and call is not None and effect == "MUTATION"
+                    and function.get("name") not in {"create_goal", "update_goal"}
+                    and (state.tool_recovery is None
+                         or call_id not in state.tool_recovery.seen_tool_ids)):
+                # Existing recovery classification is a possible-effect signal,
+                # not a proof of mutation, project scope, or authorization.
+                debugger_effect_observed = True
             capability = _read_only_capability(function.get("name"), inspector=True)
             # Exact native and operator-registered read contracts do not
             # depend on the request shell dialect. Preserve their evidence
@@ -17863,6 +17881,14 @@ class JackQwenKernel:
                 "Continue legitimate corrective work."
             )
             operation_advice = " ".join(filter(None, (operation_advice, effect_advice)))
+        debugger_advice_due = debugger_effect_observed and not _stage_recovery_notice_seen(
+            history, state.stage_key, "_jack_internal_debugger_effect_advisory")
+        if debugger_advice_due:
+            operation_advice = " ".join(filter(None, (operation_advice,
+                "A returned diagnostic operation has a possible state-changing effect. "
+                "The return alone does not establish whether project files changed. "
+                "If relevant, inspect the affected state without modifying it; do not "
+                "repeat a mutation or automatically undo possible effects.")))
         if operation_advice:
             notice = {
                 "role": "user",
@@ -17871,6 +17897,8 @@ class JackQwenKernel:
                 "_jack_internal_tool_validation_rejection": True,
                 **({"_jack_internal_failed_effect_advisory": state.stage_key}
                    if effect_advice_due else {}),
+                **({"_jack_internal_debugger_effect_advisory": state.stage_key}
+                   if debugger_advice_due else {}),
             }
             if AGENTIC_CODER_MODE and state.stage_key == "coder_planner":
                 notice["_jack_internal_coder_planner_advisory"] = True
