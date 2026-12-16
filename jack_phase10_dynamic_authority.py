@@ -121,6 +121,10 @@ def _material(state, context_type):
         "durable_retry_accounting": getattr(state, "durable_retry_accounting", None),
         "interrupted_inference": getattr(state, "interrupted_inference", False),
         "debugging_run_id": state.debugging_run_id,
+        # Debugger-only material. Preserve the existing seal format for
+        # every non-Debugger/durable checkpoint.
+        **({"debugging_user_request_json": state.debugging_user_request_json}
+           if getattr(state, "debugging_user_request_json", None) is not None else {}),
         "deferred_rejections": state.deferred_tool_rejection_errors,
         "deferred_policy_keys": getattr(state, "deferred_tool_policy_keys", ()),
         "deferred_retry_payload": getattr(state, "deferred_tool_retry_payload", None),

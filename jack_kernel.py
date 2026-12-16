@@ -2962,6 +2962,8 @@ class DebuggingRunState:
     final_report: str = ""
     pending_final_report: str = ""
     streamed_completion_digest: str = ""
+    # Exact caller-origin user message, independent of the fresh-pass projection.
+    continuation_user_request_json: Optional[str] = field(default=None, repr=False)
     registration_order: int = field(default_factory=time.monotonic_ns)
     active_request: Optional[object] = field(default=None, repr=False, compare=False)
 
@@ -3177,6 +3179,14 @@ def _debugging_new_report_path() -> Path:
     return DEBUGGING_REPORTS_ROOT / f"Debugging_Report_{stamp}_{micros:06d}_{suffix}.md"
 
 
+def _debugging_capture_continuation_user(messages: List[Dict[str, Any]]) -> str:
+    """Retain exact caller user values, never a rendered pass or a text preview."""
+    artifact = _agentic_shadow_capture_user_request(messages)
+    if artifact is None:
+        raise TaskContinuationUnavailable("unbound_tool")
+    return artifact.message_json
+
+
 def _debugging_request_fingerprint(request_body: Dict[str, Any]) -> str:
     """Return deterministic identity for one debugging transaction."""
     identity_body = {
@@ -3247,6 +3257,7 @@ def _debugging_pending_final_report_run_for_request(
 def _debugging_create_run(
     initial_request: str,
     request_fingerprint: str = "",
+    continuation_user_request_json: Optional[str] = None,
 ) -> DebuggingRunState:
     DEBUGGING_ROOT.mkdir(parents=True, exist_ok=True)
     DEBUGGING_REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -3264,6 +3275,7 @@ def _debugging_create_run(
         intake_history=[{"role": "user", "content": initial_request.strip()}],
         summaries={},
         request_fingerprint=str(request_fingerprint or ""),
+        continuation_user_request_json=continuation_user_request_json,
     )
     _debugging_write_open_intake_report(run)
     _debugging_claim_run(run)
@@ -14419,6 +14431,9 @@ class PendingToolResume:
     durable_restore_boot: Optional[str] = field(default=None, repr=False)
     durable_retry_accounting: Optional[Dict[str, Any]] = field(default=None, repr=False)
     interrupted_inference: bool = False
+    # Debugger projects a fresh diagnostic history; seal its caller authority
+    # separately. Other agents retain their existing history-based contract.
+    debugging_user_request_json: Optional[str] = field(default=None, repr=False)
 
 
 class RuntimeActivityTracker:
@@ -16597,6 +16612,7 @@ class JackQwenKernel:
             self._claim_request_resume(state)
 
         run = _debugging_get_run(state.run_id)
+        run.continuation_user_request_json = _debugging_capture_continuation_user(messages)
         user_message = {
             "role": "user",
             "content": reply_text,
@@ -16812,6 +16828,8 @@ class JackQwenKernel:
             state.in_flight = True
             self._claim_request_resume(state)
 
+        run = _debugging_get_run(state.debugging_run_id)
+        run.continuation_user_request_json = _debugging_capture_continuation_user(messages)
         user_message = {
             "role": "user",
             "content": reply_text,
@@ -17067,6 +17085,12 @@ class JackQwenKernel:
         if (not withheld_ids or not deferred_errors or not isinstance(retry_payload, str)
                 or len(retry_payload) > _TOOL_RETRY_PAYLOAD_MAX_BYTES):
             retry_payload = None
+        debugging_user_request_json = None
+        if CODE_DEBUGGING_MODE:
+            run = _debugging_get_run(debugging_run_id)
+            debugging_user_request_json = run.continuation_user_request_json
+            if debugging_user_request_json is None:
+                raise TaskContinuationUnavailable("unbound_tool")
         state = PendingToolResume(
             resume_id=f"jack-resume-{uuid.uuid4().hex}",
             tool_recovery=copy.deepcopy(_TOOL_RECOVERY_STATE.get()),
@@ -17082,6 +17106,7 @@ class JackQwenKernel:
             expected_tool_call_ids=call_ids,
             created_at=time.time(),
             debugging_run_id=debugging_run_id,
+            debugging_user_request_json=debugging_user_request_json,
             deferred_tool_rejection_errors=deferred_errors,
             withheld_tool_call_ids=withheld_ids,
             deferred_tool_retry_payload=retry_payload,
@@ -17630,7 +17655,19 @@ class JackQwenKernel:
             # contradict the checkpoint's original authenticated objective.
             # Reject only the conflicting request; do not retire or modify
             # the independently owned checkpoint or its accepted evidence.
-            if active_response_target(messages) is not None:
+            if CODE_DEBUGGING_MODE:
+                # The checkpoint is already verified above. Its sealed run and
+                # caller-origin message, not a generated pass/registry user role,
+                # own the continuation. Result-only requests remain supported.
+                run = _DEBUGGING_RUNS.get(state.debugging_run_id or "")
+                owned_user = state.debugging_user_request_json
+                if (run is None or _debugging_pass_from_stage_key(state.stage_key) is None
+                        or owned_user is None or owned_user != run.continuation_user_request_json):
+                    raise TaskContinuationUnavailable("unbound_tool")
+                if (active_response_target(messages) is not None
+                        and _debugging_capture_continuation_user(messages) != owned_user):
+                    raise TaskContinuationUnavailable("unbound_tool")
+            elif active_response_target(messages) is not None:
                 owned_task = _agentic_shadow_capture_user_request(state.history)
                 supplied_task = _agentic_shadow_capture_user_request(messages)
                 if owned_task is not None and supplied_task != owned_task:
@@ -18934,6 +18971,7 @@ class JackQwenKernel:
             run = _debugging_create_run(
                 initial_request,
                 request_fingerprint=_debugging_request_fingerprint(request_body),
+                continuation_user_request_json=_debugging_capture_continuation_user(messages),
             )
             intake_history = [{"role": "user", "content": initial_request}]
             return await self._run_debugging_intake_nonstream(
@@ -20181,6 +20219,7 @@ class JackQwenKernel:
                                 request_fingerprint=_debugging_request_fingerprint(
                                     request_body
                                 ),
+                                continuation_user_request_json=_debugging_capture_continuation_user(messages),
                             )
                             history = [
                                 {"role": "user", "content": initial_request}

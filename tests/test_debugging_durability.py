@@ -7,11 +7,13 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import pytest
+
 SRC = Path(__file__).resolve().parents[1] / "jack_kernel.py"
 
 
-def load():
-    os.environ["JACK_REASONING_LEVEL"] = "code-debugging"
+def load(mode="code-debugging"):
+    os.environ["JACK_REASONING_LEVEL"] = mode
     os.environ["JACK_FORENSIC_ARCHIVE_MODE"] = "off"
     os.environ["JACK_BACKEND_MODEL"] = "test-model"
 
@@ -390,5 +392,99 @@ def test_streamed_debugging_intake_question_remains_public(monkeypatch, tmp_path
         assert frames[-1] == b"data: [DONE]\n\n"
     try:
         asyncio.run(run())
+    finally:
+        m._debugging_close_completed_index()
+
+
+@pytest.mark.parametrize("mode", ["code-debugging", "code-debugging-deep"])
+@pytest.mark.parametrize("streamed", [True, False])
+def test_debugger_tool_continuation_uses_exact_caller_authority(monkeypatch, tmp_path, mode, streamed):
+    m = load(mode)
+    monkeypatch.setattr(m, "DEBUGGING_REPORTS_ROOT", tmp_path)
+    kernel = m.JackQwenKernel(None, m.CFG)
+    user = {"role": "user", "content": "  Audit the project.  "}
+    tools = [{"type": "function", "function": {
+        "name": "read", "parameters": {"type": "object"}}}]
+    base = {"tools": tools, "tool_choice": "auto"}
+    stages = []
+    issued = {}
+    observed = []
+
+    async def stage(history, secondary_system, stage_key, usage, **kwargs):
+        stages.append(stage_key)
+        if stage_key == "debug_intake":
+            return response(m._DEBUGGING_INTAKE_COMPLETE_PREFIX + " Ready.")
+        if stage_key == "debug_summary":
+            return response("Final repair specification.")
+        if stage_key in {"debug_pass_1", "debug_pass_2"}:
+            if not kwargs.get("same_stage_resume"):
+                assert "EXACT USER-ORIGIN DEBUGGING INTAKE" in history[0]["content"]
+                calls = [{"id": stage_key + "-" + str(i), "type": "function",
+                          "function": {"name": "read", "arguments": json.dumps({"path": str(i)})}}
+                         for i in range(3)]
+                issued[stage_key] = calls
+                data = response("")
+                data["choices"][0]["message"]["tool_calls"] = calls
+                data["choices"][0]["finish_reason"] = "tool_calls"
+                return data
+            observed.extend(item["tool_call_id"] for item in history if item.get("role") == "tool")
+            assert {item["tool_call_id"] for item in history if item.get("role") == "tool"} == {
+                call["id"] for call in issued[stage_key]}
+        return response("Confirmed finding for " + stage_key)
+
+    async def stage_stream(*args, **kwargs):
+        data = await stage(*args, **kwargs)
+        content = data["choices"][0]["message"]["content"]
+        if content:
+            yield {"kind": "content", "text": content}
+        yield {"kind": "result", "data": data}
+
+    monkeypatch.setattr(kernel, "_run_stage", stage)
+    monkeypatch.setattr(kernel, "_run_stage_streamed", stage_stream)
+
+    async def invoke(messages):
+        body = {**base, "messages": messages}
+        if not streamed:
+            result = await kernel.run(body)
+            return result.finish_reason, result.content, result.tool_calls or []
+        frames = [frame async for frame in kernel.stream(body)]
+        choices = [choice for frame in frames if frame.startswith(b"data: {")
+                   for choice in json.loads(frame[6:]).get("choices", [])]
+        calls = [call for choice in choices for call in choice.get("delta", {}).get("tool_calls", [])]
+        calls = [{k: v for k, v in call.items() if k != "index"} for call in calls]
+        content = "".join(choice.get("delta", {}).get("content", "") for choice in choices)
+        assert frames[-1] == b"data: [DONE]\n\n"
+        return next(choice["finish_reason"] for choice in choices if choice.get("finish_reason")), content, calls
+
+    async def scenario():
+        messages = [user]
+        finish, _, calls = await invoke(messages)
+        assert finish == "tool_calls" and len(calls) == 3
+        for pass_number in (1, 2):
+            messages = messages + [{"role": "assistant", "content": "", "tool_calls": calls}] + [
+                {"role": "tool", "tool_call_id": call["id"], "content": "Verified read " + call["id"]}
+                for call in calls]
+            if pass_number == 1:
+                # A conflicting task cannot consume the valid checkpoint.
+                wrong = [{"role": "user", "content": "Different task."}] + messages[1:]
+                with pytest.raises(m.TaskContinuationUnavailable) as error:
+                    await invoke(wrong)
+                assert error.value.reason == "unbound_tool"
+                assert not observed
+            finish, content, calls = await invoke(messages)
+            if pass_number == 1:
+                assert finish == "tool_calls" and len(calls) == 3
+            else:
+                assert finish == "stop" and "Final repair specification." in content
+        assert len(observed) == len(set(observed)) == 6
+        assert stages.count("debug_intake") == 1
+        assert stages.count("debug_pass_1") == stages.count("debug_pass_2") == 2
+        assert not kernel._pending_tool_resumes
+        reports = list(tmp_path.glob("Debugging_Report_*.md"))
+        assert len(reports) == 1
+        assert "Final repair specification." in reports[0].read_text(encoding="utf-8")
+
+    try:
+        asyncio.run(scenario())
     finally:
         m._debugging_close_completed_index()
