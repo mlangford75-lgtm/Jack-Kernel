@@ -89,7 +89,7 @@ const pi = {
   },
 };
 
-const { default: installProvider } = await import(
+const { default: installProvider, nativeOperationalNotice } = await import(
   pathToFileURL(modulePath).href + `?v=${Date.now()}`
 );
 await installProvider(pi);
@@ -203,5 +203,107 @@ assert.equal(result?.block, true);
 assert.equal(admissionCalls.length, callsBeforePowerShell + 1);
 assert.equal(admissionCalls.at(-1).command_dialect, "powershell");
 
+// Deterministic executor-observation fixtures. No Windows Store process,
+// interpreter or arbitrary model command is executed by these tests.
+function reparseDump(family, entry, target, tag = "8000001b") {
+  const data = Buffer.concat([Buffer.from([3, 0, 0, 0]),
+    Buffer.from([family, entry, target, "0", ""].join("\0"), "utf16le")]);
+  let output = "Reparse Tag Value : 0x" + tag + "\nReparse Data Length: 0x" +
+    data.length.toString(16) + "\nReparse Data:\n";
+  for (let offset = 0; offset < data.length; offset += 16) {
+    output += offset.toString(16).padStart(4, "0") + ":  " +
+      [...data.subarray(offset, offset + 16)].map(byte => byte.toString(16).padStart(2, "0")).join(" ") + "\n";
+  }
+  return output;
+}
+const family = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
+const redirector = reparseDump(family, family + "!PythonRedirector",
+  "C:\\Program Files\\WindowsApps\\Microsoft.DesktopAppInstaller_1.29_x64__8wekyb3d8bbwe\\AppInstallerPythonRedirector.exe");
+const genuineStorePython = reparseDump("PythonSoftwareFoundation.Python.3.14_qbz5n2kfra8p0",
+  "PythonSoftwareFoundation.Python.3.14_qbz5n2kfra8p0!Python",
+  "C:\\Program Files\\WindowsApps\\PythonSoftwareFoundation.Python.3.14_3.14.11_x64__qbz5n2kfra8p0\\python.exe");
+let settings = {};
+let origin = {source: "builtin", path: "<builtin:bash>"};
+let resolution = "file\n/c/Users/test/AppData/Local/Microsoft/WindowsApps/python3.exe\n";
+let metadata = redirector;
+let probes = 0;
+let inspections = 0;
+let probeExit = 0;
+let probeThrows = false;
+const operationalPi = {
+  getAllTools: () => [{name: "bash", sourceInfo: origin}],
+  getSettings: () => settings,
+};
+const operationalOptions = {
+  platform: "win32",
+  env: {LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local"},
+  loadPi: async () => ({
+    getShellConfig: () => ({shell: "C:\\Program Files\\Git\\bin\\bash.exe", args: ["-c"]}),
+    createLocalBashOperations: ({shellPath}) => ({
+      async exec(command, cwd, options) {
+        probes++;
+        assert.equal(shellPath, "C:\\Program Files\\Git\\bin\\bash.exe");
+        assert.equal(cwd, ctx.cwd);
+        assert.match(command, /^builtin type -t python3?(?:\.exe)? && builtin command -v python3?(?:\.exe)?$/);
+        assert.equal(options.timeout, 2);
+        if (probeThrows) throw new Error("probe unavailable");
+        options.onData(Buffer.from(resolution));
+        return {exitCode: probeExit};
+      },
+    }),
+  }),
+  lstat: () => { throw Object.assign(new Error("not found"), {code: "ENOENT"}); },
+  readReparse: async alias => {
+    inspections++;
+    assert.equal(alias, "C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe");
+    return metadata;
+  },
+};
+const checkOperational = (command, overrides = {}, context = ctx) => nativeOperationalNotice(
+  operationalPi, {toolName: "bash", input: {command}}, context,
+  {...operationalOptions, ...overrides});
+assert.match(await checkOperational('python3 -c "print(1)"'), /App Installer Python redirector/);
+assert.equal(probes, 1);
+assert.equal(inspections, 1);
+resolution = "file\n/c/Users/test/AppData/Local/Microsoft/WindowsApps/python3\n";
+assert.match(await checkOperational("python3 -m pytest"), /not executed/);
+assert.equal(await checkOperational("python3 -m pytest", {lstat: () => ({})}), undefined);
+resolution = "file\n/c/Users/test/AppData/Local/Microsoft/WindowsApps/python3.exe\n";
+metadata = genuineStorePython;
+assert.equal(await checkOperational("python3 -V"), undefined);
+metadata = redirector.replace("8000001b", "a000000c");
+assert.equal(await checkOperational("python3 -V"), undefined);
+metadata = "";
+assert.equal(await checkOperational("python3 -V"), undefined);
+metadata = redirector;
+resolution = "file\n/c/Python314/python3.exe\n";
+assert.equal(await checkOperational("python3 -V"), undefined);
+resolution = "function\npython3\n";
+assert.equal(await checkOperational("python3 -V"), undefined);
+resolution = "file\n/c/Users/test/AppData/Local/Microsoft/WindowsApps/python3.exe\n";
+probeExit = 1;
+assert.equal(await checkOperational("python3 -V"), undefined);
+probeExit = 0;
+probeThrows = true;
+assert.equal(await checkOperational("python3 -V"), undefined);
+probeThrows = false;
+const beforeSkipped = probes;
+origin = {source: "extension", path: "custom-bash.ts"};
+assert.equal(await checkOperational("python3 -V"), undefined);
+origin = {source: "builtin", path: "builtin:bash"};
+settings = {shellCommandPrefix: "source environment.sh"};
+assert.equal(await checkOperational("python3 -V"), undefined);
+settings = {shellPath: "C:\\Custom\\bash.exe"};
+assert.equal(await checkOperational("python3 -V"), undefined);
+settings = {};
+assert.equal(await checkOperational("python3 -V", {platform: "linux"}), undefined);
+assert.equal(await checkOperational("python3 -V", {env: {...operationalOptions.env, BASH_ENV: "setup.sh"}}), undefined);
+assert.equal(await checkOperational("python3 -V", {}, {...ctx, sessionEnv: {PATH: "custom"}}), undefined);
+assert.equal(await checkOperational('echo "python3 -V"'), undefined);
+assert.equal(await checkOperational("PATH=other python3 -V"), undefined);
+assert.equal(await checkOperational("./.venv/Scripts/python.exe -V"), undefined);
+assert.equal(probes, beforeSkipped);
+assert.equal(abortCount, 1);
+
 await new Promise((resolve) => server.close(resolve));
-console.log("Pi Phase-4 executor admission harness: PASS");
+console.log("Pi Phase-4 executor admission and operational preflight harness: PASS");

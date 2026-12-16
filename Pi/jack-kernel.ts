@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { execFile } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -24,6 +25,135 @@ const COMMAND_DIALECT_BY_TOOL = new Map([
   ["powershell", "powershell"],
   ["pwsh", "powershell"],
 ]);
+
+// Operational preflight is not a security decision. Only positively identified
+// local executor obstacles may withhold a call; missing evidence is neutral.
+function appInstallerPythonRedirector(output) {
+  if (typeof output !== "string" || !/\b0x8000001b\b/i.test(output)) return false;
+  const length = /Reparse Data Length:\s*0x([0-9a-f]+)/i.exec(output);
+  if (!length) return false;
+  const size = parseInt(length[1], 16);
+  if (size < 8 || size > 16384 || size % 2) return false;
+  const bytes = [];
+  for (const line of output.split(/\r?\n/)) {
+    const row = /^\s*([0-9a-f]{4,8}):\s+(.+)$/i.exec(line);
+    if (!row) continue;
+    if (parseInt(row[1], 16) !== bytes.length || bytes.length >= size) return false;
+    const count = Math.min(16, size - bytes.length);
+    const cells = row[2].trimStart().split(/\s+/).slice(0, count);
+    if (cells.length !== count || cells.some(cell => !/^[0-9a-f]{2}$/i.test(cell))) return false;
+    bytes.push(...cells.map(cell => parseInt(cell, 16)));
+  }
+  if (bytes.length !== size) return false;
+  const data = Buffer.from(bytes);
+  if (data.readUInt32LE(0) !== 3) return false;
+  const [family, entry, executable] = data.subarray(4).toString("utf16le").split("\0");
+  return /^Microsoft\.DesktopAppInstaller_8wekyb3d8bbwe$/i.test(family || "") &&
+    /^Microsoft\.DesktopAppInstaller_8wekyb3d8bbwe!PythonRedirector$/i.test(entry || "") &&
+    /\\WindowsApps\\Microsoft\.DesktopAppInstaller_[^\\]+\\AppInstallerPythonRedirector\.exe$/i.test(executable || "");
+}
+
+function readWindowsReparsePoint(aliasPath, env) {
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT;
+  if (typeof systemRoot !== "string" || !/^[a-z]:[\\/]/i.test(systemRoot)) return Promise.resolve("");
+  const executable = path.win32.join(systemRoot, "System32", "fsutil.exe");
+  return new Promise(resolve => {
+    // No model command, target launch, shell expansion, elevation or output
+    // disclosure. Query only the already resolved Python alias's metadata.
+    execFile(executable, ["reparsepoint", "query", aliasPath], {
+      timeout: 1500, windowsHide: true, encoding: "utf8", maxBuffer: 65536,
+    }, (error, stdout) => resolve(error ? "" : stdout));
+  });
+}
+
+function resolvedWindowsPath(value) {
+  const msys = /^\/(?:cygdrive\/)?([a-z])\/(.+)$/i.exec(value);
+  const candidate = msys ? msys[1] + ":/" + msys[2] : value;
+  if (!/^[a-z]:[\\/]/i.test(candidate)) return null;
+  return path.win32.normalize(candidate);
+}
+
+// Public Pi shell operations are loaded lazily; older harnesses without them
+// retain native behavior. Injected observations are used only by qualification.
+export async function nativeOperationalNotice(pi, event, ctx, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  if (platform !== "win32" || event?.toolName !== "bash") return undefined;
+  const command = event?.input?.command;
+  // A literal leading launcher only. Do not parse shell programs, quoted
+  // data, assignments, functions, pipelines or embedded Python source.
+  const match = typeof command === "string" &&
+    /^\s*(python3?(?:\.exe)?)(?=[ \t\r\n]|$)/.exec(command);
+  if (!match || !ctx?.cwd || env.BASH_ENV || env.ENV ||
+      (ctx.sessionEnv && Object.keys(ctx.sessionEnv).length)) return undefined;
+  try {
+    const registered = pi.getAllTools?.();
+    const matches = Array.isArray(registered) ? registered.filter(tool => tool?.name === "bash") : [];
+    const info = matches[0]?.sourceInfo;
+    if (matches.length !== 1 || info?.source !== "builtin" ||
+        String(info?.path || "").replace(/^<|>$/g, "") !== "builtin:bash") return undefined;
+    const settings = pi.getSettings?.();
+    // A custom shell or setup can change resolution or run side effects.
+    // Do not reproduce it as an extra diagnostic execution.
+    if (!settings || typeof settings !== "object" || settings.shellPath ||
+        settings.shellCommandPrefix) return undefined;
+    const localAppData = env.LOCALAPPDATA;
+    if (typeof localAppData !== "string" || !/^[a-z]:[\\/]/i.test(localAppData)) return undefined;
+    const api = await (options.loadPi ?? (() => import("@earendil-works/pi-coding-agent")))();
+    if (typeof api.getShellConfig !== "function" ||
+        typeof api.createLocalBashOperations !== "function") return undefined;
+    const shell = api.getShellConfig();
+    if (typeof shell?.shell !== "string" || !/^[a-z]:[\\/]/i.test(shell.shell) ||
+        !/\\bash\.exe$/i.test(path.win32.normalize(shell.shell)) ||
+        shell.commandTransport === "stdin" ||
+        /\\(?:windowsapps|system32|sysnative)\\/i.test(path.win32.normalize(shell.shell))) return undefined;
+    const launcher = match[1];
+    // Pi's own local shell backend uses the native shell environment and
+    // working directory. Only shell builtins inspect resolution; no Python
+    // process is started. The probe alone has a short native timeout.
+    const ops = api.createLocalBashOperations({shellPath: shell.shell});
+    const chunks = [];
+    let size = 0;
+    const result = await ops.exec("builtin type -t " + launcher +
+      " && builtin command -v " + launcher, ctx.cwd, {
+      timeout: 2,
+      onData(data) {
+        size += data.length;
+        if (size <= 8192) chunks.push(Buffer.from(data));
+      },
+    });
+    if (result?.exitCode !== 0 || size > 8192) return undefined;
+    const lines = Buffer.concat(chunks).toString("utf8").trim().split(/\r?\n/);
+    if (lines.length !== 2 || lines[0] !== "file") return undefined;
+    const resolved = resolvedWindowsPath(lines[1]);
+    if (!resolved) return undefined;
+    const alias = path.win32.join(localAppData, "Microsoft", "WindowsApps",
+      launcher.replace(/\.exe$/, "") + ".exe");
+    const normalized = resolved.toLowerCase();
+    if (normalized !== alias.toLowerCase()) {
+      // MSYS may omit the implicit .exe suffix. A real extensionless file
+      // takes precedence; inability to establish its absence is neutral.
+      if (normalized !== alias.slice(0, -4).toLowerCase()) return undefined;
+      try {
+        (options.lstat ?? fs.lstatSync)(resolved);
+        return undefined;
+      } catch (error) {
+        if (error?.code !== "ENOENT") return undefined;
+      }
+    }
+    const metadata = await (options.readReparse ?? readWindowsReparsePoint)(alias, env);
+    if (!appInstallerPythonRedirector(metadata)) return undefined;
+    return "Jack Kernel Message: The executor's " + launcher +
+      " resolves to the Windows App Installer Python redirector, not an installed interpreter. " +
+      "This command was not executed. Check available Python launchers in the same shell " +
+      "(for example command -v python and command -v py), verify the required version " +
+      "with a bounded native tool timeout, and use a compatible authorized interpreter. " +
+      "Do not repeat the redirector. Preserve independent work; split unrelated commands if needed.";
+  } catch {
+    // An unavailable probe is not evidence of a defective executable.
+    return undefined;
+  }
+}
 
 function resolveValue(value) {
   if (typeof value !== "string") return value;
@@ -1152,6 +1282,11 @@ export default async function (pi) {
         };
       }
       if (outcome === "ALLOW") {
+        const operationalNotice = await nativeOperationalNotice(pi, event, ctx);
+        if (binding !== activeRuntimeBinding) {
+          return { block: true, reason: "Jack executor admission binding changed before execution." };
+        }
+        if (operationalNotice) return { block: true, reason: operationalNotice };
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
         const id = callId;
         const target = event?.input?.path;
