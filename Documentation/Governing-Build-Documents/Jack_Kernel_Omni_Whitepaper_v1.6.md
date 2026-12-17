@@ -226,7 +226,7 @@ Reinforce specialized cognitive roles with a short affirmative task reminder imm
 | Stage | Reminder |
 | --- | --- |
 | Architect | Task: RETURN AN ARCHITECTURAL PLAN |
-| Coder-Coder | Task: VERIFY YOUR WORK AGAINST THE USER'S REQUEST BEFORE RESPONDING. |
+| Coder-Coder | Task: REVIEW THE architectural PLAN AND  VERIFY YOUR WORK AGAINST THE USER'S REQUEST BEFORE RESPONDING. |
 | Inspector | Task: INVESTIGATE AND REPORT FINDINGS |
 | Agentic Memory (all applicable profiles) | Task: PRESERVE CONSEQUENTIAL WORKING KNOWLEDGE FROM THE NATIVE REASONING |
 | Debugger intake | Task: ESTABLISH THE DIAGNOSTIC OBJECTIVE |
