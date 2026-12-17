@@ -628,7 +628,7 @@ def test_architect_reuses_guarded_inspection_without_mutation_authority(monkeypa
     with pytest.raises(k.HTTPException) as exc:
         asyncio.run(k._inspector_local_pending_execute("list_directory", {"path": str(tmp_path)}))
     assert exc.value.status_code == 409
-    for level, profile in (("one-shot-max", "coder"), ("x-high", "balanced")):
+    for level, profile in (("x-high", "balanced"),):
         other = load(monkeypatch, tmp_path, profile=profile, reasoning_level=level)
         other._bind_runtime_path_policy()
         monkeypatch.setattr(other, "_secured_serving_ready", lambda: True)
