@@ -13,7 +13,10 @@ from jack_dynamic_reasoning import (
 
 
 @pytest.mark.parametrize("p,q,expected", [
-    (64000, None, None), (79000, 17000, COMPACTION_REQUIRED),
+    (60799, 17000, None), (60800, 60799, COMPACTION_REQUIRED),
+    (61440, 60800, None), (61440, None, None),
+    (64000, None, None), (64000, 60000, COMPACTION_REQUIRED),
+    (79000, 17000, COMPACTION_REQUIRED),
     (79000, 65000, MAX_CONTEXT), (64001, 64000, COMPACTION_REQUIRED),
 ])
 def test_message(p, q, expected):

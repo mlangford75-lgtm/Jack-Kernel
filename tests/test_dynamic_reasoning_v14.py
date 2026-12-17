@@ -14,7 +14,7 @@ from jack_dynamic_reasoning import (
     ("agentic_execute", False, 0, 110, False),
     ("agentic_execute", True, 99, 110, True),
     ("inspector_execute", True, 99, 110, True),
-    ("coder_execute", True, 99, 110, True),
+    ("coder_execute", True, 99, 150, True),
     ("architect", False, 0, 75, False),
     ("architect", True, 99, 75, False),
     ("one_shot_execute", True, 99, 110, False),

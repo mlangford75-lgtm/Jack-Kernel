@@ -18,7 +18,7 @@ The non-regression obligation X ≤ XY protects conventional capability on ident
 | Agentic / Inspector Balanced and Thorough | Adaptive ≤99% | 110% |
 | Architect Flash | OFF | 75% |
 | Architect Balanced / Thorough / One-Shot Max | 99% | 75% |
-| Memory-bearing Coder | Adaptive ≤99% | 110% |
+| Memory-bearing Coder | Adaptive ≤99% | 150% |
 | One-Shot Max Coder | 99% | 110% |
 | Cognitive memory | OFF or 99% per profile | 50% |
 | Debugger intake / deterministic memory | Unchanged | Unchanged |
@@ -50,10 +50,10 @@ This is a carried-forward design inventory, not a new upstream check or live qua
 ## Exact notification contract
 
 - **Jack Kernel Message: Max Output Tokens** — a generation ceiling prevents natural completion.
-- **Jack Kernel Message: Compaction Required** — actual receiving overflow; removing retained output in an exact diagnostic projection makes it fit.
+- **Jack Kernel Message: Compaction Required** — exact receiving input is at least 95% of loaded context and an eligible-retained-output-excluded diagnostic projection restores input below 95%; or actual receiving overflow can be made to fit by excluding eligible retained output.
 - **Jack Kernel Message: Max Context Tokens** — required non-output context independently exceeds receiving capacity.
 - **Jack Kernel Message: Task is complete. Memory is erased. Please provide a new task.** — successful One-Shot Max completion and model-facing retirement only.
 
-No notice simply for crossing X or naturally transitioning to output. No forced compaction, speculative future reserve, blanket truncation or compulsory summarization. Security and useful work remain protected.
+The 95% headroom rule applies before an inference, to its complete exact rendered input including admission overhead, after existing evidence retirement. If the diagnostic is unavailable or cannot restore headroom, an otherwise fitting request is not a context overflow. Preserve essential evidence. Actual overflow retains its existing distinct classification. No notice simply for cumulative generation crossing X or naturally transitioning to output. No forced compaction, speculative future reserve, blanket truncation or compulsory summarization. Security and useful work remain protected.
 
 [Reviewed backend integration and probe details](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/3ca282519e26abb20ec7e2472339a3d8b1680592/Documentation/DYNAMIC_REASONING_BACKENDS.md) · [Release Status](RELEASE_STATUS.md)

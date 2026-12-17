@@ -14281,11 +14281,12 @@ class GenerationBudgetMonitor:
                                                  history, nominal)
             if not isinstance(measurement, RequestMeasurement):
                 return conventional_or_block()
-            if measurement.rendered_input > self.context:
-                if measurement.without_retained_output is None:
-                    return conventional_or_block()
-                message = admission_message(self.context, measurement.rendered_input,
-                                            measurement.without_retained_output)
+            if (measurement.rendered_input > self.context
+                    and measurement.without_retained_output is None):
+                return conventional_or_block()
+            message = admission_message(self.context, measurement.rendered_input,
+                                        measurement.without_retained_output)
+            if message is not None:
                 self.accounting.reconciled = True
                 raise GenerationBudgetExceeded("admission", message=message)
             planned = independent_request_budget(

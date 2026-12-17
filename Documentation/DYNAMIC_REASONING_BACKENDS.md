@@ -31,7 +31,7 @@ The existing custom override (Jack Defaults OFF, custom rolling ON) remains avai
 | Agentic / Inspector Balanced and Thorough, Stage 1 | Adaptive up to 99% X | 110% X |
 | Architect Flash | OFF | 75% X |
 | Architect Balanced / Thorough / One-Shot Max | 99% X | 75% X |
-| Memory-bearing Coder execution | Adaptive up to 99% X | 110% X |
+| Memory-bearing Coder execution | Adaptive up to 99% X | 150% X |
 | Coder One-Shot Max execution | 99% X | 110% X |
 | Cognitive memory | OFF / 99% X according to profile | 50% X |
 | Deterministic memory / Debugger intake | Unchanged | Unchanged |
@@ -84,11 +84,11 @@ For each supported backend:
 ## Notifications and preservation
 
 - `Jack Kernel Message: Max Output Tokens` — a generation ceiling actually prevents natural completion.
-- `Jack Kernel Message: Compaction Required` — actual receiving-context overflow for which excluding retained output in an exact diagnostic measurement makes the request fit.
+- `Jack Kernel Message: Compaction Required` — exact rendered receiving input at or above 95% X when excluding eligible retained output in an exact diagnostic measurement restores input below 95% X; or actual overflow when the diagnostic restores physical admission.
 - `Jack Kernel Message: Max Context Tokens` — required non-output context independently exceeds receiving capacity.
 - `Jack Kernel Message: Task is complete. Memory is erased. Please provide a new task.` — only after successful One-Shot Max completion and active model-facing context retirement.
 
-These are target computational notifications, not security incidents. No notice merely for crossing X or successfully transitioning from reasoning to output. No automatic compaction, new result truncation, speculative reservation, compulsory summarization, guessed backend overflow parameters or harness changes. Preserve completed work and forensic evidence; extended computation never grants extended authority.
+These are target computational notifications, not security incidents. The headroom threshold uses exact receiving input, including admission overhead, after existing retirement. A fitting request without proof of recoverable headroom is not a context overflow. No essential evidence may be discarded; actual overflow retains its distinct classification. Unqualified conventional paths remain unchanged. No notice merely for crossing X or successfully transitioning from reasoning to output. No automatic compaction, new result truncation, speculative reservation, compulsory summarization, guessed backend overflow parameters or harness changes. Preserve completed work and forensic evidence; extended computation never grants extended authority.
 
 ## Existing backend reference material
 

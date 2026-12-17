@@ -120,6 +120,34 @@ def test_qualified_request_controls_and_exact_exhaustion(k, monkeypatch):
     assert asyncio.run(m.prepare_request(payload, [])) == payload
 
 
+@pytest.mark.parametrize("p,q,notice", [
+    (60799, 17000, None),
+    (60800, 60799, "COMPACTION_REQUIRED"),
+    (61440, 61000, None),
+    (61440, None, None),
+    (65000, 62000, "COMPACTION_REQUIRED"),
+    (65000, 64500, "MAX_CONTEXT"),
+])
+def test_exact_receiving_headroom_admission(k, monkeypatch, p, q, notice):
+    import asyncio
+    cfg, backend, controls = _qualified(k, monkeypatch, replace(k.CFG, reasoning_level="x-high"))
+    async def measure(payload, stage, history, budget):
+        return RequestMeasurement(p, 10, 10, without_retained_output=q)
+    monkeypatch.setattr(k, "discover_qualified_budget_controls",
+                        lambda *_: replace(controls, measure=measure))
+    meter = k.GenerationBudgetMonitor()
+    meter.begin("thesis", True)
+    meter.configure(cfg, backend)
+    payload = {"messages": [{"role": "user", "content": "task"}]}
+    if notice is None:
+        assert asyncio.run(meter.prepare_request(payload, []))["test_output"] == 70400
+    else:
+        with pytest.raises(k.GenerationBudgetExceeded) as caught:
+            asyncio.run(meter.prepare_request(payload, []))
+        assert caught.value.message == getattr(k, notice)
+        assert meter.accounting.reconciled
+
+
 def test_startup_only_qualified_and_session_bound(k, monkeypatch):
     cfg = dict(k.CLI_DEFAULTS)
     prompts = []
@@ -145,7 +173,7 @@ def test_staged_dispatch_memory_and_debugger(k):
         assert not s["active"]
         return s["requested_reasoning_limit"], s["requested_output_limit"]
     assert amounts("coder_planner") == (0, 48000)
-    assert amounts("extended_initial") == (63360, 70400)
+    assert amounts("extended_initial") == (63360, 96000)
     assert amounts("extended_reflection") == (0, 32000)
     cfg["coder_planner_profile"] = "thorough"
     assert amounts("extended_reflection") == (63360, 32000)
@@ -252,7 +280,7 @@ def test_kobold_and_localai_capacity_distinction(k):
 
 
 @pytest.mark.parametrize("level,profile,sensitive,reasoning,output", [
-    ("Local Agentic (Preserve Thinking)", "coder", True, 99, 110),
+    ("Local Agentic (Preserve Thinking)", "coder", True, 99, 150),
     ("agentic", "flash", True, 0, 110),
     ("agentic", "balanced", True, 99, 110),
     ("agentic", "thorough", True, 99, 110),

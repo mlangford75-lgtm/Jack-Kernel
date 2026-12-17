@@ -29,19 +29,25 @@ def receiving_capacity(context: int, rendered_input: int) -> int:
 
 def admission_message(context: int, rendered_input: int,
                       without_retained_output: Optional[int] = None) -> Optional[str]:
-    """Classify actual overflow; never alter the request or infer from bytes.
+    """Protect receiving headroom using exact rendered input, not generation totals.
 
-    On overflow, a second exact diagnostic rendering is required. Exclude only
-    eligible retained output, keeping all other input and admission overhead.
+    At 95% or higher, require compaction if an exact diagnostic projection
+    excluding only eligible retained output restores input below 95%.
+    If headroom cannot be restored, an otherwise fitting request is not an
+    overflow. Actual overflow still requires exact diagnostic classification.
     """
     x = _count(context, "context")
     p = _count(rendered_input, "rendered input")
-    if p <= x:
+    if p * 100 < x * 95:
         return None
     if without_retained_output is None:
-        raise ValueError("overflow requires exact output-excluded measurement")
+        if p > x:
+            raise ValueError("overflow requires exact output-excluded measurement")
+        return None
     q = _count(without_retained_output, "output-excluded input")
-    return COMPACTION_REQUIRED if q <= x else MAX_CONTEXT
+    if p > x:
+        return COMPACTION_REQUIRED if q <= x else MAX_CONTEXT
+    return COMPACTION_REQUIRED if q * 100 < x * 95 else None
 
 
 @dataclass
@@ -140,8 +146,10 @@ def independent_stage_budget(context: int, stage: str, *,
         r, o = 99, 50
     elif stage == "debug_investigation":
         r, o = 115, 50
+    elif stage == "coder_execute":
+        r, o = 99, 150
     elif stage in {"native", "agentic_execute", "inspector_execute",
-                   "coder_execute", "one_shot_execute", "debug_report"}:
+                   "one_shot_execute", "debug_report"}:
         r, o = 99, 110
     else:
         raise ValueError(f"Unknown v1.4 stage: {stage}")
@@ -255,7 +263,12 @@ def qualification_fingerprint(identity: QualificationIdentity) -> str:
 
 @dataclass(frozen=True)
 class RequestMeasurement:
-    """Exact remaining conventional and receiving capacities for this request."""
+    """Exact remaining conventional and receiving capacities for this request.
+
+    At or above 95% of loaded context, qualified measurement should include
+    an exact eligible-output-excluded diagnostic when available. It is required
+    to classify actual overflow; absence alone does not justify early denial.
+    """
     rendered_input: int
     conventional_reasoning: int
     conventional_output: int
