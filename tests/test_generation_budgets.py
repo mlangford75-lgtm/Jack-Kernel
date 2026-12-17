@@ -261,7 +261,7 @@ def test_kobold_and_localai_capacity_distinction(k):
     ("debug-deep", "balanced", True, 115, 50),
     ("x-high", "balanced", False, 99, 110),
     ("medium", "balanced", False, 99, 110),
-    ("low", "balanced", False, 99, 110),
+    ("high", "balanced", False, 99, 110),
     ("off", "balanced", False, 0, 110),
 ])
 def test_agent_aware_defaults_cutoff_and_custom_override(k, level, profile, sensitive, reasoning, output):
