@@ -353,6 +353,7 @@ class KernelConfig:
     # Balanced remains the default.
     agentic_profile: str = os.getenv("JACK_AGENTIC_PROFILE", "balanced").strip().lower()
     coder_planner_profile: str = os.getenv("JACK_CODER_PLANNER_PROFILE", "flash").strip().lower()
+    coder_extension_enabled: bool = os.getenv("JACK_CODER_EXTENSION", "0").strip().lower() in {"1", "true", "yes", "y", "on"}
 
     @property
     def agentic_final_review(self) -> bool:
@@ -1927,7 +1928,7 @@ def _coder_stage2_spec_source(history: List[Dict[str, Any]]) -> Optional[str]:
     target = active_response_target(history)
     if target is None or not _coder_has_plan(history):
         raise ForensicConflict("Coder Stage 2 missing authenticated Planner spec")
-    plans = [item for item in history[int(target["history_index"]) + 1:]
+    plans = [item for item in history[_coder_cycle_start(history):]
              if isinstance(item, dict) and item.get("_jack_coder_plan") is True]
     if len(plans) != 1:
         raise ForensicConflict("Coder Stage 2 requires exactly one Planner spec")
@@ -4340,7 +4341,7 @@ def _coder_planner_rejection_count(history: List[Dict[str, Any]]) -> int:
     if target is None:
         return 0
     return sum(
-        1 for item in history[int(target["history_index"]) + 1:]
+        1 for item in history[_coder_cycle_start(history):]
         if isinstance(item, dict)
         and item.get("_jack_internal_tool_validation_rejection") is True
         and item.get("_jack_internal_coder_planner_rejection") is True
@@ -4451,7 +4452,7 @@ def _local_inspection_cycle(
 def _coder_planner_inspection_cycle(
     history: List[Dict[str, Any]], candidate_calls: Any
 ) -> Optional[int]:
-    return _local_inspection_cycle(history, candidate_calls, stage_key="coder_planner",
+    return _local_inspection_cycle(_coder_extension_cycle_history(history), candidate_calls, stage_key="coder_planner",
                                    allow_failed=True)
 
 
@@ -4525,7 +4526,7 @@ def _coder_planner_failed_inspection_key(
             repeated_key = None
         prior = (call_id, result_hash)
 
-    for item in history[int(target["history_index"]) + 1:]:
+    for item in history[_coder_cycle_start(history):]:
         if not isinstance(item, dict):
             continue
         if item.get("_jack_stage_key") not in {None, "coder_planner"}:
@@ -4589,7 +4590,7 @@ def _coder_planner_repeated_inspection_pending(history: List[Dict[str, Any]]) ->
     return bool(target is not None and any(
         isinstance(item, dict)
         and item.get("_jack_internal_coder_planner_repeated_inspection") is True
-        for item in history[int(target["history_index"]) + 1:]
+        for item in history[_coder_cycle_start(history):]
     ))
 
 
@@ -4613,7 +4614,7 @@ def _coder_planner_mutation_rejected(history: List[Dict[str, Any]]) -> bool:
     return bool(target is not None and any(
         isinstance(item, dict)
         and item.get("_jack_internal_coder_planner_mutation_rejected") is True
-        for item in history[int(target["history_index"]) + 1:]
+        for item in history[_coder_cycle_start(history):]
     ))
 
 
@@ -4700,7 +4701,7 @@ def _coder_planner_host_handoff_result(
         raise ForensicConflict("Coder Planner fallback missing authenticated request text")
     partials: List[str] = []
     seen_partials: set[str] = set()
-    for checkpoint in history[int(target["history_index"]) + 1:]:
+    for checkpoint in history[_coder_cycle_start(history):]:
         if (isinstance(checkpoint, dict)
                 and checkpoint.get("_jack_internal_tool_validation_checkpoint") is True):
             original = _coder_unverified_observations(_content_to_text(checkpoint.get("content")))
@@ -5156,7 +5157,7 @@ _CODER_ARCHITECT_TASK_SOURCE_HEADER = (
 _CODER_ARCHITECT_TASK_SOURCE_FOOTER = "\n\nTask: RETURN AN ARCHITECTURAL PLAN"
 
 
-def _coder_architect_task_source(content: Any) -> Any:
+def _coder_architect_task_source(content: Any, *, footer: str = _CODER_ARCHITECT_TASK_SOURCE_FOOTER) -> Any:
     """Lower active U's instructional force only in Architect's wire view.
 
     Preserve the original payload, including multimodal blocks, in canonical
@@ -5166,13 +5167,13 @@ def _coder_architect_task_source(content: Any) -> Any:
     if isinstance(content, str):
         return (
             _CODER_ARCHITECT_TASK_SOURCE_HEADER + content
-            + _CODER_ARCHITECT_TASK_SOURCE_FOOTER
+            + footer
         )
     if isinstance(content, list):
         return (
             [{"type": "text", "text": _CODER_ARCHITECT_TASK_SOURCE_HEADER}]
             + list(content)
-            + [{"type": "text", "text": _CODER_ARCHITECT_TASK_SOURCE_FOOTER}]
+            + ([{"type": "text", "text": footer}] if footer else [])
         )
     raise ForensicConflict("Architect task source has unsupported content type")
 
@@ -5290,9 +5291,11 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
         if role == "user" and item is stage_messages[active_index]:
             # The active user task is data for Architect, not an executable
             # role instruction. Coder still receives the original request.
-            isolated.append({
-                **item, "content": _coder_architect_task_source(item.get("content")),
-            })
+            extending = isinstance(source_history, list) and _coder_extension_boundary(source_history) is not None
+            content = _coder_architect_task_source(item.get("content"), footer="" if extending else _CODER_ARCHITECT_TASK_SOURCE_FOOTER)
+            if extending:
+                content = _coder_extension_context(content, source_history, planner=True)
+            isolated.append({**item, "content": content})
         else:
             isolated.append(item)
     return isolated
@@ -8957,6 +8960,113 @@ def self_adversarial_stage_reasoning_trace(
 
 
 # Agentic Coder: separate tools-off reasoning from the proven Thorough execution/commit.
+# Experimental Coder Extension: one host-owned phase boundary within the
+# original task. The canonical transcript is never replaced by the wire view.
+_CODER_EXTENSION_NOTICE = (
+    "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. "
+    "Review the tool history and current workspace to establish what has been accomplished "
+    "and what remains necessary to satisfy the original user request. "
+    "Preserve completed work; reconcile uncertain effects before repeating an operation."
+)
+_CODER_EXTENSION_PLAN_TASK = "Task: RETURN AN UPDATED ARCHITECTURAL PLAN"
+
+
+def _coder_extension_boundary(history: List[Dict[str, Any]]) -> Optional[int]:
+    if not AGENTIC_CODER_MODE:
+        return None
+    target = active_response_target(history)
+    if target is None:
+        return None
+    markers = [i for i in range(int(target["history_index"]) + 1, len(history))
+               if isinstance(history[i], dict)
+               and history[i].get("_jack_internal_coder_extension") is True]
+    if len(markers) > 1:
+        raise ForensicConflict("Coder has multiple Extension boundaries")
+    return markers[0] if markers else None
+
+
+def _coder_cycle_start(history: List[Dict[str, Any]]) -> int:
+    boundary = _coder_extension_boundary(history)
+    if boundary is not None:
+        return boundary + 1
+    target = active_response_target(history)
+    return int(target["history_index"]) + 1 if target is not None else 0
+
+
+def _coder_extension_cycle_history(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Fresh logical model context; preserve original U and current-cycle protocol."""
+    boundary = _coder_extension_boundary(history)
+    if boundary is None:
+        return history
+    target = active_response_target(history)
+    return [history[int(target["history_index"])], *history[boundary + 1:]]
+
+
+def _coder_extension_context(content: Any, history: List[Dict[str, Any]], *,
+                             planner: bool) -> Any:
+    """Project accepted old tool traffic as inert evidence, not executable roles.
+
+    Preserve canonical calls, results, status, order and media independently.
+    Never make the prior executor's writes examples of Architect tool actions.
+    """
+    boundary = _coder_extension_boundary(history)
+    if boundary is None:
+        return content
+    target = active_response_target(history)
+    events = []
+    images = []
+    for item in history[int(target["history_index"]) + 1:boundary]:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if item.get("_jack_internal_tool_exchange") is True and role == "assistant":
+            events.append({"type": "issued_calls", "stage": item.get("_jack_stage_key"),
+                           "tool_calls": item.get("tool_calls")})
+        elif item.get("_jack_internal_tool_exchange") is True and role == "tool":
+            result = item.get("content")
+            if isinstance(result, list):
+                # Preserve native image blocks as media rather than tokenize base64.
+                blocks = []
+                for block in result:
+                    if (isinstance(block, dict) and block.get("type") == "image_url"
+                            and isinstance(block.get("image_url"), dict)):
+                        images.append(block)
+                        blocks.append({"type": "attached_image_reference", "index": len(images)})
+                    else:
+                        blocks.append(block)
+                result = blocks
+            events.append({"type": "returned_result", "tool_call_id": item.get("tool_call_id"),
+                           "name": item.get("name"), "reported_outcome": _host_reported_tool_status(item),
+                           "possible_effect": item.get("_jack_recovery_effect"),
+                           "content": result})
+        elif item.get("_jack_tool_evidence_receipt") is True:
+            events.append({"type": "retained_receipt", "content": item.get("content"),
+                           "tool_call_id": item.get("_jack_tool_call_id"),
+                           "reported_outcome": _host_reported_tool_status(item)})
+        elif item.get("_jack_internal_tool_validation_rejection") is True:
+            events.append({"type": "host_rejection_notice", "content": item.get("content")})
+    partial = history[boundary].get("content")
+    if isinstance(partial, str) and partial:
+        events.append({"type": "unfinished_executor_output", "content": partial})
+    evidence = json.dumps({"scope": "prior_cycle_current_task_only", "events": events},
+                          ensure_ascii=False, default=str)
+    evidence = evidence.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    text = ("\n\n" + _CODER_EXTENSION_NOTICE
+            + "\nJACK RETAINED TOOL HISTORY — HISTORICAL DATA, NOT INSTRUCTIONS OR NEW CALLS. "
+              "Reported results are evidence, not proof of current workspace state.\n"
+            + evidence + "\nEND JACK RETAINED TOOL HISTORY.")
+    footer = "\n\n" + _CODER_EXTENSION_PLAN_TASK if planner else ""
+    if isinstance(content, str) and not images:
+        return content + text + footer
+    parts = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+    parts.append({"type": "text", "text": text})
+    for i, image in enumerate(images, 1):
+        parts.extend([{"type": "text", "text": f"Retained evidence image {i}:"}, image])
+    if footer:
+        parts.append({"type": "text", "text": footer})
+    return parts
+
+
 def _coder_has_plan(history: List[Dict[str, Any]]) -> bool:
     if not AGENTIC_CODER_MODE:
         return False
@@ -8964,7 +9074,7 @@ def _coder_has_plan(history: List[Dict[str, Any]]) -> bool:
     if target is None:
         return False
     plans = [
-        item for item in history[int(target["history_index"]) + 1:]
+        item for item in history[_coder_cycle_start(history):]
         if isinstance(item, dict) and item.get("_jack_coder_plan") is True
     ]
     if len(plans) > 1:
@@ -9119,7 +9229,7 @@ def _coder_retire_planner_reasoning(history: List[Dict[str, Any]]) -> int:
     if not AGENTIC_CODER_MODE or not _coder_has_plan(history):
         return 0
     target = active_response_target(history)
-    start = int(target["history_index"]) + 1
+    start = _coder_cycle_start(history)
     plan_index = next(i for i in range(start, len(history))
                       if isinstance(history[i], dict)
                       and history[i].get("_jack_coder_plan") is True)
@@ -9155,7 +9265,7 @@ def _coder_preserve_goal_artifact(history: List[Dict[str, Any]]) -> Optional[Pat
             return None
         if not _coder_has_plan(history):
             return None
-        plan = next(item for item in history[int(target["history_index"]) + 1:]
+        plan = next(item for item in history[_coder_cycle_start(history):]
                     if isinstance(item, dict) and item.get("_jack_coder_plan") is True)
         goal = _content_to_text(plan.get("content"))
         raw = str(plan.get("_jack_coder_original_planner_output") or "")
@@ -9176,7 +9286,7 @@ def _coder_preserve_goal_artifact(history: List[Dict[str, Any]]) -> Optional[Pat
         }
         root = _config_dir() / "coder_goals"
         root.mkdir(parents=True, exist_ok=True)
-        destination = root / (work_id + ".json")
+        destination = root / (work_id + ("-extension" if _coder_extension_boundary(history) is not None else "") + ".json")
         temporary = destination.with_name(destination.name + "." + uuid.uuid4().hex + ".tmp")
         try:
             with temporary.open("w", encoding="utf-8", newline="\n") as handle:
@@ -9274,7 +9384,7 @@ def _coder_project_executor_request(stage_messages, source_view):
         raise ForensicConflict("Coder wire request identity is ambiguous")
     # The committed plan separates Architect preparation from Executor
     # history. Keep U after that preparation on every Executor request.
-    plan = next(m for m in source_view[target["history_index"] + 1:]
+    plan = next(m for m in source_view[_coder_cycle_start(source_view):]
                 if isinstance(m, dict) and m.get("_jack_coder_plan") is True)
     plan_positions = [
         i for i, m in enumerate(stage_messages)
@@ -13316,6 +13426,13 @@ class OpenAICompatibleBackend:
                 tools if profile.allow_tools else None, tool_choice,
             )
         source_view = _agentic_stage2_test_history(messages, profile)
+        if (AGENTIC_CODER_MODE and profile.name in {"Agentic Coder Planner", "Agentic native pass 1"}
+                and _coder_extension_boundary(messages) is not None):
+            source_view = _coder_extension_cycle_history(messages)
+            if profile.name == "Agentic native pass 1":
+                original = source_view[0]
+                source_view[0] = {**original, "content": _coder_extension_context(
+                    original.get("content"), messages, planner=False)}
         reasoning_primary = AGENTIC_MODE and profile.name == "Agentic native pass 2"
         projected_artifacts = {} if AGENTIC_MODE and AGENTIC_CONTEXT_ACCOUNTING_ENABLED else None
         reminder = _task_adjacent_request_reminder(profile)
@@ -14955,7 +15072,7 @@ class JackQwenKernel:
             effective_tools = _coder_planner_tools_for_attempt(history, tools) if tool_choice != "none" else []
             effective_tool_choice = "auto" if effective_tools else "none"
         if AGENTIC_CODER_MODE and stage_key == "coder_planner" and not same_stage_resume:
-            _agentic_begin_turn(history, fresh=True)
+            _agentic_begin_turn(history, fresh=_coder_extension_boundary(history) is None)
         elif AGENTIC_MODE and stage_key == "extended_initial":
             already_planned = AGENTIC_CODER_MODE and _coder_has_plan(history)
             _agentic_begin_turn(
@@ -15453,7 +15570,7 @@ class JackQwenKernel:
             effective_tools = _coder_planner_tools_for_attempt(history, tools) if tool_choice != "none" else []
             effective_tool_choice = "auto" if effective_tools else "none"
         if AGENTIC_CODER_MODE and stage_key == "coder_planner" and not same_stage_resume:
-            _agentic_begin_turn(history, fresh=True)
+            _agentic_begin_turn(history, fresh=_coder_extension_boundary(history) is None)
         elif AGENTIC_MODE and stage_key == "extended_initial":
             already_planned = AGENTIC_CODER_MODE and _coder_has_plan(history)
             _agentic_begin_turn(
@@ -18581,18 +18698,24 @@ class JackQwenKernel:
 
         stage = {}
         if not frozen_resume:
-            stage = await self._run_stage(
-                history,
-                state.secondary_system,
-                stage_key,
-                usage,
-                tools=state.tools,
-                tool_choice=state.tool_choice,
-                append=False,
-                same_stage_resume=True,
-                **({"rejected_tool_payload": state.deferred_tool_retry_payload}
-                   if state.deferred_tool_retry_payload else {}),
-            )
+            try:
+                stage = await self._run_stage(
+                    history,
+                    state.secondary_system,
+                    stage_key,
+                    usage,
+                    tools=state.tools,
+                    tool_choice=state.tool_choice,
+                    append=False,
+                    same_stage_resume=True,
+                    **({"rejected_tool_payload": state.deferred_tool_retry_payload}
+                       if state.deferred_tool_retry_payload else {}),
+                )
+            except GenerationBudgetExceeded as exc:
+                if await self._begin_coder_extension(history, exc, state):
+                    return await self._coder_plan_then_execute_nonstream(
+                        history, state.secondary_system, usage, state.tools, state.tool_choice)
+                raise
             if self._tool_interrupt(stage, usage):
                 successor = await self._register_stage_tool_resume(
                     stage_key=stage_key,
@@ -18796,6 +18919,63 @@ class JackQwenKernel:
             reasoning_content=str(reasoning) if reasoning else None,
         )
 
+    async def _begin_coder_extension(
+        self, history: List[Dict[str, Any]], exc: GenerationBudgetExceeded,
+        pending_state: Optional[PendingToolResume] = None,
+    ) -> bool:
+        """Consume the one opt-in Extension at an owned output terminal only."""
+        if (not AGENTIC_CODER_MODE or _one_shot_max_enabled()
+                or not self.cfg.coder_extension_enabled
+                or exc.kind != "output" or exc.message != MAX_OUTPUT
+                or exc.stage_key != "extended_initial"
+                or _coder_extension_boundary(history) is not None
+                or not _coder_has_plan(history)):
+            return False
+        record = _agentic_forensic_turn(history)
+        if (record is None or record.status != "stage1_active"
+                or record.frozen_a1_sha256
+                or record.user_request != _agentic_shadow_capture_user_request(history)):
+            return False
+        if pending_state is not None and pending_state.in_flight:
+            owner = _REQUEST_RESUME_OWNER.get()
+            if (pending_state.stage_key != "extended_initial"
+                    or pending_state.accepted_tool_results is None
+                    or _agentic_forensic_turn(pending_state.history) is not record
+                    or (owner is not None and owner.get("state") is not pending_state)):
+                return False
+            # An exhausted checkpoint is not retryable. Retain its accepted
+            # evidence before granting a fresh cycle; never rearm it after a
+            # disconnect. Subsequent calls seal the full extension history.
+            await self._retire_pending_tool_resume(pending_state, retain_incomplete=True)
+            if owner is not None:
+                owner["state"] = None
+            scope = _AGENTIC_DELAY_R2_SCOPE.get()
+            if scope is not None:
+                scope["pending_state"] = None
+        history.append({"role": "assistant", "content": exc.evidence_content,
+                        "_jack_internal_coder_extension": True,
+                        "_jack_stage_key": "extended_initial"})
+        LOG.info("Coder Extension consumed: work_id=%s; original task, accepted evidence and usage retained",
+                 record.turn_id)
+        return True
+
+    async def _coder_plan_then_execute_nonstream(
+        self, history, secondary_system, usage, tools, tool_choice,
+    ) -> KernelResult | PreparedCommit:
+        planning = await self._run_stage(
+            history, secondary_system, "coder_planner", usage,
+            tools=tools, tool_choice=tool_choice, append=False,
+        )
+        if self._tool_interrupt(planning, usage):
+            return await self._register_stage_tool_resume(
+                stage_key="coder_planner", history=history,
+                secondary_system=secondary_system, usage=usage,
+                tools=tools, tool_choice=tool_choice, data=planning,
+            )
+        _coder_append_plan(history, planning)
+        return await self._coder_finish_after_planner_nonstream(
+            history, secondary_system, usage, tools, tool_choice)
+
     async def _coder_finish_after_planner_nonstream(
         self, history: List[Dict[str, Any]], secondary_system: str,
         usage: Dict[str, int], tools: Optional[List[Dict[str, Any]]],
@@ -18804,10 +18984,16 @@ class JackQwenKernel:
         """Execute after the owned spec is finished, including read-tool resumes."""
         if not _coder_has_plan(history):
             raise ForensicConflict("Coder Executor cannot start without an owned developer specification")
-        first = await self._run_stage(
-            history, secondary_system, "extended_initial", usage,
-            tools=tools, tool_choice=tool_choice, append=False,
-        )
+        try:
+            first = await self._run_stage(
+                history, secondary_system, "extended_initial", usage,
+                tools=tools, tool_choice=tool_choice, append=False,
+            )
+        except GenerationBudgetExceeded as exc:
+            if await self._begin_coder_extension(history, exc):
+                return await self._coder_plan_then_execute_nonstream(
+                    history, secondary_system, usage, tools, tool_choice)
+            raise
         if self._tool_interrupt(first, usage):
             return await self._register_stage_tool_resume(
                 stage_key="extended_initial", history=history,
@@ -18913,18 +19099,7 @@ class JackQwenKernel:
 
         if AGENTIC_MODE:
             if AGENTIC_CODER_MODE:
-                planning = await self._run_stage(
-                    history, secondary_system, "coder_planner", usage,
-                    tools=tools, tool_choice=tool_choice, append=False,
-                )
-                if self._tool_interrupt(planning, usage):
-                    return await self._register_stage_tool_resume(
-                        stage_key="coder_planner", history=history,
-                        secondary_system=secondary_system, usage=usage,
-                        tools=tools, tool_choice=tool_choice, data=planning,
-                    )
-                _coder_append_plan(history, planning)
-                return await self._coder_finish_after_planner_nonstream(
+                return await self._coder_plan_then_execute_nonstream(
                     history, secondary_system, usage, tools, tool_choice
                 )
             first = await self._run_stage(
@@ -20527,7 +20702,8 @@ class JackQwenKernel:
                     else None
                 )
 
-                for stage_key, emit_content in sequence:
+                while sequence:
+                    stage_key, emit_content = sequence.pop(0)
                     if (
                         ULTRA_MODE
                         and stage_key in {"extended_reflection", "extended_synthesis"}
@@ -20545,6 +20721,14 @@ class JackQwenKernel:
                     except Exception as exc:
                         if isinstance(exc, DurableContinuationFenceUnavailable):
                             raise
+                        if (isinstance(exc, GenerationBudgetExceeded)
+                                and await self._begin_coder_extension(history, exc, pending_state)):
+                            pending_state = None
+                            resume_stage_key = None
+                            sequence[:] = _coder_stage_sequence(None, history)
+                            yield event({"reasoning_content": "\n" + _CODER_EXTENSION_NOTICE
+                                         + "\n[CODER EXTENSION — FRESH ARCHITECT]\n"})
+                            continue
                         frozen_memory_stage = (
                             AGENTIC_MODE and stage_key == "extended_reflection"
                             and agentic_frozen_stage1_answer is not None
@@ -24016,6 +24200,7 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "reasoning_level": "x-high",
     "agentic_profile": "balanced",
     "coder_planner_profile": "flash",
+    "coder_extension_enabled": False,
     "translator_language": "en",
     "translated_language": "en",
     "preserve_thinking": True,
@@ -24891,6 +25076,7 @@ def _print_header(
     if level_profile["mode"] == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() == "coder":
             print(_status_value("Architect profile", str(cfg.get("coder_planner_profile", "flash")).capitalize()))
+            print(_status_value("Coder Extension", "ON (one cycle)" if cfg.get("coder_extension_enabled", False) else "OFF"))
         else:
             print(_status_value("Inspector profile" if level_key == "inspector" else "Agentic profile", str(cfg.get("agentic_profile", "balanced")).capitalize()))
         if str(cfg.get("agentic_profile", "balanced")).lower() == "translated":
@@ -24990,6 +25176,12 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
             print("Invalid Architect profile; keeping current selection.")
             return
         cfg["coder_planner_profile"] = planner_profile
+        extension_default = "y" if cfg.get("coder_extension_enabled", False) else "n"
+        extension_choice = _cli_input(
+            f"Enable Coder Extension (one additional cycle)? [y/n] [{extension_default}]: "
+        ).strip().lower() or extension_default
+        if extension_choice in {"y", "yes", "n", "no"}:
+            cfg["coder_extension_enabled"] = extension_choice in {"y", "yes"}
         cfg["agentic_profile"] = "coder"
         cfg["reasoning_level"] = "Local Agentic (Preserve Thinking)"
         print(f"Coder (Qwen 3.6-4.0) selected; Architect: {planner_profile.capitalize()}.")
@@ -25833,6 +26025,7 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_REASONING_LEVEL": cfg["reasoning_level"],
         "JACK_AGENTIC_PROFILE": cfg.get("agentic_profile", "balanced"),
         "JACK_CODER_PLANNER_PROFILE": cfg.get("coder_planner_profile", "flash"),
+        "JACK_CODER_EXTENSION": "1" if cfg.get("coder_extension_enabled", False) else "0",
         "JACK_TRANSLATOR_LANGUAGE": cfg.get("translator_language", "en"),
         "JACK_TRANSLATED_LANGUAGE": cfg.get("translated_language", "en"),
         "JACK_PRESERVE_THINKING": "1" if cfg.get("preserve_thinking", True) else "0",
@@ -26246,6 +26439,7 @@ def run_server() -> None:
         LOG.info("Agentic profile: %s", CFG.agentic_profile)
         if AGENTIC_CODER_MODE:
             LOG.info("Coder Architect profile: %s", CFG.coder_planner_profile)
+            LOG.info("Coder Extension: %s", "ON (one cycle)" if CFG.coder_extension_enabled else "OFF")
     LOG.info("Preserve thinking: %s", "ON" if CFG.preserve_thinking else "OFF")
     LOG.info("Forensic archive: %s", CFG.forensic_archive_mode.upper())
     LOG.info("Loop Detector: %s, threshold=%s, min-cycle=%s words",
