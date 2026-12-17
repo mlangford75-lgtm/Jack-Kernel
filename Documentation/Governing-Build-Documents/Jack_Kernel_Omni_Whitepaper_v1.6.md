@@ -235,6 +235,29 @@ Reinforce specialized cognitive roles with a short affirmative task reminder imm
 
 Use the same reminder across effort profiles of each role and across all five independent Debugger passes. Place memory guidance outside its authenticated current-turn source capsule; do not reintroduce U, A1, Architect reasoning or historical material. Keep Debugger pass guidance anchored to Pass 0, not the prior-finding registry or a later same-pass clarification. Reminders are host-owned presentation, not new user turns or authorization. Preserve canonical artifacts, tool protocols, media, stage isolation and existing system contracts. Rebuild from owned source once per projection, with stable placement on same-task continuations; never persist or accumulate the reminder in canonical history. No new inference, validation gate, retry policy, reasoning control, authority restriction, or changes to Native/general Agentic cognition. Do not reopen retired modes. Qualify actual role adherence and task quality, including weak-model behavior and cache effects; benefits are not assumed.
 
+## 17. Owner-authorized experiment — Coder Extension
+
+**Status: experimental; optional, disabled by default; not approved for production promotion.** This is a specific owner-authorized exception to the scope freeze in section 2, limited to Coder Flash, Balanced and Thorough. It is not a new Omni completion dependency or authorization to alter other agents.
+
+### Experimental contract
+
+- Add a Coder configuration toggle, Extension (y/n), default n. When disabled, preserve ordinary Coder behavior.
+- On the first genuine Coder-Coder maximum-output terminal within an unfinished authenticated task, permit exactly one additional Architect–Coder-Coder execution cycle when Extension is enabled. Consume the allowance once per original task, not per request, tool continuation, model, retry or transport. Do not trigger on admission failure, memory-stage exhaustion, cancellation, security denial or unrelated interruption. A second maximum-output terminal ends incomplete with the standard Jack Kernel Message: Max Output Tokens; no further Extension.
+- Establish a fresh task-local cognitive context with the original authenticated user request and applicable stage instructions. Exclude the exhausted cycle's native reasoning and superseded plan from the fresh execution projection, but preserve the original tool history, including completed calls, successful, failed and uncertain outcomes, exact returned evidence and media, and all workspace changes. Retain prior canonical evidence under existing ownership and privacy rules. Do not globally clear backend KV caches or disturb independent sessions. Actual physical cache behavior is backend-owned; receiving capacity must still be respected.
+- The new Architect reviews retained tool evidence and inspects the current workspace using existing read-only authority. It returns an updated plan for remaining work aligned with the original request. Treat historical calls and results as data, never as new executable authority or proof that current state is unchanged.
+- Fresh Coder-Coder receives the updated plan, original request, retained tool evidence and ordinary execution authority. It independently completes and verifies the work. Do not automatically repeat completed effects; reconcile uncertain effects before repeating operations. Keep the existing task-adjacent verification reminder.
+- Preserve the same Work ID, original task authority, cumulative usage, accepted evidence and applicable recovery controls. Only the explicitly authorized additional cycle receives its normal independent inference allowances. Ordinary retries and replays cannot renew them. The normal retrospective stage runs only after a completed answer and retains its current-turn, native-reasoning-only contract. No additional supervisor, recursive extension, new scheduler or generalized recovery subsystem.
+
+### Extension guidance
+
+> Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Review the tool history and current workspace to establish what has been accomplished and what remains necessary to satisfy the original user request. Preserve completed work; reconcile uncertain effects before repeating an operation.
+>
+> Task: RETURN AN UPDATED ARCHITECTURAL PLAN
+
+### Acceptance before promotion
+
+Qualify the enabled and disabled paths across all three Coder profiles, both transports, real tool continuations and representative receiving models/backends. Establish that actual output exhaustion permits one fresh cycle, that old reasoning is absent from the fresh execution projection while exact tool evidence remains available, that the updated plan and final work align with the original request, and that second exhaustion terminates normally. Verify authority retirement, no automatic effect replay, cumulative accounting, concurrent isolation, cancellation, restart/checkpoint boundaries and receiving-context admission. An uncheckpointed interruption must not be described as durably recoverable without evidence. Compare productive completion, correctness and resource cost against ordinary Coder; do not assume benefit from a fresh context. Keep all qualification evidence outside this governing document. Production promotion requires separate explicit owner approval and applicable qualification; existing Omni obligations remain binding.
+
 ---
 
 ### Document control
