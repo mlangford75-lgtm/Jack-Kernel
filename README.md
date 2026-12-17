@@ -72,11 +72,10 @@ Cognition programs are independent of the selected harness. The **3 — Agents**
 | --- | --- | --- |
 | **Native Reasoning** | Off, Medium and X-High (default); Low is disabled. | Main |
 | **Agentic** | Task execution and frozen answer, followed by working memory. Flash, Balanced, Thorough and Translated on Main. | Main |
-| **Inspector** | Read-only investigation, research and analysis with deterministic authority and corrective guidance. Flash, Balanced and Thorough. | [Experimental](Documentation/INSPECTOR.md) |
-| **Coder** | Read-only Architect designs; Coder independently implements, verifies and answers. | Experimental on Main |
+| **Inspector** | Read-only investigation, research and analysis with deterministic authority and corrective guidance. Flash, Balanced and Thorough. | [Main](Documentation/INSPECTOR.md) |
+| **Coder** | Read-only Architect designs; Coder independently implements, verifies and answers. | Main |
 | **Coder-Hybrid (Local+Cloud)** | Planned local/cloud Architect option. | Coming Soon; not selectable on Main |
-| **One-Shot Max** | Reasoning Architect and Coder, without retrospective memory; fresh context for a genuine new task. | [Experimental](Documentation/DYNAMIC_REASONING.md#one-shot-max) |
-| **Debugger / Deep** | Multi-pass, report-only forensic investigation and repair specifications. | Main; fresh live qualification deferred |
+| **Debugger / Deep** | Multi-pass, report-only forensic investigation and repair specifications. | Main |
 
 ![Simple FIFO versus Jack-managed Agentic context](assets/agentic-context.svg)
 
