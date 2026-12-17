@@ -314,3 +314,53 @@ def test_context_monitor_selects_independent_active_requests_and_rejects_invalid
     idle = m.interpret_status(payload, second, request_id="second")
     assert idle["occupied"] is None and idle["input"] is None
     assert idle["historical_input"]["tokens"] == 8000
+
+
+def test_primary_display_preserves_real_usage_without_claiming_occupancy():
+    m = monitor()
+
+    def sample(tokens, source="backend_usage"):
+        return {"tokens": tokens, "source": source, "observed_at_unix": 500.0}
+
+    completed = {
+        "model": "observed-model", "route_bound": True,
+        "capacity": 140032, "capacity_verified": True,
+        "input": sample(61499), "generated": sample(546), "total": sample(62045),
+    }
+    payload = {
+        "telemetry_status": "ok", "working_context_length": 140032,
+        "working_context_verified": True, "requests": [],
+        "last_request": {"context_measurement": completed, "last_context_measurement": completed},
+    }
+    idle = m.interpret_status(payload)
+    primary = m.primary_reading(idle)
+    assert primary["label"] == "Previous inference · request total"
+    assert primary["tokens"] == 62045 and primary["capacity"] == 140032
+    assert primary["fraction"] is None
+    assert idle["occupied"] is None and idle["available"] is None
+
+    # A new receiving route cannot inherit another dispatch's capacity.
+    entry = {"request_id": "current", "backend_request_active": True,
+             "context_measurement": {"route_bound": True, "model": "different-model",
+                                     "capacity": 64000, "capacity_verified": True},
+             "last_context_measurement": completed}
+    payload["requests"] = [entry]
+    primary = m.primary_reading(m.interpret_status(payload))
+    assert primary["tokens"] == 62045 and primary["capacity"] == 140032
+    entry["context_measurement"]["input"] = sample(17000)
+    primary = m.primary_reading(m.interpret_status(payload))
+    assert primary["label"] == "Current inference · input"
+    assert primary["tokens"] == 17000 and primary["capacity"] == 64000
+    assert primary["fraction"] is None
+    entry["context_measurement"]["total"] = sample(71000)
+    primary = m.primary_reading(m.interpret_status(payload))
+    assert primary["tokens"] == 71000 and primary["fraction"] is None
+    entry["context_measurement"]["occupied"] = sample(20000, "native_active_sequence")
+    reading = m.interpret_status(payload)
+    primary = m.primary_reading(reading)
+    assert primary["tokens"] == 20000
+    assert primary["fraction"] == 20000 / 64000
+    assert reading["available"] == 44000
+
+    payload["telemetry_status"] = "degraded"
+    assert m.primary_reading(m.interpret_status(payload))["tokens"] is None
