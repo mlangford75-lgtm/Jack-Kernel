@@ -70,7 +70,7 @@ Cognition programs are independent of the selected harness. The **3 — Agents**
 
 | Program | Purpose | Status |
 | --- | --- | --- |
-| **Native Reasoning** | Off, Medium and X-High (default); Low is disabled. | Main |
+| **Native Reasoning** | Off, Medium, High and X-High (default); Low is retired. | Main |
 | **Agentic** | Task execution and frozen answer, followed by working memory. Flash, Balanced, Thorough and Translated on Main. | Main |
 | **Inspector** | Read-only investigation, research and analysis with deterministic authority and corrective guidance. Flash, Balanced and Thorough. | [Main](Documentation/INSPECTOR.md) |
 | **Coder** | Read-only Architect designs; Coder independently implements, verifies and answers. | Main |
