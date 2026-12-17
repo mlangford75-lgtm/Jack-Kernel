@@ -2,7 +2,7 @@
 
 Status: opt-in experiment on `experimental/coder-extension`; not a Main release capability.
 
-Select Coder, select Flash/Balanced/Thorough, then answer y to Enable Coder Extension (one additional cycle). Default OFF. For direct serving launches, set `JACK_CODER_EXTENSION=1`.
+Select Coder, select Flash/Balanced/Thorough, then answer y to Enable Coder Extension (one additional cycle). Default OFF. The launcher explains: “If Coder reaches its maximum output allowance, Extension starts one fresh Architect-Coder cycle, preserving completed work and tool history.” For direct serving launches, set `JACK_CODER_EXTENSION=1`.
 
 ## Contract
 

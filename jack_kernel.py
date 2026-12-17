@@ -25176,6 +25176,9 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
             print("Invalid Architect profile; keeping current selection.")
             return
         cfg["coder_planner_profile"] = planner_profile
+        print()
+        print("If Coder reaches its maximum output allowance, Extension starts one fresh")
+        print("Architect-Coder cycle, preserving completed work and tool history.")
         extension_default = "y" if cfg.get("coder_extension_enabled", False) else "n"
         extension_choice = _cli_input(
             f"Enable Coder Extension (one additional cycle)? [y/n] [{extension_default}]: "

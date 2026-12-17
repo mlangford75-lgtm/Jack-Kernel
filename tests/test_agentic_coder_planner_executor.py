@@ -485,6 +485,8 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     assert "  2) Medium" in output and "  3) High" in output
     assert not any("Low (Disabled)" in row or "9) Debugger" in row for row in output)
     assert not any("One-Shot Max" in row for row in output)
+    assert "If Coder reaches its maximum output allowance, Extension starts one fresh" in output
+    assert "Architect-Coder cycle, preserving completed work and tool history." in output
     assert "Coder (Qwen 3.6-4.0) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
     assert not any("retain the xhigh reasoning instruction" in row for row in output)
