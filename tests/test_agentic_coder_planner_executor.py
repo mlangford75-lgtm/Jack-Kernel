@@ -482,7 +482,8 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     assert "  6) Coder (Qwen 3.6-4.0)" in output
     assert "  7) Inspector (Read-only)" in output
     assert "  8) Debugger" in output
-    assert "  9) Debugger (Deep)" in output
+    assert "  2) Medium" in output and "  3) High" in output
+    assert not any("Low (Disabled)" in row or "9) Debugger" in row for row in output)
     assert not any("One-Shot Max" in row for row in output)
     assert "Coder (Qwen 3.6-4.0) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
@@ -501,6 +502,32 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "thorough"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "thorough"
+
+
+def test_native_high_and_debugger_effort_menu(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path)
+    cfg = dict(k.CLI_DEFAULTS)
+    def choose(*answers):
+        choices = iter(answers)
+        monkeypatch.setattr(k, "_cli_input", lambda _: next(choices))
+        k._edit_reasoning(cfg)
+    for choice, expected in (("1", "off"), ("2", "medium"), ("3", "high"), ("4", "x-high"), ("high", "high")):
+        choose(choice)
+        assert cfg["reasoning_level"] == expected
+        assert k._config_to_env(cfg)["JACK_REASONING_LEVEL"] == expected
+    choose("low")
+    assert cfg["reasoning_level"] == "high"
+    choose("8", "")
+    assert cfg["reasoning_level"] == "code-debugging"
+    choose("8", "2")
+    assert cfg["reasoning_level"] == "code-debugging-deep"
+    assert k._config_to_env(cfg)["JACK_REASONING_LEVEL"] == "code-debugging-deep"
+    choose("8", "")
+    assert cfg["reasoning_level"] == "code-debugging-deep"
+    choose("8", "invalid")
+    assert cfg["reasoning_level"] == "code-debugging-deep"
+    choose("8", "1")
+    assert cfg["reasoning_level"] == "code-debugging"
 
 
 def test_plan_owned_once_and_preserved_for_memory(monkeypatch, tmp_path):
