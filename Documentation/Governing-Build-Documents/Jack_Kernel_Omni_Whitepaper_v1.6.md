@@ -219,6 +219,22 @@ Following existing security admission, use positively identified native tool ori
 
 Inspector and Architect retain their existing structured inspection and authorized research authority; general-purpose shell remains withheld. Debugger and Debugger Deep retain non-mutating diagnostic command access under their report-only cognitive contract. Actual security boundaries must be enforced; represented path checks and model compliance do not establish arbitrary shell containment. Preserve useful computation. Reuse existing host-owned same-stage messages to reinforce the applicable role on relevant rejection or recovery. For Debugger, newly accepted returns classified as possible mutations may trigger one conditional caution per active pass, without asserting a project change, automatically undoing effects or repeating a mutation. Guidance is advisory, not a security denial. No new grammar, sandbox guarantee, catalog change, retry ceiling, extra inference or model/OS binding. Preserve tool-off memory roles. Qualify actual guidance opportunities, stage separation, continued useful work and independent effects across Inspector, Architect and both Debugger variants; ordinary static messages and compliance without intervention are not proof of dynamic recovery.
 
+## 16. Task-adjacent cognitive guidance
+
+Reinforce specialized cognitive roles with a short affirmative task reminder immediately after the authenticated task or stage source in the backend-facing projection. Native at every effort and general-purpose Agentic Stage 1 receive no additional reminder. The approved reminders are:
+
+| Stage | Reminder |
+| --- | --- |
+| Architect | Task: RETURN AN ARCHITECTURAL PLAN |
+| Coder-Coder | Task: VERIFY YOUR WORK AGAINST THE USER'S REQUEST BEFORE RESPONDING. |
+| Inspector | Task: INVESTIGATE AND REPORT FINDINGS |
+| Agentic Memory (all applicable profiles) | Task: PRESERVE CONSEQUENTIAL WORKING KNOWLEDGE FROM THE NATIVE REASONING |
+| Debugger intake | Task: ESTABLISH THE DIAGNOSTIC OBJECTIVE |
+| Debugger passes 1–5 | Task: INVESTIGATE ONE PROBLEM AND RETURN A DIAGNOSTIC HANDOFF |
+| Debugger final reporter | Task: RETURN A CONSOLIDATED REPAIR SPECIFICATION |
+
+Use the same reminder across effort profiles of each role and across all five independent Debugger passes. Place memory guidance outside its authenticated current-turn source capsule; do not reintroduce U, A1, Architect reasoning or historical material. Keep Debugger pass guidance anchored to Pass 0, not the prior-finding registry or a later same-pass clarification. Reminders are host-owned presentation, not new user turns or authorization. Preserve canonical artifacts, tool protocols, media, stage isolation and existing system contracts. Rebuild from owned source once per projection, with stable placement on same-task continuations; never persist or accumulate the reminder in canonical history. No new inference, validation gate, retry policy, reasoning control, authority restriction, or changes to Native/general Agentic cognition. Do not reopen retired modes. Qualify actual role adherence and task quality, including weak-model behavior and cache effects; benefits are not assumed.
+
 ---
 
 ### Document control

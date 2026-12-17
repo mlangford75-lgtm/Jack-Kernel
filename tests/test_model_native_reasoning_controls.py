@@ -124,7 +124,7 @@ def test_muse_uses_its_template_max_without_generic_effort(monkeypatch, tmp_path
         assert [m["role"] for m in p["messages"]] == ["system", "user"]
         source = p["messages"][1]["content"]
         prefix = "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
-        suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
+        suffix = "\nEND JACK WORKING-STATE SOURCE DATA.\n\n" + k._MEMORY_TASK_REMINDER
         assert source.startswith(prefix) and source.endswith(suffix)
         assert json.loads(source[len(prefix):-len(suffix)])["events"] == []
         assert "Build a clock" not in json.dumps(p["messages"])

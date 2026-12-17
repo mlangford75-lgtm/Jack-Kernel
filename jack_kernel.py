@@ -4032,6 +4032,51 @@ class StageProfile:
     max_tokens: Optional[int] = None
 
 
+# Short task-adjacent guidance reinforces specialized roles only. These are
+# model-facing presentation, not additional user turns or authority controls.
+_CODER_EXECUTOR_TASK_REMINDER = "Task: VERIFY YOUR WORK AGAINST THE USER'S REQUEST BEFORE RESPONDING."
+_INSPECTOR_TASK_REMINDER = "Task: INVESTIGATE AND REPORT FINDINGS"
+_MEMORY_TASK_REMINDER = "Task: PRESERVE CONSEQUENTIAL WORKING KNOWLEDGE FROM THE NATIVE REASONING"
+_DEBUG_INTAKE_TASK_REMINDER = "Task: ESTABLISH THE DIAGNOSTIC OBJECTIVE"
+_DEBUG_PASS_TASK_REMINDER = "Task: INVESTIGATE ONE PROBLEM AND RETURN A DIAGNOSTIC HANDOFF"
+_DEBUG_SUMMARY_TASK_REMINDER = "Task: RETURN A CONSOLIDATED REPAIR SPECIFICATION"
+
+
+def _task_adjacent_request_reminder(profile: StageProfile) -> Optional[str]:
+    """Only specialized active task performers; memory and Architect own
+    their separate source projections. Native and ordinary Agentic are untouched.
+    """
+    if profile.name == "Agentic native pass 1":
+        if AGENTIC_CODER_MODE and not _one_shot_max_enabled():
+            return _CODER_EXECUTOR_TASK_REMINDER
+        if _inspector_enabled():
+            return _INSPECTOR_TASK_REMINDER
+    if profile.name == "Code Debugging Intake":
+        return _DEBUG_INTAKE_TASK_REMINDER
+    if profile.name.startswith("Code Debugging Pass "):
+        return _DEBUG_PASS_TASK_REMINDER
+    if profile.name == "Code Debugging Summary":
+        return _DEBUG_SUMMARY_TASK_REMINDER
+    return None
+
+
+def _task_adjacent_user_message(message: Dict[str, Any], reminder: str) -> Dict[str, Any]:
+    """Append a host-owned text suffix to a fresh wire copy, never to history.
+
+    Preserve every original content block and the existing message role.
+    Unsupported content shapes retain their original projection.
+    """
+    if message.get("role") != "user":
+        return message
+    content = message.get("content")
+    suffix = "\n\n" + reminder
+    if isinstance(content, str):
+        return {**message, "content": content + suffix}
+    if isinstance(content, list):
+        return {**message, "content": [*content, {"type": "text", "text": suffix}]}
+    return message
+
+
 def _agentic_translated_generation_profile(
     profile: StageProfile, history: List[Dict[str, Any]]
 ) -> StageProfile:
@@ -5108,7 +5153,7 @@ _CODER_ARCHITECT_TASK_SOURCE_HEADER = (
     "requested deliverable, not to Architect's own generation.\n"
     "BEGIN USER TASK SOURCE\n"
 )
-_CODER_ARCHITECT_TASK_SOURCE_FOOTER = "\nEND USER TASK SOURCE — RETURN AN ARCHITECTURAL PLAN ONLY."
+_CODER_ARCHITECT_TASK_SOURCE_FOOTER = "\n\nTask: RETURN AN ARCHITECTURAL PLAN"
 
 
 def _coder_architect_task_source(content: Any) -> Any:
@@ -12508,6 +12553,7 @@ class OpenAICompatibleBackend:
     def _stage_messages_for_profile(
         self, messages: List[Dict[str, Any]], profile: StageProfile,
         *, projected_artifacts: Optional[Dict[int, str]] = None,
+        task_reminder: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Prepare a backend-safe request view with copy-on-write semantics.
 
@@ -12547,6 +12593,21 @@ class OpenAICompatibleBackend:
              if _jack_is_authentic_user_message(source_messages[i])),
             -1,
         )
+        # Debugger's first Pass-0 source is the stable task anchor, not the
+        # duplicate-avoidance registry or a later diagnostic clarification.
+        # Other task performers use the current authenticated user request.
+        reminder_index = active_user_index
+        if task_reminder and profile.name.startswith("Code Debugging Pass "):
+            reminder_index = next(
+                (i for i, item in enumerate(source_messages)
+                 if _jack_is_authentic_user_message(item)), -1,
+            )
+
+        def with_task_reminder(item, index):
+            if task_reminder and index == reminder_index:
+                return _task_adjacent_user_message(item, task_reminder)
+            return item
+
         for message_index, message in enumerate(source_messages):
             if message_index in orphan_text:
                 # Retain role cardinality until authenticated Coder/task
@@ -12683,7 +12744,7 @@ class OpenAICompatibleBackend:
                 and _AGENTIC_HISTORICAL_ID_LINE_RE.search(message["content"])
             )
             if not has_private and not must_strip_outcome and not must_strip_reasoning and not obsolete_id_lines and historical_memory_view is None and historical_kind != "A1":
-                prepared.append(message)
+                prepared.append(with_task_reminder(message, message_index))
                 continue
 
             item = dict(message)
@@ -12821,7 +12882,7 @@ class OpenAICompatibleBackend:
                 # Identity of the emitted copy, never model-visible metadata.
                 # The prepared list holds this object through request reporting.
                 projected_artifacts[id(item)] = historical_kind
-            prepared.append(item)
+            prepared.append(with_task_reminder(item, message_index))
         if historical_data_entries:
             # Before the preceding conversation: never an assistant example,
             # fabricated user request, synthetic tool call, or new model role.
@@ -13257,11 +13318,14 @@ class OpenAICompatibleBackend:
         source_view = _agentic_stage2_test_history(messages, profile)
         reasoning_primary = AGENTIC_MODE and profile.name == "Agentic native pass 2"
         projected_artifacts = {} if AGENTIC_MODE and AGENTIC_CONTEXT_ACCOUNTING_ENABLED else None
+        reminder = _task_adjacent_request_reminder(profile)
+        reminder_options = {"task_reminder": reminder} if reminder else {}
         prepared_messages = (
-            self._stage_messages_for_profile(source_view, profile)
+            self._stage_messages_for_profile(source_view, profile, **reminder_options)
             if projected_artifacts is None else
             self._stage_messages_for_profile(source_view, profile,
-                                             projected_artifacts=projected_artifacts)
+                                             projected_artifacts=projected_artifacts,
+                                             **reminder_options)
         )
         # All Agentic profiles use the same source-only memory directive;
         # authenticated U/A1 stay in canonical history, never in Stage-2 wire.
@@ -13305,6 +13369,11 @@ class OpenAICompatibleBackend:
                 _agentic_stage2_put_authenticated_user_last(
                     stage_messages, source_view, prepared_messages
                 )
+            # Only the already-authenticated memory source gets the reminder,
+            # after source validation and outside the capsule. Never revive U/A1.
+            if AGENTIC_SOURCE_ONLY_WORKING_STATE and stage_messages:
+                stage_messages[-1] = _task_adjacent_user_message(
+                    stage_messages[-1], _MEMORY_TASK_REMINDER)
         elif (AGENTIC_TRANSLATED_MODE and profile.name == "Agentic native pass 1"
               and _agentic_final_review_is_pending(messages)):
             _agentic_translated_project_completed_answer(stage_messages, messages)

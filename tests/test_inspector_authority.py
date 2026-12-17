@@ -339,7 +339,8 @@ def test_inspector_mode_directive_on_shared_request_builder(monkeypatch, tmp_pat
             prompt = body["messages"][0]["content"]
             assert "OUTSIDE_ROLE" not in json.dumps(body["messages"])
             assert "OUTSIDE_DEVELOPER" not in json.dumps(body["messages"])
-            assert body["messages"][-1]["content"] == "Rename file"
+            assert body["messages"][-1]["content"] == (
+                "Rename file\n\n" + k._INSPECTOR_TASK_REMINDER)
             assert prompt.count("Jack Kernel Message: Read-Only Mode Enabled") == 1
             assert "decline that operation" in prompt
             assert "general-purpose local command execution are unavailable" in prompt

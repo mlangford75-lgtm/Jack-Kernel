@@ -112,6 +112,7 @@ def test_all_profiles_receive_only_frozen_native_reasoning(
     payload = seen[0]
     wire_messages = payload["messages"]
     assert [m["role"] for m in wire_messages] == ["system", "user"]
+    assert wire_messages[-1]["content"].endswith("\n\n" + k._MEMORY_TASK_REMINDER)
     # The memory-only directive is authoritative; the operational synopsis
     # is not repeated in this tools-off stage.
     assert not k.STAGES["extended_reflection"].allow_tools

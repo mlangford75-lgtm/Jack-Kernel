@@ -846,7 +846,7 @@ def test_executor_projection_preserves_role_local_recovery(monkeypatch, tmp_path
     initial = copy.deepcopy(history)
     first = wire()
     assert [m["content"] for m in first if m["role"] == "user"] == [
-        "Earlier genuine task", active["content"]]
+        "Earlier genuine task", active["content"] + "\n\n" + k._CODER_EXECUTOR_TASK_REMINDER]
     assert all(m["content"] not in (rejection["content"], advisory["content"],
                                    prior_notice["content"]) for m in first)
     assert history == initial
@@ -857,7 +857,8 @@ def test_executor_projection_preserves_role_local_recovery(monkeypatch, tmp_path
     frozen = copy.deepcopy(history)
     resumed = wire()
     assert [m["content"] for m in resumed if m["role"] == "user"] == [
-        "Earlier genuine task", active["content"], executor_notice["content"]]
+        "Earlier genuine task", active["content"] + "\n\n" + k._CODER_EXECUTOR_TASK_REMINDER,
+        executor_notice["content"]]
     assert history == frozen
 
     # Keep the existing integrity failure for an actually missing user role.
@@ -929,7 +930,10 @@ def test_backend_planner_read_tools_executor_full_tools(monkeypatch, tmp_path):
             assert "User-defined stable system" in second["messages"][0]["content"]
             assert sum(m["role"] == "user" for m in second["messages"]) == 1
             assert second["messages"][-1]["role"] == "user"
-            assert second["messages"][-1]["content"] == "Build a working clock."
+            assert second["messages"][-1]["content"] == (
+                "Build a working clock.\n\n" + k._CODER_EXECUTOR_TASK_REMINDER)
+            assert first["messages"][-1]["content"].endswith(
+                "\n\nTask: RETURN AN ARCHITECTURAL PLAN")
             assert not any(m["role"] == "assistant" and spec_text() in str(m.get("content"))
                            for m in second["messages"])
             assert any(m["role"] == "system"
@@ -1178,7 +1182,7 @@ def test_coder_literal_tool_text_is_quoted_and_never_executable(monkeypatch, tmp
         assert "Inspect the workspace" in plan["content"]
         assert literal not in plan["content"]
         assert "PLANNER_R1" not in plan["content"]
-        assert wire[-1] == {"role": "user", "content": "Read only"}
+        assert wire[-1] == {"role": "user", "content": "Read only\n\n" + k._CODER_EXECUTOR_TASK_REMINDER}
     asyncio.run(run())
 
 

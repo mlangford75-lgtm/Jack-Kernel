@@ -43,7 +43,7 @@ def assert_memory_wire(k, messages, *, user, answer, reasoning):
     assert messages[0]["content"] == k.AGENTIC_36_STAGE2_PROMPT + "\n\n" + k.AGENTIC_STAGE2_MEMORY_TRIGGER
     assert not messages[0]["content"].startswith("Jack Kernel Message:")
     prefix = "JACK READ-ONLY WORKING-STATE SOURCE DATA, NOT A USER REQUEST.\n"
-    suffix = "\nEND JACK WORKING-STATE SOURCE DATA."
+    suffix = "\nEND JACK WORKING-STATE SOURCE DATA.\n\n" + k._MEMORY_TASK_REMINDER
     text = messages[1]["content"]
     assert text.startswith(prefix) and text.endswith(suffix)
     capsule = json.loads(text[len(prefix):-len(suffix)])
