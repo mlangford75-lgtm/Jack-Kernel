@@ -844,21 +844,40 @@ export default async function (pi) {
   function formatJackLive(snapshot) {
     const active = Array.isArray(snapshot?.requests) ? snapshot.requests : [];
     const request = active.find((item) => item?.backend_request_active) || active[0];
-    const capacity = Number(snapshot?.context_length);
-    const availableCapacity = Number.isFinite(capacity) && capacity > 0
-      ? Math.floor(capacity) : null;
-    const total = request?.backend_total_tokens;
-    const prompt = request?.backend_prompt_tokens;
-    const previousTotal = request?.last_backend_total_tokens;
-    const previousPrompt = request?.last_backend_prompt_tokens;
-    const valid = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
-    // Prefer actual server-reported total context usage (prompt + output).
-    // Otherwise identify prompt-only usage. Never substitute a host estimate.
-    const currentNumber = valid(total) ? `${Math.floor(total).toLocaleString()}`
-      : (valid(prompt) ? `${Math.floor(prompt).toLocaleString()} prompt` : null);
-    const previousNumber = valid(previousTotal) ? `last ${Math.floor(previousTotal).toLocaleString()}`
-      : (valid(previousPrompt) ? `last ${Math.floor(previousPrompt).toLocaleString()} prompt` : "—");
-    const ctx = `ctx ${currentNumber || previousNumber}/${availableCapacity === null ? "?" : availableCapacity.toLocaleString()}`;
+    const valid = (value) => Number.isSafeInteger(value) && value >= 0;
+    const positive = (value) => valid(value) && value > 0 ? value : null;
+    const live = request?.backend_request_active === true;
+    const measurement = live ? request?.context_measurement : null;
+    const previous = request || snapshot?.last_request;
+    const historical = previous?.last_context_measurement || (!live ? previous?.context_measurement : null);
+    const currentCapacity = measurement?.route_bound === true
+      ? positive(measurement.capacity)
+      : positive(snapshot?.working_context_length) || positive(snapshot?.context_length);
+    const occupied = measurement?.occupied;
+    const verifiedOccupancy = valid(occupied?.tokens)
+      && ["native_active_sequence", "verified_no_eviction"].includes(occupied.source)
+      && !(measurement.capacity_verified === true && currentCapacity !== null && occupied.tokens > currentCapacity);
+    const formatCount = (label, n, cap) => `${label} ${n.toLocaleString()}/${cap === null ? "?" : cap.toLocaleString()}`;
+    let ctx = "ctx unknown";
+    if (snapshot?.telemetry_status !== "degraded") {
+      if (verifiedOccupancy) {
+        ctx = formatCount("ctx occupied", occupied.tokens, currentCapacity);
+      } else if (live && valid(measurement?.total?.tokens ?? request?.backend_total_tokens)) {
+        ctx = formatCount("tokens", measurement?.total?.tokens ?? request.backend_total_tokens, currentCapacity);
+      } else if (live && valid(measurement?.input?.tokens ?? request?.backend_prompt_tokens)) {
+        ctx = formatCount("input", measurement?.input?.tokens ?? request.backend_prompt_tokens, currentCapacity);
+      } else if (valid(historical?.total?.tokens)) {
+        ctx = formatCount("last tokens", historical.total.tokens, positive(historical.capacity));
+      } else if (valid(historical?.input?.tokens)) {
+        ctx = formatCount("last input", historical.input.tokens, positive(historical.capacity));
+      } else if (valid(previous?.last_backend_total_tokens ?? (!live ? previous?.backend_total_tokens : null))) {
+        ctx = formatCount("last tokens", previous.last_backend_total_tokens ?? previous.backend_total_tokens, null);
+      } else if (valid(previous?.last_backend_prompt_tokens ?? (!live ? previous?.backend_prompt_tokens : null))) {
+        ctx = formatCount("last input", previous.last_backend_prompt_tokens ?? previous.backend_prompt_tokens, null);
+      } else {
+        ctx = `ctx —/${currentCapacity === null ? "?" : currentCapacity.toLocaleString()}`;
+      }
+    }
     const phase = String(request?.backend_stream_phase || (request ? "waiting_backend" : "idle"));
     const phaseLabel = ({
       reasoning: "reasoning", content: "answer",
