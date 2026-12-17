@@ -479,10 +479,12 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     monkeypatch.setattr(k, "_cli_input", lambda _: next(answers))
     k._edit_reasoning(cfg)
     assert "  1) Flash (Default)" in output and "  2) Balanced" in output and "  3) Thorough" in output
-    assert "  6) Coder (Qwen 3.6-4.0) (Experimental)" in output
-    assert "  7) Debugger" in output
-    assert "  8) Debugger (Deep)" in output
-    assert "Coder (Qwen 3.6-4.0) (Experimental) selected; Architect: Flash." in output
+    assert "  6) Coder (Qwen 3.6-4.0)" in output
+    assert "  7) Inspector (Read-only)" in output
+    assert "  8) Debugger" in output
+    assert "  9) Debugger (Deep)" in output
+    assert not any("One-Shot Max" in row for row in output)
+    assert "Coder (Qwen 3.6-4.0) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
     assert not any("retain the xhigh reasoning instruction" in row for row in output)
     assert cfg["agentic_profile"] == "coder"
@@ -778,6 +780,64 @@ def test_executor_wire_projection_does_not_add_user_authority(monkeypatch, tmp_p
     k._coder_project_executor_request(wire2, h)
     assert wire2[-1]["role"] == "tool"
     assert wire2[:-1] == wire
+
+
+@pytest.mark.parametrize("reasoning_level,planner", [
+    ("Local Agentic (Preserve Thinking)", "flash"),
+    ("Local Agentic (Preserve Thinking)", "balanced"),
+    ("Local Agentic (Preserve Thinking)", "thorough"),
+])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_executor_projection_preserves_role_local_recovery(monkeypatch, tmp_path,
+                                                        reasoning_level, planner, streamed):
+    import copy
+
+    k = load(monkeypatch, tmp_path, planner=planner, reasoning_level=reasoning_level)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    active = {"role": "user", "content": "Investigate the missing file and implement the correction"}
+    rejection = k._tool_rejection_notice(
+        ["tool is not read-only"], k.STAGES["coder_planner"].name)
+    advisory = {"role": "user", "content": "Architect-only recovery advice",
+                "_jack_internal_tool_validation_rejection": True,
+                "_jack_internal_coder_planner_advisory": True}
+    prior_notice = {"role": "user", "content": "Prior Architect recovery",
+                    "_jack_internal_tool_validation_rejection": True,
+                    "_jack_stage_key": "coder_planner"}
+    history = [{"role": "user", "content": "Earlier genuine task"},
+               prior_notice, {"role": "assistant", "content": "Earlier answer"},
+               active, rejection, advisory]
+    assert rejection.get("_jack_internal_coder_planner_rejection") is True
+    k._coder_append_plan(history, response("Implement and verify"))
+    profile = k.STAGES["extended_initial"]
+
+    def wire():
+        payload, _ = backend._build_stage_request(
+            model="test-model", messages=history, secondary_system="",
+            profile=profile, tools=None, tool_choice=None, streamed=streamed)
+        return payload["messages"]
+
+    initial = copy.deepcopy(history)
+    first = wire()
+    assert [m["content"] for m in first if m["role"] == "user"] == [
+        "Earlier genuine task", active["content"]]
+    assert all(m["content"] not in (rejection["content"], advisory["content"],
+                                   prior_notice["content"]) for m in first)
+    assert history == initial
+
+    executor_notice = k._tool_rejection_notice(
+        ["Missing diagnostic input"], profile.name)
+    history.append(executor_notice)
+    frozen = copy.deepcopy(history)
+    resumed = wire()
+    assert [m["content"] for m in resumed if m["role"] == "user"] == [
+        "Earlier genuine task", active["content"], executor_notice["content"]]
+    assert history == frozen
+
+    # Keep the existing integrity failure for an actually missing user role.
+    projected = backend._stage_messages_for_profile(history, profile)
+    missing = [m for m in projected if m.get("content") != active["content"]]
+    with pytest.raises(k.ForensicConflict, match="Coder Executor changed user roles"):
+        k._coder_project_executor_request(missing, history)
 
 
 def test_thorough_is_unchanged(monkeypatch, tmp_path):
