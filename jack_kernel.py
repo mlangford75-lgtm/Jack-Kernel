@@ -1107,7 +1107,7 @@ REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
     "low": {"label": "Low (Disabled)", "mode": "native", "answer": "low", "disabled": True},
     "medium": {"label": "Medium", "mode": "native", "answer": "medium", "disabled": False},
     "x-high": {"label": "X-High (Default)", "mode": "native", "answer": "xhigh", "disabled": False},
-    "one-shot-max": {"label": "Coder One-Shot Max", "mode": "agentic", "answer": "xhigh", "pass1": "xhigh", "disabled": False},
+    "one-shot-max": {"label": "Coder One-Shot Max (Retired)", "mode": "agentic", "answer": "xhigh", "pass1": "xhigh", "disabled": True},
     "ultra": {"label": "Ultra", "mode": "ultra_review", "answer": "xhigh", "disabled": False},
     # Preserve legacy TAS under its actual name rather than conflating it with Ultra.
     "deep-research": {
@@ -1205,11 +1205,11 @@ _REASONING_LEVEL_ALIASES = {
 }
 _reasoning_level = _REASONING_LEVEL_ALIASES.get(CFG.reasoning_level, CFG.reasoning_level)
 if _reasoning_level not in REASONING_PROFILES:
-    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep, or one-shot-max; low and Translator are unavailable")
+    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep; low, Translator, and One-Shot Max are unavailable")
+if _reasoning_level == "one-shot-max":
+    raise RuntimeError("Coder One-Shot Max is retired. Select Coder with Flash, Balanced, or Thorough Architect instead.")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
     raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon; Low: Disabled).")
-if _reasoning_level == "one-shot-max":
-    CFG = replace(CFG, agentic_profile="coder", coder_planner_profile="thorough")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
 
@@ -7088,6 +7088,11 @@ def _tool_rejection_notice(
             guidance += " For work intended inside the workspace, correct the destination to a workspace-relative filename."
         if is_planner:
             guidance += " Remain read-only; correct an authorized inspection using its actual schema, or finish the specification if the evidence is sufficient."
+    if (CODE_DEBUGGING_MODE and stage_name.startswith("Code Debugging Pass ")
+            and _TOOLS_OFF_RECOVERY_ERROR not in items):
+        guidance += (" Jack Kernel Message: Remain report-only. Correct only non-mutating "
+                     "diagnostic operations; describe any required project changes or "
+                     "state-changing verification for the work agent. Preserve existing findings.")
     notice = {
         "role": "user",
         "content": (
@@ -7536,8 +7541,12 @@ def _stage_recovery_advice(advisory: str, stage_key: str) -> str:
         return advisory + " Report unresolved work honestly; do not assert successful completion."
     if _inspector_enabled() and stage_key == "extended_initial":
         return advisory + " Inspector: remain read-only and distinguish supported findings from unverified gaps."
-    if CODE_DEBUGGING_MODE:
-        return advisory + " Debugger: distinguish diagnostic-tool limitations from target-code defects and preserve pass findings."
+    if CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(stage_key) is not None:
+        return advisory + (
+            " Jack Kernel Message: Debugger is report-only. Continue non-mutating diagnostics, "
+            "distinguish tool limitations from target-code defects, preserve pass findings, "
+            "and describe required changes or state-changing verification for the work agent."
+        )
     if not AGENTIC_CODER_MODE:
         return advisory
     if stage_key == "extended_initial":
@@ -9174,6 +9183,23 @@ def _coder_plan_wire_content(message):
     )
 
 
+def _coder_omit_planner_history(message, message_index, active_user_index, *, executor):
+    """Shared Architect-history projection; never omit an authentic user turn."""
+    if not isinstance(message, dict) or _jack_is_authentic_user_message(message):
+        return False
+    return (
+        executor and (
+            message.get("_jack_internal_coder_planner_rejection") is True
+            or message.get("_jack_internal_coder_planner_advisory") is True
+        )
+    ) or (
+        message_index < active_user_index and (
+            message.get("_jack_stage_key") == "coder_planner"
+            or message.get("_jack_coder_plan") is True
+        )
+    )
+
+
 def _coder_project_executor_request(stage_messages, source_view):
     """Preserve the initial Executor prefix across tool continuations."""
     if not AGENTIC_CODER_MODE or not _coder_has_plan(source_view):
@@ -9181,7 +9207,15 @@ def _coder_project_executor_request(stage_messages, source_view):
     target = active_response_target(source_view)
     if target is None:
         raise ForensicConflict("Coder missing authenticated request")
-    sources = [m for m in source_view if m.get("role") == "user"]
+    # Use the same stage-local exclusion contract as model projection. Keep
+    # genuine user turns and Executor recovery messages in the invariant;
+    # Architect-only host notices are deliberately absent from this wire.
+    active_user_index = int(target["history_index"])
+    sources = [
+        m for i, m in enumerate(source_view)
+        if m.get("role") == "user"
+        and not _coder_omit_planner_history(m, i, active_user_index, executor=True)
+    ]
     wires = [m for m in stage_messages if m.get("role") == "user"]
     if len(sources) != len(wires):
         raise ForensicConflict("Coder Executor changed user roles")
@@ -12531,18 +12565,9 @@ class OpenAICompatibleBackend:
             # During Coder execution, preserve the plan and read-only evidence.
             # Planner-only repair directives are not Coder instructions. The
             # same-stage projection is stable and canonical history is untouched.
-            if (AGENTIC_CODER_MODE
-                    and profile.name == "Agentic native pass 1"
-                    and (message.get("_jack_internal_coder_planner_rejection") is True
-                         or message.get("_jack_internal_coder_planner_advisory") is True)):
-                continue
-            if (
-                AGENTIC_CODER_MODE
-                and message_index < active_user_index
-                and (
-                    message.get("_jack_stage_key") == "coder_planner"
-                    or message.get("_jack_coder_plan") is True
-                )
+            if AGENTIC_CODER_MODE and _coder_omit_planner_history(
+                message, message_index, active_user_index,
+                executor=profile.name == "Agentic native pass 1",
             ):
                 continue
             if (message_index < active_user_index
@@ -17767,6 +17792,8 @@ class JackQwenKernel:
             and call.get("id") in state.expected_tool_call_ids
         }
         uncertain_failed_effect = False
+        debugger_effect_observed = False
+        debugger_pass = CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(state.stage_key) is not None
         for item in tool_messages:
             call_id = item.get("tool_call_id")
             call = admitted_calls.get(call_id)
@@ -17782,6 +17809,13 @@ class JackQwenKernel:
                 # This is advisory, not an additional replay prohibition.
                 uncertain_failed_effect = True
             function = call.get("function", {}) if isinstance(call, dict) else {}
+            if (debugger_pass and call is not None and effect == "MUTATION"
+                    and function.get("name") not in {"create_goal", "update_goal"}
+                    and (state.tool_recovery is None
+                         or call_id not in state.tool_recovery.seen_tool_ids)):
+                # Existing recovery classification is a possible-effect signal,
+                # not a proof of mutation, project scope, or authorization.
+                debugger_effect_observed = True
             capability = _read_only_capability(function.get("name"), inspector=True)
             # Exact native and operator-registered read contracts do not
             # depend on the request shell dialect. Preserve their evidence
@@ -17863,6 +17897,14 @@ class JackQwenKernel:
                 "Continue legitimate corrective work."
             )
             operation_advice = " ".join(filter(None, (operation_advice, effect_advice)))
+        debugger_advice_due = debugger_effect_observed and not _stage_recovery_notice_seen(
+            history, state.stage_key, "_jack_internal_debugger_effect_advisory")
+        if debugger_advice_due:
+            operation_advice = " ".join(filter(None, (operation_advice,
+                "A returned diagnostic operation has a possible state-changing effect. "
+                "The return alone does not establish whether project files changed. "
+                "If relevant, inspect the affected state without modifying it; do not "
+                "repeat a mutation or automatically undo possible effects.")))
         if operation_advice:
             notice = {
                 "role": "user",
@@ -17871,6 +17913,8 @@ class JackQwenKernel:
                 "_jack_internal_tool_validation_rejection": True,
                 **({"_jack_internal_failed_effect_advisory": state.stage_key}
                    if effect_advice_due else {}),
+                **({"_jack_internal_debugger_effect_advisory": state.stage_key}
+                   if debugger_advice_due else {}),
             }
             if AGENTIC_CODER_MODE and state.stage_key == "coder_planner":
                 notice["_jack_internal_coder_planner_advisory"] = True
@@ -24772,7 +24816,7 @@ def _print_header(
     print(_status_value("Dynamic Reasoning", _dynamic_reasoning_display(cfg)))
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
     level_profile = REASONING_PROFILES.get(level_key, REASONING_PROFILES["x-high"])
-    print(_status_value("Reasoning level", "Coder (Qwen 3.6-4.0) (Experimental)" if level_key == "Local Agentic (Preserve Thinking)" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
+    print(_status_value("Reasoning level", "Coder (Qwen 3.6-4.0)" if level_key == "Local Agentic (Preserve Thinking)" and str(cfg.get("agentic_profile", "balanced")).lower() == "coder" else level_profile["label"]))
     if level_profile["mode"] == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() == "coder":
             print(_status_value("Architect profile", str(cfg.get("coder_planner_profile", "flash")).capitalize()))
@@ -24800,11 +24844,10 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print("  3) Medium")
     print("  4) X-High (Default)")
     print("  5) Agentic")
-    print("  6) Coder (Qwen 3.6-4.0) (Experimental)")
-    print("  7) Debugger")
-    print("  8) Debugger (Deep)")
-    print("  9) Inspector (Read-only)")
-    print(" 10) Coder One-Shot Max (Experimental)")
+    print("  6) Coder (Qwen 3.6-4.0)")
+    print("  7) Inspector (Read-only)")
+    print("  8) Debugger")
+    print("  9) Debugger (Deep)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -24812,12 +24855,12 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     if current == "low" or current not in REASONING_PROFILES or REASONING_PROFILES[current].get("disabled"):
         current = "x-high"
     current_label = (
-        "Coder (Qwen 3.6-4.0) (Experimental)"
+        "Coder (Qwen 3.6-4.0)"
         if current == "Local Agentic (Preserve Thinking)"
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-10] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-9] [{current_label}]: ").strip().lower()
     if not choice:
         return
     if choice in {"2", "low"}:
@@ -24829,11 +24872,10 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         "4": "x-high", "x-high": "x-high", "xhigh": "x-high", "high": "x-high", "default": "x-high", "recommended": "x-high",
         "5": "Local Agentic (Preserve Thinking)", "agentic": "Local Agentic (Preserve Thinking)",
         "6": "coder", "coder": "coder",
-        "7": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
-        "8": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
+        "8": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
+        "9": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
-    mapping.update({"9": "inspector", "inspector": "inspector",
-                    "10": "one-shot-max", "one-shot-max": "one-shot-max", "one shot max": "one-shot-max"})
+    mapping.update({"7": "inspector", "inspector": "inspector"})
     selected = mapping.get(choice)
     if selected is None:
         print("Invalid selection; keeping current reasoning level.")
@@ -24867,7 +24909,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         cfg["coder_planner_profile"] = planner_profile
         cfg["agentic_profile"] = "coder"
         cfg["reasoning_level"] = "Local Agentic (Preserve Thinking)"
-        print(f"Coder (Qwen 3.6-4.0) (Experimental) selected; Architect: {planner_profile.capitalize()}.")
+        print(f"Coder (Qwen 3.6-4.0) selected; Architect: {planner_profile.capitalize()}.")
         return
     if selected == "inspector":
         print()
@@ -24926,8 +24968,6 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
             print(f"Translated target language: {TRANSLATOR_LANGUAGES[selected_language]}")
         cfg["agentic_profile"] = selected_profile
         print(f"Agentic profile set to {selected_profile.capitalize()}.")
-    if selected == "one-shot-max":
-        cfg.update(agentic_profile="coder", coder_planner_profile="thorough")
     cfg["reasoning_level"] = selected
     print(f"Reasoning level set to {REASONING_PROFILES[selected]['label']}.")
 
@@ -25829,7 +25869,7 @@ def _start_server_from_cli(cfg: Dict[str, Any]) -> None:
     print(f"Virtual model  : {cfg['virtual_model']}")
     print(f"Context monitor: {'ON (separate Windows window)' if cfg.get('context_monitor_enabled', True) else 'OFF'}")
     level_key = _REASONING_LEVEL_ALIASES.get(str(cfg.get("reasoning_level", "x-high")).lower(), str(cfg.get("reasoning_level", "x-high")).lower())
-    print(f"Reasoning level  : {'Coder (Qwen 3.6-4.0) (Experimental)' if level_key == 'Local Agentic (Preserve Thinking)' and str(cfg.get('agentic_profile', 'balanced')).lower() == 'coder' else REASONING_PROFILES.get(level_key, REASONING_PROFILES['x-high'])['label']}")
+    print(f"Reasoning level  : {'Coder (Qwen 3.6-4.0)' if level_key == 'Local Agentic (Preserve Thinking)' and str(cfg.get('agentic_profile', 'balanced')).lower() == 'coder' else REASONING_PROFILES.get(level_key, REASONING_PROFILES['x-high'])['label']}")
     if REASONING_PROFILES.get(level_key, {}).get("mode") == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() != "coder":
             print(f"Agentic profile  : {str(cfg.get('agentic_profile', 'balanced')).capitalize()}")
