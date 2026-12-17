@@ -195,8 +195,55 @@ def interpret_status(
         "historical_stage": historical.get("stage"),
         "historical_attempt": historical.get("attempt"),
         "historical_model": historical.get("model"),
+        "historical_capacity": _nonnegative(historical.get("capacity")) or None,
+        "historical_capacity_verified": historical.get("capacity_verified") is True,
+        "historical_capacity_source": historical.get("capacity_source"),
         "historical_legacy": last if active is None and not historical else None,
     }
+
+
+def primary_reading(reading: Dict[str, Any]) -> Dict[str, Any]:
+    """Select a useful observed count without relabeling usage as occupancy.
+
+    Historical measurements carry their own receiving capacity, never the
+    capacity of a newly dispatched or unrelated model. Ratios of cumulative
+    usage to capacity are not retained-context utilization or free space.
+    """
+    if reading["telemetry"] == "degraded":
+        return {"label": "Context measurement unavailable", "tokens": None,
+                "capacity": None, "fraction": None, "detail": "Telemetry degraded"}
+    occupied = reading["occupied"]
+    capacity = reading["working_capacity"]
+    if occupied is not None:
+        fraction = (occupied["tokens"] / capacity
+                    if capacity and reading["capacity_verified"] else None)
+        return {"label": "Retained active context · tokens", "tokens": occupied["tokens"],
+                "capacity": capacity, "fraction": fraction,
+                "detail": "Last observed physical occupancy"}
+    for key, label in (("request_total", "Current inference · request total"),
+                       ("input", "Current inference · input"),
+                       ("generated", "Current inference · generated")):
+        sample = reading[key]
+        if sample is not None:
+            return {"label": label, "tokens": sample["tokens"], "capacity": capacity,
+                    "fraction": None, "detail": "Reported tokens; retained occupancy unavailable"}
+    for key, label in (("historical_total", "Previous inference · request total"),
+                       ("historical_input", "Previous inference · input"),
+                       ("historical_generated", "Previous inference · generated")):
+        sample = reading[key]
+        if sample is not None:
+            return {"label": label, "tokens": sample["tokens"],
+                    "capacity": reading["historical_capacity"], "fraction": None,
+                    "detail": "Historical usage; retained occupancy unavailable"}
+    if reading["historical_legacy"]:
+        kind, value = reading["historical_legacy"]
+        return {"label": "Previous inference · " + kind, "tokens": value,
+                "capacity": None, "fraction": None,
+                "detail": "Historical usage; receiving capacity not recorded"}
+    return {"label": "Retained active context · tokens", "tokens": None,
+            "capacity": capacity, "fraction": None,
+            "detail": ("Awaiting backend token counts" if reading["active_backend"]
+                       else "No active inference or previous measurement")}
 
 
 def _status_url_and_token(environ: Dict[str, str]) -> Tuple[str, str, str]:
@@ -264,7 +311,8 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     request_selector = ttk.Combobox(pad, textvariable=request_choice, state="readonly",
                                     values=("Auto — active request",))
     request_selector.pack(fill="x", pady=(0, 10))
-    label(pad, "Retained active context · tokens", 10, MUTED).pack(anchor="w")
+    primary_label = label(pad, "Retained active context · tokens", 10, MUTED)
+    primary_label.pack(anchor="w")
     usage_text = label(pad, "— / —", 25, TEXT, "bold")
     usage_text.pack(anchor="w")
     status_text = label(pad, "Awaiting server telemetry", 10, MUTED)
@@ -339,15 +387,13 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
         capacity = reading["working_capacity"]
         verified = reading["capacity_verified"]
         model.configure(text=reading["receiving_model"][:80] + "  ·  " + reading["profile"][:40])
-        usage_text.configure(text=f"{count(occupied)} / {format_number(capacity)}")
-        if occupied is None:
-            status_text.configure(text=("Retained occupancy not reported for this inference"
-                                        if reading["active_backend"] else "No active backend inference"))
-        else:
-            status_text.configure(text=f"Last observed · {provenance(occupied)}")
-        latest_fraction = (occupied["tokens"] / capacity if occupied and capacity and verified else 0.0)
+        primary = primary_reading(reading)
+        primary_label.configure(text=primary["label"])
+        usage_text.configure(text=f"{format_number(primary['tokens'])} / {format_number(primary['capacity'])}")
+        status_text.configure(text=primary["detail"])
+        latest_fraction = primary["fraction"] or 0.0
         paint()
-        detail.configure(text=f"Available context: {format_number(reading['available'])}")
+        detail.configure(text=f"Loaded capacity: {format_number(capacity)}  ·  Physical free: {format_number(reading['available'])}")
         input_label.configure(text=f"Current input: {count(current_input)}  ·  {provenance(current_input)}")
         generated_label.configure(text=f"Generated: {count(generated)}  ·  Request total: {count(total)}")
         prior = reading["historical_total"]
@@ -426,11 +472,12 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
                     last_payload = None
                     latest_fraction = 0.0
                     paint()
+                    primary_label.configure(text="Context measurement unavailable")
                     usage_text.configure(text="— / —")
                     status_text.configure(text="Current occupancy unavailable (telemetry offline)")
                     input_label.configure(text="Current input: —")
                     generated_label.configure(text="Generated: —  ·  Request total: —")
-                    detail.configure(text="Available context: —")
+                    detail.configure(text="Loaded capacity: —  ·  Physical free: —")
                     fresh_label.configure(text="Occupancy observation: unavailable")
                     connectivity.configure(text=f"Telemetry offline ({payload}) · Jack unaffected", fg=WARN)
         except queue.Empty:
