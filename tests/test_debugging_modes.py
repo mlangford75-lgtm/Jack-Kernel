@@ -326,3 +326,76 @@ def test_omni_debugger_generation_ceiling_preserves_partial_report_without_reemi
         assert calls == ["nonstream", "stream"]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("mode", ["code-debugging", "code-debugging-deep"])
+def test_debugger_role_guidance_is_advisory_and_preserves_tool_evidence(mode):
+    import copy
+    import json
+    import time
+
+    k = load(mode)
+    stage = "debug_pass_1"
+    bash = {"type": "function", "function": {"name": "bash",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}}
+    read = {"type": "function", "function": {"name": "read",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}
+    assert k._debugging_report_only_tool_surface([bash, read], "auto") == ([bash, read], "auto")
+    assert k._stage_recovery_advice("", stage) == ""
+    assert "report-only" in k._stage_recovery_advice("Inspection failed.", stage)
+    assert k._stage_recovery_advice("Evidence", "debug_summary") == "Evidence"
+    rejection = k._tool_rejection_notice(["tool call 0 names unavailable tool 'write'"], k.STAGES[stage].name)
+    assert "rejected before execution" in rejection["content"]
+    assert "Remain report-only" in rejection["content"]
+    assert "work agent" in rejection["content"]
+
+    def batch(name, arguments, status, call_id, *, earlier=None):
+        call = {"id": call_id, "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}
+        assert not k._tool_call_validation_errors([call], [bash, read])
+        history = copy.deepcopy(earlier) if earlier is not None else [
+            {"role": "user", "content": "Investigate the defect"}]
+        history.append({"role": "assistant", "tool_calls": [call],
+                        "_jack_internal_tool_exchange": True})
+        state = k.PendingToolResume(
+            resume_id=call_id, stage_key=stage, history=history,
+            secondary_system="", usage={}, tools=[bash, read], tool_choice="auto",
+            expected_tool_call_ids=(call_id,), created_at=time.time(),
+            tool_recovery=k.ToolRecoveryState(),
+        )
+        result = {"role": "tool", "tool_call_id": call_id, "content": "accepted evidence",
+                  "_jack_tool_outcome": status}
+        resumed = k.JackQwenKernel._pending_tool_resume_history(state, [result])
+        assert any(item.get("tool_call_id") == call_id
+                   and item.get("content") == "accepted evidence" for item in resumed)
+        assert state.history == history
+        assert not any(item.get("tool_call_id") == call_id for item in state.history)
+        return resumed
+
+    marker = "_jack_internal_debugger_effect_advisory"
+    recovery_token = k._TOOL_RECOVERY_STATE.set(None)
+    pending_token = k._TOOL_RECOVERY_PENDING.set(None)
+    try:
+        for name, arguments in [
+            ("read", {"path": "source.py"}),
+            ("bash", {"command": "python -c \"print(123)\""}),
+        ]:
+            ordinary = batch(name, arguments, k.TOOL_SUCCESS, "ordinary")
+            assert not any(item.get(marker) for item in ordinary)
+
+        for status in (k.TOOL_SUCCESS, k.TOOL_FAILED, k.TOOL_UNKNOWN):
+            resumed = batch("bash", {"command": "touch diagnostic-fixture.txt"}, status, "effect")
+            notices = [item for item in resumed if item.get(marker) == stage]
+            assert len(notices) == 1
+            notice = notices[0]
+            assert notice["role"] == "user"
+            assert notice["_jack_internal_tool_validation_rejection"] is True
+            assert "does not establish whether project files changed" in notice["content"]
+            assert "report-only" in notice["content"]
+            assert "automatically undo" in notice["content"]
+            again = batch("bash", {"command": "touch diagnostic-fixture.txt"},
+                          status, "another-effect", earlier=resumed)
+            assert sum(item.get(marker) == stage for item in again) == 1
+    finally:
+        k._TOOL_RECOVERY_PENDING.reset(pending_token)
+        k._TOOL_RECOVERY_STATE.reset(recovery_token)
