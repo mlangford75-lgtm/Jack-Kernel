@@ -31,10 +31,17 @@ def qwen_payload(mod, stage_key: str):
 def main():
     off = load("off")
     medium = load("medium")
+    high = load("high")
     xhigh = load("x-high")
     deep = load("deep-research")
 
-    assert off.REASONING_PROFILES["low"]["disabled"] is True
+    assert "low" not in off.REASONING_PROFILES
+    try:
+        load("low")
+    except RuntimeError as exc:
+        assert "Low reasoning effort is retired" in str(exc)
+    else:
+        raise AssertionError("Retired Low must not start")
 
     assert off.STAGES["thesis"].thinking is False
     assert off.STAGES["thesis"].reasoning_effort is None
@@ -47,6 +54,13 @@ def main():
     assert medium.STAGES["thesis"].reasoning_effort == "medium"
     p = qwen_payload(medium, "thesis")
     assert p["reasoning_effort"] == "medium"
+    assert p["chat_template_kwargs"]["enable_thinking"] is True
+
+    assert high.STAGES["thesis"].thinking is True
+    assert high.STAGES["thesis"].reasoning_effort == "high"
+    p = qwen_payload(high, "thesis")
+    assert p["reasoning_effort"] == "high"
+    assert p["chat_template_kwargs"]["reasoning_effort"] == "high"
     assert p["chat_template_kwargs"]["enable_thinking"] is True
 
     assert xhigh.STAGES["thesis"].thinking is True
@@ -78,7 +92,7 @@ def main():
 
     kernel_source = SRC.read_text(encoding="utf-8")
     assert "Jack Kernel 2.x" not in kernel_source
-    assert "Low is disabled in Jack Kernel and cannot be selected." in kernel_source
+    assert "Low reasoning effort is retired" in kernel_source
 
     print("Jack Kernel release reasoning-profile and Pi BOM regression tests: PASS")
 
