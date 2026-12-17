@@ -1080,7 +1080,7 @@ if CFG.forensic_archive_mode not in {"off", "stage"}:
 # Deep Research: grounded Thesis -> narrow Antithesis -> tool-enabled Synthesis. The complete
 # active Thesis/Antithesis trajectory is preserved through authoritative Synthesis; on later
 # history preparation, Stage-1/Stage-2 native reasoning is retired while durable outputs remain eligible.
-# Off, Medium, and X-High remain plain native controls. Low remains disabled.
+# Off, Medium, High, and X-High are plain native controls. Low is retired.
 TRANSLATOR_LANGUAGES: Dict[str, str] = {
     "en": "English",
     "es": "Spanish",
@@ -1104,8 +1104,8 @@ _TRANSLATOR_LANGUAGE_ALIASES.update({name.lower(): code for code, name in TRANSL
 
 REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
     "off": {"label": "Off", "mode": "native", "answer": "off", "disabled": False},
-    "low": {"label": "Low (Disabled)", "mode": "native", "answer": "low", "disabled": True},
     "medium": {"label": "Medium", "mode": "native", "answer": "medium", "disabled": False},
+    "high": {"label": "High", "mode": "native", "answer": "high", "disabled": False},
     "x-high": {"label": "X-High (Default)", "mode": "native", "answer": "xhigh", "disabled": False},
     "one-shot-max": {"label": "Coder One-Shot Max (Retired)", "mode": "agentic", "answer": "xhigh", "pass1": "xhigh", "disabled": True},
     "ultra": {"label": "Ultra", "mode": "ultra_review", "answer": "xhigh", "disabled": False},
@@ -1180,7 +1180,6 @@ _REASONING_LEVEL_ALIASES = {
     "default": "x-high",
     "recommended": "x-high",
     "flash": "off",
-    "high": "x-high",
     "deep-research": "deep-research",
     "deep_research": "deep-research",
     "deep research": "deep-research",
@@ -1204,12 +1203,14 @@ _REASONING_LEVEL_ALIASES = {
     "debug-deep": "code-debugging-deep",
 }
 _reasoning_level = _REASONING_LEVEL_ALIASES.get(CFG.reasoning_level, CFG.reasoning_level)
+if _reasoning_level == "low":
+    raise RuntimeError("Low reasoning effort is retired. Select Off, Medium, High, or X-High instead.")
 if _reasoning_level not in REASONING_PROFILES:
-    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep; low, Translator, and One-Shot Max are unavailable")
+    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, high, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep; low, Translator, and One-Shot Max are unavailable")
 if _reasoning_level == "one-shot-max":
     raise RuntimeError("Coder One-Shot Max is retired. Select Coder with Flash, Balanced, or Thorough Architect instead.")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
-    raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon; Low: Disabled).")
+    raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon).")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
 
@@ -24063,7 +24064,7 @@ def _load_cli_config() -> Dict[str, Any]:
             legacy_reasoning = str(cfg.get("reasoning_level", "x-high")).strip().lower()
             migrated_reasoning = _REASONING_LEVEL_ALIASES.get(legacy_reasoning, legacy_reasoning)
             if migrated_reasoning == "low":
-                # Low is disabled; map it to Medium when loading saved configuration.
+                # Low is retired; retain the existing saved-configuration migration to Medium.
                 migrated_reasoning = "medium"
             if migrated_reasoning in REASONING_PROFILES and not REASONING_PROFILES[migrated_reasoning].get("disabled"):
                 cfg["reasoning_level"] = migrated_reasoning
@@ -24840,14 +24841,13 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print("Jack Kernel reasoning level")
     print()
     print("  1) Off")
-    print(_ansi_rgb("  2) Low (Disabled)", _JACK_MUTED))
-    print("  3) Medium")
+    print("  2) Medium")
+    print("  3) High")
     print("  4) X-High (Default)")
     print("  5) Agentic")
     print("  6) Coder (Qwen 3.6-4.0)")
     print("  7) Inspector (Read-only)")
     print("  8) Debugger")
-    print("  9) Debugger (Deep)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -24860,26 +24860,39 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-9] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-8] [{current_label}]: ").strip().lower()
     if not choice:
-        return
-    if choice in {"2", "low"}:
-        print(_ansi_rgb("Low is disabled in Jack Kernel and cannot be selected.", _JACK_MUTED))
         return
     mapping = {
         "1": "off", "off": "off", "flash": "off",
-        "3": "medium", "medium": "medium", "standard": "medium",
-        "4": "x-high", "x-high": "x-high", "xhigh": "x-high", "high": "x-high", "default": "x-high", "recommended": "x-high",
+        "2": "medium", "medium": "medium", "standard": "medium",
+        "3": "high", "high": "high",
+        "4": "x-high", "x-high": "x-high", "xhigh": "x-high", "default": "x-high", "recommended": "x-high",
         "5": "Local Agentic (Preserve Thinking)", "agentic": "Local Agentic (Preserve Thinking)",
         "6": "coder", "coder": "coder",
-        "8": "code-debugging", "code-debugging": "code-debugging", "debug": "code-debugging", "debugging": "code-debugging",
-        "9": "code-debugging-deep", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
+        "8": "debugger", "debugger": "debugger", "debug": "debugger", "debugging": "debugger",
+        "code-debugging": "code-debugging", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
     mapping.update({"7": "inspector", "inspector": "inspector"})
     selected = mapping.get(choice)
     if selected is None:
         print("Invalid selection; keeping current reasoning level.")
         return
+    if selected == "debugger":
+        print()
+        print("Debugger reasoning effort")
+        print("  1) Medium (Default)")
+        print("  2) X-High")
+        default_effort = "2" if current == "code-debugging-deep" else "1"
+        effort_choice = _cli_input(
+            f"Select Debugger effort [1-2] [{default_effort}]: "
+        ).strip().lower() or default_effort
+        selected = {"1": "code-debugging", "medium": "code-debugging",
+                    "2": "code-debugging-deep", "x-high": "code-debugging-deep",
+                    "xhigh": "code-debugging-deep"}.get(effort_choice)
+        if selected is None:
+            print("Invalid Debugger effort; keeping current selection.")
+            return
     if selected == "coder":
         # Coder is a standalone launcher choice but deliberately retains the
         # proven Agentic-Coder runtime/Stage-2 implementation underneath.
