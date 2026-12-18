@@ -485,8 +485,8 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     assert "  2) Medium" in output and "  3) High" in output
     assert not any("Low (Disabled)" in row or "9) Debugger" in row for row in output)
     assert not any("One-Shot Max" in row for row in output)
-    assert "If Coder reaches its maximum output allowance, Extension starts a fresh" in output
-    assert "Architect-Coder cycle using the last cycle's tool history and completed work." in output
+    assert "If Coder reaches its maximum output allowance, Extension starts one fresh" in output
+    assert "Architect-Coder cycle, preserving completed work and tool history." in output
     assert "Coder (Qwen 3.6-4.0) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
     assert not any("retain the xhigh reasoning instruction" in row for row in output)
@@ -497,7 +497,7 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "balanced"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "balanced"
-    assert cfg["coder_extension_limit"] == 1
+    assert cfg["coder_extension_enabled"] is True
     assert k._config_to_env(cfg)["JACK_CODER_EXTENSION"] == "1"
     answers = iter(["6", "", ""])
     k._edit_reasoning(cfg)
@@ -506,13 +506,8 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "thorough"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "thorough"
-    assert cfg["coder_extension_limit"] == 0
+    assert cfg["coder_extension_enabled"] is False
     assert k._config_to_env(cfg)["JACK_CODER_EXTENSION"] == "0"
-    for limit in ("2", "3"):
-        answers = iter(["6", "3", limit])
-        k._edit_reasoning(cfg)
-        assert cfg["coder_extension_limit"] == int(limit)
-        assert k._config_to_env(cfg)["JACK_CODER_EXTENSION"] == limit
 
 
 def test_native_high_and_debugger_effort_menu(monkeypatch, tmp_path):

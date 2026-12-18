@@ -1,4 +1,4 @@
-"""Experimental bounded Coder Extension and preserved tool evidence."""
+"""Experimental single-cycle Coder Extension and preserved tool evidence."""
 import asyncio
 import copy
 import json
@@ -194,64 +194,4 @@ def test_extension_not_admitted_for_other_terminal_or_replayed_marker(monkeypatc
         assert k._coder_has_plan(history)
         assert not await kernel._begin_coder_extension(history, k.GenerationBudgetExceeded(
             "output", stage_key="extended_initial"))
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("streamed", [False, True])
-@pytest.mark.parametrize("limit,final_exhausted", [(2, False), (3, False), (3, True)])
-def test_multiple_extensions_roll_only_previous_cycle(monkeypatch, tmp_path, streamed, limit, final_exhausted):
-    monkeypatch.setenv("JACK_CODER_EXTENSION", str(limit))
-    k = load(monkeypatch, tmp_path, planner="balanced")
-    monkeypatch.setattr(k, "_config_dir", lambda: tmp_path)
-    calls = [{"id": f"cycle-read-{i}", "type": "function",
-              "function": {"name": "read", "arguments": json.dumps({"path": f"cycle-{i}.txt"})}}
-             for i in range(limit + 1)]
-    steps = []
-    for i, call in enumerate(calls):
-        steps.extend([
-            (PLANNER, result(f"PLAN_CYCLE_{i}")),
-            (CODER, result("", reason="tool_calls", calls=[call], reasoning=f"REASONING_CYCLE_{i}")),
-            (CODER, result(f"OUTPUT_CYCLE_{i}", reason="length" if i < limit or final_exhausted else "stop")),
-        ])
-    if not final_exhausted:
-        steps.append((MEMORY, result("Working knowledge")))
-    backend = ScriptedBackend(k, steps)
-    kernel = k.JackQwenKernel(backend, k.CFG)
-    monkeypatch.setattr(k, "KERNEL", kernel)
-    user = {"role": "user", "content": "Original task across cycles"}
-    tools = [{"type": "function", "function": {"name": "read", "parameters": {
-        "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]
-    async def exercise():
-        try:
-            transcript = [user]
-            finish, _, proposed = await dispatch(kernel, transcript, streamed, tools)
-            for i, call in enumerate(calls):
-                assert finish == "tool_calls" and proposed[0]["id"] == call["id"]
-                state = kernel._pending_tool_resumes[call["id"]]
-                assert len(k._coder_extension_boundaries(state.history)) == i
-                assert state.history[0]["_jack_agentic_turn_id"] == backend.seen[0][1][0]["_jack_agentic_turn_id"]
-                for j in range(i):
-                    assert any(m.get("content") == f"RESULT_CYCLE_{j}" for m in state.history)
-                if i:
-                    for stage, _, payload in backend.seen[3*i:3*i+2]:
-                        wire = json.dumps(payload["messages"])
-                        assert f"RESULT_CYCLE_{i-1}" in wire
-                        for j in range(i-1):
-                            assert f"RESULT_CYCLE_{j}" not in wire
-                        for j in range(i):
-                            assert f"REASONING_CYCLE_{j}" not in wire
-                            assert f"PLAN_CYCLE_{j}" not in wire
-                transcript.extend([{"role": "assistant", "tool_calls": [call]},
-                    {"role": "tool", "tool_call_id": call["id"], "content": f"RESULT_CYCLE_{i}"}])
-                finish, content, proposed = await dispatch(kernel, transcript, streamed, tools)
-                assert call["id"] not in kernel._pending_tool_resumes
-            assert not proposed and not backend.steps
-            if final_exhausted:
-                assert finish == "length" and k.MAX_OUTPUT in content
-            else:
-                assert finish == "stop" and f"OUTPUT_CYCLE_{limit}" in content
-            assert sum(s == PLANNER for s, _, _ in backend.seen) == limit + 1
-            assert sum(s == MEMORY for s, _, _ in backend.seen) == (0 if final_exhausted else 1)
-        finally:
-            await backend.projector.close()
     asyncio.run(exercise())
