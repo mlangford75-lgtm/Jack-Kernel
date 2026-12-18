@@ -8964,11 +8964,17 @@ def self_adversarial_stage_reasoning_trace(
 # original task. The canonical transcript is never replaced by the wire view.
 _CODER_EXTENSION_NOTICE = (
     "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. "
-    "Review the tool history and current workspace to establish what has been accomplished "
-    "and what remains necessary to satisfy the original user request. "
-    "Preserve completed work; reconcile uncertain effects before repeating an operation."
+    "Independently evaluate the current workspace and tool history against the original user request. "
+    "Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. "
+    "Correct previous mistakes rather than inheriting them. "
+    "Reconcile uncertain effects before repeating an operation."
 )
-_CODER_EXTENSION_PLAN_TASK = "Task: RETURN AN UPDATED ARCHITECTURAL PLAN"
+_CODER_EXTENSION_PLAN_TASK = "Task: RETURN AN UPDATED ARCHITECTURAL PLAN THAT FULFILLS THE ORIGINAL USER REQUEST."
+_CODER_EXTENSION_EXECUTOR_TASK = (
+    "Task: REVIEW THE UPDATED ARCHITECTURAL PLAN. COMPLETE THE REMAINING WORK AND VERIFY IT "
+    "AGAINST THE ORIGINAL USER REQUEST. CORRECT PREVIOUS MISTAKES. DO NOT SUBSTITUTE REQUIREMENTS "
+    "OR WEAKEN ACCEPTANCE CRITERIA TO ACHIEVE PASSING TESTS. REPORT ANY UNFULFILLED REQUIREMENTS."
+)
 
 
 def _coder_extension_boundary(history: List[Dict[str, Any]]) -> Optional[int]:
@@ -13436,6 +13442,9 @@ class OpenAICompatibleBackend:
         reasoning_primary = AGENTIC_MODE and profile.name == "Agentic native pass 2"
         projected_artifacts = {} if AGENTIC_MODE and AGENTIC_CONTEXT_ACCOUNTING_ENABLED else None
         reminder = _task_adjacent_request_reminder(profile)
+        if (reminder == _CODER_EXECUTOR_TASK_REMINDER
+                and _coder_extension_boundary(messages) is not None):
+            reminder = _CODER_EXTENSION_EXECUTOR_TASK
         reminder_options = {"task_reminder": reminder} if reminder else {}
         prepared_messages = (
             self._stage_messages_for_profile(source_view, profile, **reminder_options)

@@ -10,7 +10,19 @@ On the first actual Coder-Coder Max Output Tokens terminal of an owned unfinishe
 
 The new Architect uses its established role and tools, a fresh logical request projection with the original objective, and the exact prior tool calls, returned data, reported outcome and relevant receipts/notices as historical data. Old native reasoning and the superseded plan are not projected into either new execution stage. The retained data is not executable tool protocol and may contain stale or uncertain observations. Inspect the current workspace. No completed call is automatically replayed; genuine new operations retain the existing authorization and recovery controls.
 
-Jack supplies the previous-output-exhaustion notice and asks Architect to return an updated architectural plan. Coder-Coder gets the new plan and retained evidence, with its task-adjacent architectural-plan review and verification instruction. No extra supervisor or inference beyond the one normal Architect–Coder cycle. The normal retrospective stage runs once after a completed A1, retaining its native-reasoning-only contract for the current user task. If output exhaustion occurs again, emit the ordinary Max Output Tokens notice and incomplete terminal. Further work requires a genuine new user instruction. No automatic second Extension, retry-based renewal or replay.
+Jack supplies the Extension guidance below. Architect independently evaluates previous work against the original request, and Coder-Coder receives the updated plan, retained evidence and Extension-specific verification reminder. Ordinary Coder guidance is unchanged. No extra supervisor or inference beyond the one normal Architect–Coder cycle. The normal retrospective stage runs once after a completed A1, retaining its native-reasoning-only contract for the current user task. If output exhaustion occurs again, emit the ordinary Max Output Tokens notice and incomplete terminal. Further work requires a genuine new user instruction. No automatic second Extension, retry-based renewal or replay.
+
+## Extension guidance
+
+**Extension Architect:**
+
+> Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation.
+>
+> Task: RETURN AN UPDATED ARCHITECTURAL PLAN THAT FULFILLS THE ORIGINAL USER REQUEST.
+
+**Extension Coder-Coder:**
+
+> Task: REVIEW THE UPDATED ARCHITECTURAL PLAN. COMPLETE THE REMAINING WORK AND VERIFY IT AGAINST THE ORIGINAL USER REQUEST. CORRECT PREVIOUS MISTAKES. DO NOT SUBSTITUTE REQUIREMENTS OR WEAKEN ACCEPTANCE CRITERIA TO ACHIEVE PASSING TESTS. REPORT ANY UNFULFILLED REQUIREMENTS.
 
 ## Boundaries and qualification
 

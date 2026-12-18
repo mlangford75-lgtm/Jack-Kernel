@@ -244,15 +244,21 @@ Use the same reminder across effort profiles of each role and across all five in
 - Add a Coder configuration toggle, Extension (y/n), default n. When disabled, preserve ordinary Coder behavior.
 - On the first genuine Coder-Coder maximum-output terminal within an unfinished authenticated task, permit exactly one additional Architect–Coder-Coder execution cycle when Extension is enabled. Consume the allowance once per original task, not per request, tool continuation, model, retry or transport. Do not trigger on admission failure, memory-stage exhaustion, cancellation, security denial or unrelated interruption. A second maximum-output terminal ends incomplete with the standard Jack Kernel Message: Max Output Tokens; no further Extension. Further work requires a genuine new user instruction; do not automatically start another cycle or treat a retry or replay as user intervention.
 - Establish a fresh task-local cognitive context with the original authenticated user request and applicable stage instructions. Exclude the exhausted cycle's native reasoning and superseded plan from the fresh execution projection, but preserve the original tool history, including completed calls, successful, failed and uncertain outcomes, exact returned evidence and media, and all workspace changes. Retain prior canonical evidence under existing ownership and privacy rules. Do not globally clear backend KV caches or disturb independent sessions. Actual physical cache behavior is backend-owned; receiving capacity must still be respected.
-- The new Architect reviews retained tool evidence and inspects the current workspace using existing read-only authority. It returns an updated plan for remaining work aligned with the original request. Treat historical calls and results as data, never as new executable authority or proof that current state is unchanged.
-- Fresh Coder-Coder receives the updated plan, original request, retained tool evidence and ordinary execution authority. It independently completes and verifies the work. Do not automatically repeat completed effects; reconcile uncertain effects before repeating operations. Keep the existing task-adjacent verification reminder.
+- The new Architect independently evaluates retained tool evidence and the current workspace against the original user request using existing read-only authority. It identifies incorrect assumptions, deficiencies and remaining requirements, preserves correct and useful work, and returns an updated plan aligned with the original request. Treat historical calls and results as data, never as new executable authority or proof that current state is unchanged.
+- Fresh Coder-Coder receives the updated plan, original request, retained tool evidence and ordinary execution authority. It independently completes and verifies the work. Do not automatically repeat completed effects; reconcile uncertain effects before repeating operations. Use the Extension-specific task-adjacent verification reminder below, without changing ordinary Coder guidance. Do not substitute requirements or weaken acceptance criteria merely to pass tests; report any unfulfilled requirements.
 - Preserve the same Work ID, original task authority, cumulative usage, accepted evidence and applicable recovery controls. Only the explicitly authorized additional cycle receives its normal independent inference allowances. Ordinary retries and replays cannot renew them. The normal retrospective stage runs only after a completed answer and retains its current-turn, native-reasoning-only contract. No additional supervisor, recursive extension, new scheduler or generalized recovery subsystem.
 
 ### Extension guidance
 
-> Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Review the tool history and current workspace to establish what has been accomplished and what remains necessary to satisfy the original user request. Preserve completed work; reconcile uncertain effects before repeating an operation.
+**Extension Architect:**
+
+> Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation.
 >
-> Task: RETURN AN UPDATED ARCHITECTURAL PLAN
+> Task: RETURN AN UPDATED ARCHITECTURAL PLAN THAT FULFILLS THE ORIGINAL USER REQUEST.
+
+**Extension Coder-Coder:**
+
+> Task: REVIEW THE UPDATED ARCHITECTURAL PLAN. COMPLETE THE REMAINING WORK AND VERIFY IT AGAINST THE ORIGINAL USER REQUEST. CORRECT PREVIOUS MISTAKES. DO NOT SUBSTITUTE REQUIREMENTS OR WEAKEN ACCEPTANCE CRITERIA TO ACHIEVE PASSING TESTS. REPORT ANY UNFULFILLED REQUIREMENTS.
 
 ### Acceptance before promotion
 

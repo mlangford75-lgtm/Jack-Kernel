@@ -99,6 +99,10 @@ def test_extension_exactly_once(monkeypatch, tmp_path, streamed, enabled, second
                 assert finish == "length" and k.MAX_OUTPUT in content
             else:
                 assert finish == "stop" and "Continued result" in content
+            initial_wire = json.dumps(backend.seen[1][2]["messages"])
+            assert k._CODER_EXECUTOR_TASK_REMINDER in initial_wire
+            assert k._CODER_EXTENSION_EXECUTOR_TASK not in initial_wire
+            assert k._CODER_EXTENSION_NOTICE not in initial_wire
             if enabled:
                 planner = backend.seen[2]
                 executor = backend.seen[3]
@@ -106,7 +110,18 @@ def test_extension_exactly_once(monkeypatch, tmp_path, streamed, enabled, second
                 assert k._CODER_EXTENSION_NOTICE in json.dumps(planner[2]["messages"])
                 assert "OLD_COGNITION" not in json.dumps(planner[2]["messages"])
                 assert k._CODER_EXTENSION_PLAN_TASK in json.dumps(planner[2]["messages"])
-                assert "Updated plan" in json.dumps(executor[2]["messages"])
+                planner_wire = json.dumps(planner[2]["messages"])
+                executor_wire = json.dumps(executor[2]["messages"])
+                assert "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation." in planner_wire
+                assert "Task: RETURN AN UPDATED ARCHITECTURAL PLAN THAT FULFILLS THE ORIGINAL USER REQUEST." in planner_wire
+                assert k._CODER_EXTENSION_EXECUTOR_TASK not in planner_wire
+                assert "Updated plan" in executor_wire
+                assert "Task: REVIEW THE UPDATED ARCHITECTURAL PLAN. COMPLETE THE REMAINING WORK AND VERIFY IT AGAINST THE ORIGINAL USER REQUEST. CORRECT PREVIOUS MISTAKES. DO NOT SUBSTITUTE REQUIREMENTS OR WEAKEN ACCEPTANCE CRITERIA TO ACHIEVE PASSING TESTS. REPORT ANY UNFULFILLED REQUIREMENTS." in executor_wire
+                assert k._CODER_EXECUTOR_TASK_REMINDER not in executor_wire
+                if not second_exhausted:
+                    memory_wire = json.dumps(backend.seen[4][2]["messages"])
+                    assert k._CODER_EXTENSION_EXECUTOR_TASK not in memory_wire
+                    assert k._CODER_EXTENSION_NOTICE not in memory_wire
                 assert "Original plan" not in json.dumps(executor[2]["messages"])
                 assert k._coder_extension_boundary(executor[1]) is not None
                 assert sum(m.get("_jack_coder_plan") is True for m in executor[1]) == 2
@@ -161,7 +176,14 @@ def test_extension_retains_tool_results_through_new_architect_resume(monkeypatch
             for stage, history, payload in backend.seen[3:6]:
                 wire = json.dumps(payload["messages"])
                 assert "EXACT_PRIOR_RESULT" in wire
+                assert k._CODER_EXTENSION_NOTICE in wire
                 assert "OLD_EXECUTOR_R1" not in wire
+                if stage == PLANNER:
+                    assert k._CODER_EXTENSION_PLAN_TASK in wire
+                    assert k._CODER_EXTENSION_EXECUTOR_TASK not in wire
+                elif stage == CODER:
+                    assert k._CODER_EXTENSION_EXECUTOR_TASK in wire
+                    assert k._CODER_EXECUTOR_TASK_REMINDER not in wire
                 assert not any(m.get("role") == "tool" and m.get("tool_call_id") == old_call["id"]
                                for m in payload["messages"])
                 assert any(m.get("content") == "EXACT_PRIOR_RESULT" for m in history)
