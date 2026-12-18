@@ -249,6 +249,16 @@ def _profile_env_api_key(profile: str) -> str:
     return os.getenv(name, "") if name else ""
 
 
+def _coder_extension_limit(value: Any) -> int:
+    """Normalize the opt-in experiment, including legacy boolean settings."""
+    if isinstance(value, bool):
+        return int(value)
+    text = str(value).strip().lower()
+    if text in {"true", "yes", "y", "on"}:
+        return 1
+    return int(text) if text in {"0", "1", "2", "3"} else 0
+
+
 @dataclass(frozen=True)
 class KernelConfig:
     # Wrapper endpoint.
@@ -353,7 +363,7 @@ class KernelConfig:
     # Balanced remains the default.
     agentic_profile: str = os.getenv("JACK_AGENTIC_PROFILE", "balanced").strip().lower()
     coder_planner_profile: str = os.getenv("JACK_CODER_PLANNER_PROFILE", "flash").strip().lower()
-    coder_extension_enabled: bool = os.getenv("JACK_CODER_EXTENSION", "0").strip().lower() in {"1", "true", "yes", "y", "on"}
+    coder_extension_limit: int = _coder_extension_limit(os.getenv("JACK_CODER_EXTENSION", "0"))
 
     @property
     def agentic_final_review(self) -> bool:
@@ -5212,8 +5222,9 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
             isolated.append(prior)
         # Inert historical text is not a Planner example or inspection receipt.
         # Keep it before the exact active task, never as system instructions.
-        for record in _historical_unpaired_tool_text(source_history).values():
-            isolated.append({"role": "user", "content": record})
+        if _coder_extension_boundary(source_history) is None:
+            for record in _historical_unpaired_tool_text(source_history).values():
+                isolated.append({"role": "user", "content": record})
     # The model-facing projection strips private Jack markers. Reconstruct
     # trust from canonical same-turn host tool checkpoints, never from a
     # model-supplied tool ID or role alone. Prior-turn protocol is excluded.
@@ -5223,7 +5234,7 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
     if isinstance(source_history, list):
         canonical_target = active_response_target(source_history)
         if canonical_target is not None:
-            for original in source_history[int(canonical_target["history_index"]) + 1:]:
+            for original in source_history[_coder_cycle_start(source_history):]:
                 if (isinstance(original, dict) and original.get("role") == "user"
                         and isinstance(original.get("content"), str)
                         and (original.get("_jack_internal_tool_validation_rejection") is True
@@ -5232,7 +5243,7 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
     if profile.allow_tools and isinstance(source_history, list):
         canonical_target = active_response_target(source_history)
         if canonical_target is not None:
-            for original in source_history[int(canonical_target["history_index"]) + 1:]:
+            for original in source_history[_coder_cycle_start(source_history):]:
                 if not isinstance(original, dict):
                     continue
                 if original.get("_jack_internal_tool_exchange") is not True:
@@ -8960,7 +8971,7 @@ def self_adversarial_stage_reasoning_trace(
 
 
 # Agentic Coder: separate tools-off reasoning from the proven Thorough execution/commit.
-# Experimental Coder Extension: one host-owned phase boundary within the
+# Experimental Coder Extension: host-owned phase boundaries within the
 # original task. The canonical transcript is never replaced by the wire view.
 _CODER_EXTENSION_NOTICE = (
     "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. "
@@ -8971,18 +8982,20 @@ _CODER_EXTENSION_NOTICE = (
 _CODER_EXTENSION_PLAN_TASK = "Task: RETURN AN UPDATED ARCHITECTURAL PLAN"
 
 
-def _coder_extension_boundary(history: List[Dict[str, Any]]) -> Optional[int]:
+def _coder_extension_boundaries(history: List[Dict[str, Any]]) -> List[int]:
     if not AGENTIC_CODER_MODE:
-        return None
+        return []
     target = active_response_target(history)
     if target is None:
-        return None
-    markers = [i for i in range(int(target["history_index"]) + 1, len(history))
-               if isinstance(history[i], dict)
-               and history[i].get("_jack_internal_coder_extension") is True]
-    if len(markers) > 1:
-        raise ForensicConflict("Coder has multiple Extension boundaries")
-    return markers[0] if markers else None
+        return []
+    return [i for i in range(int(target["history_index"]) + 1, len(history))
+            if isinstance(history[i], dict)
+            and history[i].get("_jack_internal_coder_extension") is True]
+
+
+def _coder_extension_boundary(history: List[Dict[str, Any]]) -> Optional[int]:
+    markers = _coder_extension_boundaries(history)
+    return markers[-1] if markers else None
 
 
 def _coder_cycle_start(history: List[Dict[str, Any]]) -> int:
@@ -9009,13 +9022,17 @@ def _coder_extension_context(content: Any, history: List[Dict[str, Any]], *,
     Preserve canonical calls, results, status, order and media independently.
     Never make the prior executor's writes examples of Architect tool actions.
     """
-    boundary = _coder_extension_boundary(history)
-    if boundary is None:
+    markers = _coder_extension_boundaries(history)
+    if not markers:
         return content
+    boundary = markers[-1]
     target = active_response_target(history)
+    # Only the immediately preceding cycle is historical model-facing data.
+    # The full owned history remains available to checkpoint/replay protection.
+    start = markers[-2] + 1 if len(markers) > 1 else int(target["history_index"]) + 1
     events = []
     images = []
-    for item in history[int(target["history_index"]) + 1:boundary]:
+    for item in history[start:boundary]:
         if not isinstance(item, dict):
             continue
         role = item.get("role")
@@ -9286,7 +9303,10 @@ def _coder_preserve_goal_artifact(history: List[Dict[str, Any]]) -> Optional[Pat
         }
         root = _config_dir() / "coder_goals"
         root.mkdir(parents=True, exist_ok=True)
-        destination = root / (work_id + ("-extension" if _coder_extension_boundary(history) is not None else "") + ".json")
+        extension_number = len(_coder_extension_boundaries(history))
+        suffix = ("-extension" if extension_number == 1 else
+                  f"-extension-{extension_number}" if extension_number else "")
+        destination = root / (work_id + suffix + ".json")
         temporary = destination.with_name(destination.name + "." + uuid.uuid4().hex + ".tmp")
         try:
             with temporary.open("w", encoding="utf-8", newline="\n") as handle:
@@ -18923,12 +18943,11 @@ class JackQwenKernel:
         self, history: List[Dict[str, Any]], exc: GenerationBudgetExceeded,
         pending_state: Optional[PendingToolResume] = None,
     ) -> bool:
-        """Consume the one opt-in Extension at an owned output terminal only."""
+        """Consume one remaining opt-in Extension at an owned output terminal only."""
         if (not AGENTIC_CODER_MODE or _one_shot_max_enabled()
-                or not self.cfg.coder_extension_enabled
+                or len(_coder_extension_boundaries(history)) >= self.cfg.coder_extension_limit
                 or exc.kind != "output" or exc.message != MAX_OUTPUT
                 or exc.stage_key != "extended_initial"
-                or _coder_extension_boundary(history) is not None
                 or not _coder_has_plan(history)):
             return False
         record = _agentic_forensic_turn(history)
@@ -18955,8 +18974,8 @@ class JackQwenKernel:
         history.append({"role": "assistant", "content": exc.evidence_content,
                         "_jack_internal_coder_extension": True,
                         "_jack_stage_key": "extended_initial"})
-        LOG.info("Coder Extension consumed: work_id=%s; original task, accepted evidence and usage retained",
-                 record.turn_id)
+        LOG.info("Coder Extension %d/%d consumed: work_id=%s; original task, accepted evidence and usage retained",
+                 len(_coder_extension_boundaries(history)), self.cfg.coder_extension_limit, record.turn_id)
         return True
 
     async def _coder_plan_then_execute_nonstream(
@@ -24200,7 +24219,7 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "reasoning_level": "x-high",
     "agentic_profile": "balanced",
     "coder_planner_profile": "flash",
-    "coder_extension_enabled": False,
+    "coder_extension_limit": 0,
     "translator_language": "en",
     "translated_language": "en",
     "preserve_thinking": True,
@@ -24298,6 +24317,10 @@ def _load_cli_config() -> Dict[str, Any]:
             for key in cfg:
                 if key in loaded:
                     cfg[key] = loaded[key]
+            if "coder_extension_limit" not in loaded:
+                cfg["coder_extension_limit"] = _coder_extension_limit(loaded.get("coder_extension_enabled", False))
+            else:
+                cfg["coder_extension_limit"] = _coder_extension_limit(cfg["coder_extension_limit"])
             if "dynamic_reasoning_defaults" not in loaded:
                 old = {key: loaded.get(key, 100000) for key in ("reasoning_budget_tokens", "output_budget_tokens")}
                 if any(value != 100000 for value in old.values()):
@@ -25076,7 +25099,8 @@ def _print_header(
     if level_profile["mode"] == "agentic":
         if str(cfg.get("agentic_profile", "balanced")).lower() == "coder":
             print(_status_value("Architect profile", str(cfg.get("coder_planner_profile", "flash")).capitalize()))
-            print(_status_value("Coder Extension", "ON (one cycle)" if cfg.get("coder_extension_enabled", False) else "OFF"))
+            limit = _coder_extension_limit(cfg.get("coder_extension_limit", 0))
+            print(_status_value("Coder Extension", f"ON ({limit} additional cycles)" if limit else "OFF"))
         else:
             print(_status_value("Inspector profile" if level_key == "inspector" else "Agentic profile", str(cfg.get("agentic_profile", "balanced")).capitalize()))
         if str(cfg.get("agentic_profile", "balanced")).lower() == "translated":
@@ -25177,14 +25201,16 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
             return
         cfg["coder_planner_profile"] = planner_profile
         print()
-        print("If Coder reaches its maximum output allowance, Extension starts one fresh")
-        print("Architect-Coder cycle, preserving completed work and tool history.")
-        extension_default = "y" if cfg.get("coder_extension_enabled", False) else "n"
+        print("If Coder reaches its maximum output allowance, Extension starts a fresh")
+        print("Architect-Coder cycle using the last cycle's tool history and completed work.")
+        extension_default = str(_coder_extension_limit(cfg.get("coder_extension_limit", 0)))
         extension_choice = _cli_input(
-            f"Enable Coder Extension (one additional cycle)? [y/n] [{extension_default}]: "
+            f"Maximum Coder Extensions [0=OFF, 1-3] [{extension_default}]: "
         ).strip().lower() or extension_default
-        if extension_choice in {"y", "yes", "n", "no"}:
-            cfg["coder_extension_enabled"] = extension_choice in {"y", "yes"}
+        if extension_choice in {"0", "1", "2", "3", "y", "yes", "n", "no"}:
+            cfg["coder_extension_limit"] = _coder_extension_limit(extension_choice)
+        else:
+            print("Invalid Extension limit; keeping current selection.")
         cfg["agentic_profile"] = "coder"
         cfg["reasoning_level"] = "Local Agentic (Preserve Thinking)"
         print(f"Coder (Qwen 3.6-4.0) selected; Architect: {planner_profile.capitalize()}.")
@@ -26028,7 +26054,7 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_REASONING_LEVEL": cfg["reasoning_level"],
         "JACK_AGENTIC_PROFILE": cfg.get("agentic_profile", "balanced"),
         "JACK_CODER_PLANNER_PROFILE": cfg.get("coder_planner_profile", "flash"),
-        "JACK_CODER_EXTENSION": "1" if cfg.get("coder_extension_enabled", False) else "0",
+        "JACK_CODER_EXTENSION": str(_coder_extension_limit(cfg.get("coder_extension_limit", cfg.get("coder_extension_enabled", 0)))),
         "JACK_TRANSLATOR_LANGUAGE": cfg.get("translator_language", "en"),
         "JACK_TRANSLATED_LANGUAGE": cfg.get("translated_language", "en"),
         "JACK_PRESERVE_THINKING": "1" if cfg.get("preserve_thinking", True) else "0",
@@ -26442,7 +26468,7 @@ def run_server() -> None:
         LOG.info("Agentic profile: %s", CFG.agentic_profile)
         if AGENTIC_CODER_MODE:
             LOG.info("Coder Architect profile: %s", CFG.coder_planner_profile)
-            LOG.info("Coder Extension: %s", "ON (one cycle)" if CFG.coder_extension_enabled else "OFF")
+            LOG.info("Coder Extension: %s", f"ON ({CFG.coder_extension_limit} additional cycles)" if CFG.coder_extension_limit else "OFF")
     LOG.info("Preserve thinking: %s", "ON" if CFG.preserve_thinking else "OFF")
     LOG.info("Forensic archive: %s", CFG.forensic_archive_mode.upper())
     LOG.info("Loop Detector: %s, threshold=%s, min-cycle=%s words",
