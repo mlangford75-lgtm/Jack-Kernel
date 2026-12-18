@@ -8964,6 +8964,7 @@ def self_adversarial_stage_reasoning_trace(
 # original task. The canonical transcript is never replaced by the wire view.
 _CODER_EXTENSION_NOTICE = (
     "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. "
+    "Align with the previous work and prioritize completing the user request. "
     "Independently evaluate the current workspace and tool history against the original user request. "
     "Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. "
     "Correct previous mistakes rather than inheriting them. "

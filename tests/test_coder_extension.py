@@ -112,8 +112,9 @@ def test_extension_exactly_once(monkeypatch, tmp_path, streamed, enabled, second
                 assert k._CODER_EXTENSION_PLAN_TASK in json.dumps(planner[2]["messages"])
                 planner_wire = json.dumps(planner[2]["messages"])
                 executor_wire = json.dumps(executor[2]["messages"])
-                assert "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation." in planner_wire
+                assert "Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Align with the previous work and prioritize completing the user request. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation." in planner_wire
                 assert "Task: RETURN AN UPDATED ARCHITECTURAL PLAN THAT FULFILLS THE ORIGINAL USER REQUEST." in planner_wire
+                assert "Align with the previous work and prioritize completing the user request." in executor_wire
                 assert k._CODER_EXTENSION_EXECUTOR_TASK not in planner_wire
                 assert "Updated plan" in executor_wire
                 assert "Task: REVIEW THE UPDATED ARCHITECTURAL PLAN. COMPLETE THE REMAINING WORK AND VERIFY IT AGAINST THE ORIGINAL USER REQUEST. CORRECT PREVIOUS MISTAKES. DO NOT SUBSTITUTE REQUIREMENTS OR WEAKEN ACCEPTANCE CRITERIA TO ACHIEVE PASSING TESTS. REPORT ANY UNFULFILLED REQUIREMENTS." in executor_wire

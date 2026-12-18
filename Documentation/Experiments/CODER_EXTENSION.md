@@ -16,7 +16,7 @@ Jack supplies the Extension guidance below. Architect independently evaluates pr
 
 **Extension Architect:**
 
-> Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation.
+> Jack Kernel Message: Previous Coder execution reached its maximum output allowance. Align with the previous work and prioritize completing the user request. Independently evaluate the current workspace and tool history against the original user request. Preserve correct and useful work. Identify incorrect assumptions, deficiencies, and remaining requirements. Correct previous mistakes rather than inheriting them. Reconcile uncertain effects before repeating an operation.
 >
 > Task: RETURN AN UPDATED ARCHITECTURAL PLAN THAT FULFILLS THE ORIGINAL USER REQUEST.
 
