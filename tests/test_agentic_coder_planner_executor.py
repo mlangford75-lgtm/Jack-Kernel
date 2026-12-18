@@ -475,7 +475,7 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     output = []
     monkeypatch.setattr(k, "_ansi_rgb", lambda text, *args, **kwargs: text)
     monkeypatch.setattr("builtins.print", lambda *args, **kwargs: output.append(" ".join(map(str, args))))
-    answers = iter(["6", "1"])
+    answers = iter(["6", "1", "n"])
     monkeypatch.setattr(k, "_cli_input", lambda _: next(answers))
     k._edit_reasoning(cfg)
     assert "  1) Flash (Default)" in output and "  2) Balanced" in output and "  3) Thorough" in output
@@ -485,23 +485,29 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     assert "  2) Medium" in output and "  3) High" in output
     assert not any("Low (Disabled)" in row or "9) Debugger" in row for row in output)
     assert not any("One-Shot Max" in row for row in output)
+    assert "If Coder reaches its maximum output allowance, Extension starts one fresh" in output
+    assert "Architect-Coder cycle, preserving completed work and tool history." in output
     assert "Coder (Qwen 3.6-4.0) selected; Architect: Flash." in output
     assert not any("omit the xhigh reasoning instruction" in row for row in output)
     assert not any("retain the xhigh reasoning instruction" in row for row in output)
     assert cfg["agentic_profile"] == "coder"
     assert cfg["coder_planner_profile"] == "flash"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "flash"
-    answers = iter(["6", "2"])
+    answers = iter(["6", "2", "y"])
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "balanced"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "balanced"
-    answers = iter(["6", ""])
+    assert cfg["coder_extension_enabled"] is True
+    assert k._config_to_env(cfg)["JACK_CODER_EXTENSION"] == "1"
+    answers = iter(["6", "", ""])
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "balanced"
-    answers = iter(["6", "3"])
+    answers = iter(["6", "3", "n"])
     k._edit_reasoning(cfg)
     assert cfg["coder_planner_profile"] == "thorough"
     assert k._config_to_env(cfg)["JACK_CODER_PLANNER_PROFILE"] == "thorough"
+    assert cfg["coder_extension_enabled"] is False
+    assert k._config_to_env(cfg)["JACK_CODER_EXTENSION"] == "0"
 
 
 def test_native_high_and_debugger_effort_menu(monkeypatch, tmp_path):

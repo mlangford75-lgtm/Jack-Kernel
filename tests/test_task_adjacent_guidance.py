@@ -87,6 +87,7 @@ def test_multimodal_suffix_preserves_original_blocks(monkeypatch, tmp_path):
         {"type": "text", "text": "Original request"},
     ]}
     original = copy.deepcopy(message)
+    assert k._CODER_EXECUTOR_TASK_REMINDER == "Task: REVIEW THE architectural PLAN AND  VERIFY YOUR WORK AGAINST THE USER'S REQUEST BEFORE RESPONDING."
     wire = k._task_adjacent_user_message(message, k._CODER_EXECUTOR_TASK_REMINDER)
     assert wire["role"] == "user"
     assert wire["content"][:-1] == original["content"]
