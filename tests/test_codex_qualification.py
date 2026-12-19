@@ -773,3 +773,27 @@ def test_windows_foreground_scope_graceful_exit(tmp_path):
         scope.settle_foreground(process, report)
         assert report["owned_scope_forced_teardown"] is False
         assert report["owned_scope_members_after_close"] == 0
+
+
+def test_qualification_windows_sandbox_override_preserves_other_settings(monkeypatch):
+    from Codex import qualify_cli as q
+    from types import SimpleNamespace
+    # Do not globally change os.name: pathlib/pytest may use it.
+    monkeypatch.setattr(q, "os", SimpleNamespace(name="nt"))
+    original = ["-c", 'windows.sandbox="unelevated"', "-c", 'features.plugins=false',
+                "-c", 'approval_policy="never"']
+    changed = q.qualification_windows_sandbox(original, "elevated")
+    assert original[1] == 'windows.sandbox="unelevated"'
+    assert changed[1] == 'windows.sandbox="elevated"'
+    assert changed[2:] == original[2:]
+    assert q.qualification_windows_sandbox(original) is original
+    import pytest
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox([], "elevated")
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox(original + original, "elevated")
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox(original, "disabled")
+    monkeypatch.setattr(q, "os", SimpleNamespace(name="posix"))
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox(original, "elevated")

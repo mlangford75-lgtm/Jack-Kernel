@@ -89,6 +89,24 @@ workspace and temporary Codex home. Noninteractive approval is set to
 never, with read-only or workspace-write sandbox; no unrestricted sandbox
 or approval escalation is requested. Managed policy remains authoritative.
 
+On native Windows, isolated qualification normally requests the stock
+`unelevated` sandbox implementation. If the executor rejects process creation,
+do not interpret the failed configuration as proof that every stock Codex
+configuration is incompatible. The qualification-only `--windows-sandbox`
+option permits an explicit comparison of `unelevated` and `elevated` using
+separate disposable output directories, with native read-only/workspace-write
+scope and never-approve policy unchanged. Elevated sandbox setup may require
+operator authorization; Jack neither requests elevation automatically nor falls
+back to unrestricted execution. Run the sequential cases before concurrency.
+Production connections continue to preserve the user's native sandbox settings.
+
+The per-case report distinguishes the requested sandbox implementation,
+authenticated runtime advertisement of managed inspection, and requested MCP
+registration from evidence of actual command execution or MCP invocation.
+A missing or rejected native capability is not a successful task. Do not
+expand inspection authority to shell execution or change stock Codex code
+to make a qualification pass.
+
 The runner records version, revision, runtime identity, native JSONL events,
 filesystem checks and global configuration comparison. Raw stderr and events
 may contain sensitive diagnostics: retain locally, review before sharing.
