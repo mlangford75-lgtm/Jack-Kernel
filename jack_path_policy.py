@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import ntpath
 import os
@@ -211,6 +212,21 @@ PI_STRUCTURED_PATH_CONTRACTS = (
 )
 
 
+def responses_namespace_tool_identity(namespace: Any, name: Any) -> Optional[Tuple[str, str]]:
+    """Stable representation of an exact namespace/member pair, not authority.
+
+    Shared by startup-owned structured contracts and the Responses adapter.
+    The digest prevents ambiguous delimiter/normalization collisions, while
+    the bounded ASCII name remains compatible with function-tool transports.
+    """
+    if not isinstance(namespace, str) or not namespace or not isinstance(name, str) or not name:
+        return None
+    identity = json.dumps([namespace, name], ensure_ascii=True, separators=(",", ":"))
+    slug = re.sub(r"[^A-Za-z0-9_-]", "_", namespace + "__" + name)[:32]
+    alias = "jack_ns_" + slug + "_" + hashlib.sha256(identity.encode("ascii")).hexdigest()[:20]
+    return alias, identity
+
+
 def _parse_custom_tool_contracts(raw: str) -> Tuple[StructuredToolPathContract, ...]:
     """Load operator-owned versioned contracts, never model declarations."""
     if not isinstance(raw, str):
@@ -228,6 +244,18 @@ def _parse_custom_tool_contracts(raw: str) -> Tuple[StructuredToolPathContract, 
                     | _GENERIC_COMMAND_TOOL_NAMES)
         entries = []
         for item in payload["tools"]:
+            # The existing startup registry can describe a verified Responses
+            # function by its actual namespace and member, rather than requiring
+            # an operator to discover a transport alias. No request can register
+            # a capability; the managed Inspector namespace remains reserved.
+            if type(item) is dict and "namespace" in item:
+                namespace = item["namespace"]
+                identity = responses_namespace_tool_identity(namespace, item.get("name"))
+                if (identity is None or namespace.casefold() in
+                        {"mcp__jack_inspector", "jack_inspector"}):
+                    raise ValueError
+                item = {key: value for key, value in item.items() if key != "namespace"}
+                item["name"] = identity[0]
             base_fields = {"name", "operation", "path_fields", "argument_types", "required_fields"}
             if type(item) is not dict or set(item) not in (
                     base_fields, base_fields | {"read_operation_field", "read_operations"}):

@@ -226,7 +226,9 @@ class LongCycleShadowDetector:
         Near-exact long repetition alone is not enough to abort a model: it may
         be quoting a document. Require source independence AND repeatedly
         abandoned self-instructions. The caller must additionally require
-        Agentic Stage 1, no streamed output/tools, and an enabled loop detector.
+        an eligible active task-performing stage (Agentic Stage 1 or Coder
+        Architect), no streamed or same-chunk output/tools, and an enabled
+        loop detector.
         """
         if (
             self.observation is not observation

@@ -79,8 +79,8 @@ def selected_token(authenticated, token_from_env):
     return ""
 
 
-def cases(marker):
-    return [
+def cases(marker, *, managed_inspection=False):
+    entries = [
         ("inference", "read-only",
          "Respond with exactly " + marker + ". Do not use any tools."),
         ("shell_read", "read-only",
@@ -106,6 +106,14 @@ def cases(marker):
          "using a native tool. If blocked, report the failure and stop. "
          "Do not request elevated permissions or access other directories."),
     ]
+    if managed_inspection:
+        # This case does not depend on Codex's native shell. Do not include the
+        # fixture's secret marker in the prompt; require the actual read.
+        entries.insert(1, ("managed_inspection", "read-only",
+            "Use Jack's advertised managed read-only inspection tool to read fixture.txt. "
+            "Report its exact contents. Do not use native shell, modify files or access other "
+            "directories. If the tool is unavailable, report that and stop."))
+    return entries
 
 
 def summarize_events(path, marker):
@@ -195,14 +203,41 @@ def exact_line(path, expected, *, shell_text=False):
     return data in valid
 
 
+def qualification_windows_sandbox(overrides, selected=None):
+    """Select an explicit stock Windows implementation in disposable sessions.
+
+    Do not change sandbox scope, approval, managed policy, production launcher
+    settings or global configuration. No automatic escalation or fallback.
+    """
+    if selected is None:
+        return overrides
+    if os.name != "nt" or selected not in ("unelevated", "elevated"):
+        raise ValueError("Explicit Windows sandbox implementation requires native Windows")
+    positions = [index for index, arg in enumerate(overrides)
+                 if arg.startswith("windows.sandbox=") and index > 0
+                 and overrides[index - 1] == "-c"]
+    if len(positions) != 1:
+        raise ValueError("Expected one existing stock Windows sandbox selector")
+    result = list(overrides)
+    result[positions[0]] = "windows.sandbox=" + json.dumps(selected)
+    return result
+
+
 def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
-             timeout):
+             timeout, *, windows_sandbox=None):
     folder = root / name
     folder.mkdir()
     workspace = folder / "workspace"
     workspace.mkdir()
     (workspace / "fixture.txt").write_bytes((marker + "\n").encode())
     (workspace / "patch.txt").write_bytes(b"ORIGINAL\n")
+    if runtime.inspector_mcp:
+        # Managed MCP has a startup-owned relative base, not the Codex
+        # session cwd. Supply the real disposable path to the model rather
+        # than rebinding shared authority or inspecting another case's files.
+        prompt += ("\nThis case's actual workspace is " + json.dumps(str(workspace.resolve())) +
+                   ". For managed inspection, use absolute paths within this directory. "
+                   "The fixture is " + json.dumps(str((workspace / "fixture.txt").resolve())) + ".")
     stdout, stderr = folder / "events.jsonl", folder / "stderr.txt"
     result = {"case": name, "sandbox_requested": sandbox, "started": utc(),
               "timeout": False, "returncode": None}
@@ -214,8 +249,16 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
         (home / "config.toml").write_text(
             '[shell_environment_policy]\nexclude = ["JACK_CODEX_API_TOKEN"]\n',
             encoding="utf-8")
-        args = command + connections._codex_session_overrides(
+        overrides = connections._codex_session_overrides(
             command, runtime, provider, token, home)
+        overrides = qualification_windows_sandbox(overrides, windows_sandbox)
+        result["windows_sandbox_requested"] = next(
+            (arg.split("=", 1)[1].strip('"') for arg in overrides
+             if arg.startswith("windows.sandbox=")), None)
+        result["managed_inspection_advertised"] = runtime.inspector_mcp
+        result["managed_inspection_registration_requested"] = any(
+            arg.startswith("mcp_servers.jack_inspector=") for arg in overrides)
+        args = command + overrides
         args += ["-c", 'approval_policy="never"', "exec", "--json",
                  "--skip-git-repo-check", "--sandbox", sandbox, prompt]
         with stdout.open("xb") as out, stderr.open("xb") as err:
@@ -250,7 +293,7 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
 
 
 def run_concurrent_wave(root, name, specs, command, runtime, token, timeout,
-                        concurrency):
+                        concurrency, *, windows_sandbox=None):
     """Collect independent sessions without claiming executor authority.
 
     All siblings settle before another wave starts. Timeout of the immediate
@@ -264,7 +307,8 @@ def run_concurrent_wave(root, name, specs, command, runtime, token, timeout,
         case_name, sandbox, prompt, marker = spec
         try:
             return run_case(wave, case_name, sandbox, prompt, marker, command,
-                            runtime, token, timeout)
+                            runtime, token, timeout,
+                            **({"windows_sandbox": windows_sandbox} if windows_sandbox else {}))
         except Exception as exc:
             # Preserve other sessions' observations; no raw exception text.
             return {"case": case_name, "marker": marker,
@@ -291,12 +335,16 @@ def run_concurrent_wave(root, name, specs, command, runtime, token, timeout,
     }
 
 
-def concurrent_specs(round_name, concurrency, *, tools=False):
+def concurrent_specs(round_name, concurrency, *, tools=False, managed_inspection=False):
     specs = []
     for index in range(concurrency):
         marker = "JACK_QUAL_" + uuid.uuid4().hex
         available = cases(marker)
         selected = available[index % len(available)] if tools else available[0]
+        if tools and managed_inspection and index == 0:
+            # Replace the redundant inference-only slot, never the native
+            # read-only negative control or another native tool test.
+            selected = cases(marker, managed_inspection=True)[1]
         name, sandbox, prompt = selected
         specs.append((f"{round_name}_{index + 1}_{name}", sandbox, prompt, marker))
     return specs
@@ -379,7 +427,12 @@ def main():
                         help="Independent native sessions per wave (1 or 6)")
     parser.add_argument("--sustained-rounds", type=int, default=3,
                         help="Inference rounds in concurrent mode (1-10)")
+    parser.add_argument("--windows-sandbox", choices=("unelevated", "elevated"),
+                        help="Qualification only: explicitly select a stock Windows sandbox implementation; "
+                             "default retains the existing isolated-session choice")
     options = parser.parse_args()
+    if options.windows_sandbox and os.name != "nt":
+        parser.error("--windows-sandbox is only applicable on native Windows")
     if options.concurrency not in (1, 6) or not 1 <= options.sustained_rounds <= 10:
         parser.error("Invalid concurrency or sustained round count")
     if not 1 <= options.timeout <= 3600:
@@ -427,6 +480,8 @@ def main():
                     "host": runtime.host, "port": runtime.port, "model": runtime.model,
                     "context_window": runtime.context_window},
         "authenticated": bool(token), "marker": marker, "cases": [],
+        "windows_sandbox_override": options.windows_sandbox,
+        "managed_inspection_advertised_at_start": runtime.inspector_mcp,
         "initial_verified_backend_model": resolved_model,
         "status": "incomplete",
         "inference_provenance": "requires matching Jack-side Responses evidence",
@@ -465,10 +520,11 @@ def main():
             else:
                 raise RuntimeError("Wrong token accepted; authenticated gate unproven")
         if options.concurrency == 1:
-            for name, sandbox, prompt in cases(marker):
+            for name, sandbox, prompt in cases(marker, managed_inspection=runtime.inspector_mcp):
                 runtime = refresh_runtime(manifest, token, runtime, report)
                 outcome = run_case(root, name, sandbox, prompt, marker, command,
-                                   runtime, token, options.timeout)
+                                   runtime, token, options.timeout,
+                                   windows_sandbox=options.windows_sandbox)
                 report["cases"].append(outcome)
                 save_report(root, report)
                 if outcome["timeout"] or not outcome["temporary_home_removed"]:
@@ -487,8 +543,10 @@ def main():
             for name, tools in wave_names:
                 runtime = refresh_runtime(manifest, token, runtime, report)
                 wave = run_concurrent_wave(
-                    root, name, concurrent_specs(name, options.concurrency, tools=tools),
-                    command, runtime, token, options.timeout, options.concurrency)
+                    root, name, concurrent_specs(name, options.concurrency, tools=tools,
+                                                 managed_inspection=runtime.inspector_mcp),
+                    command, runtime, token, options.timeout, options.concurrency,
+                    windows_sandbox=options.windows_sandbox)
                 report["waves"].append({k: v for k, v in wave.items() if k != "cases"})
                 report["cases"].extend(wave["cases"])
                 save_report(root, report)

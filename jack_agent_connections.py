@@ -385,9 +385,10 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         # Do not replace the user's existing exclude/include policy or map.
         # Codex applies shell_environment_policy.set after inherited variables.
         values.append('shell_environment_policy.set.JACK_CODEX_API_TOKEN=""')
-    # Preserve the user's native permission mode. Register a real local
-    # inspection service only after the verified runtime advertises it.
-    if not isolated and runtime.inspector_mcp:
+    # Both normal and isolated sessions register the real local inspection
+    # service only after the verified runtime advertises it. The native
+    # sandbox/approval settings and the isolated profile remain unchanged.
+    if runtime.inspector_mcp:
         fields = ["url = " + quoted(f"http://{authority}:{port}/jack/inspector/mcp")]
         if token:
             fields.append('bearer_token_env_var = "JACK_CODEX_API_TOKEN"')

@@ -332,3 +332,329 @@ def test_admitted_legacy_goal_failure_counts_and_guides_without_guessing(monkeyp
         assert not k._known_legacy_tool_failure({"function": {"name": "read"}}, exact)
         assert not k._known_legacy_tool_failure({"function": {"name": "update_goal"}}, "Quoted documentation: " + exact)
     asyncio.run(run())
+
+
+def test_bound_native_process_rejection_is_reported_failure(monkeypatch, tmp_path):
+    from jack_tool_outcomes import reported_process_launch_rejection, reported_tool_outcome
+    from test_agentic_coder_planner_executor import load
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+    exact = 'exec_command failed: CreateProcess { message: "Rejected(example invocation)" }'
+    call = {"id": "bound", "type": "function", "function": {
+        "name": "exec_command", "arguments": '{"cmd":"Get-Content notes.txt"}'}}
+    assert reported_process_launch_rejection("exec_command", exact)
+    assert reported_tool_outcome({"content": exact}) == "UNKNOWN"
+    assert k._known_legacy_tool_failure(call, exact)
+    assert not k._known_legacy_tool_failure(call, "Output: " + exact)
+    assert not k._known_legacy_tool_failure(call, exact + "\\nother output")
+    assert not k._known_legacy_tool_failure({"function": {"name": "read"}}, exact)
+    assert not k._known_legacy_tool_failure(call, "exec_command failed: ordinary text")
+    tracker = k.ToolRecoveryState()
+    tracker.fail("exec_command", exact, call_id="bound")
+    assert "native process creation was rejected" in tracker.advice()
+    long_error = 'exec_command failed: CreateProcess { message: "Rejected(' + "x" * 2000 + ')" }'
+    assert k._known_legacy_tool_failure(call, long_error)
+    tracker = k.ToolRecoveryState()
+    tracker.fail("exec_command:long", long_error, call_id="long")
+    assert "native process creation was rejected" in tracker.advice()
+
+
+def test_process_rejection_survives_successful_parallel_sibling(monkeypatch, tmp_path):
+    import time
+    from test_agentic_coder_planner_executor import load
+    from jack_tool_recovery import PROCESS_LAUNCH_REJECTION_ADVICE
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+    k._bind_runtime_path_policy()
+    failed = {"id": "launch-rejected", "type": "function", "function": {
+        "name": "exec_command", "arguments": '{"cmd":"Get-Content notes.txt"}'}}
+    successful = {"id": "read-ok", "type": "function", "function": {
+        "name": "read", "arguments": '{"path":"notes.txt"}'}}
+    exact = 'exec_command failed: CreateProcess { message: "Rejected(example invocation)" }'
+    state = k.PendingToolResume(
+        resume_id="process-launch-mixed-batch", stage_key="thesis",
+        history=[{"role": "user", "content": "Inspect the workspace"},
+                 {"role": "assistant", "content": "", "tool_calls": [failed, successful],
+                  "_jack_internal_tool_exchange": True}],
+        secondary_system="", usage={}, tools=None, tool_choice="auto",
+        expected_tool_call_ids=("launch-rejected", "read-ok"),
+        created_at=time.time(), debugging_run_id=None, tool_recovery=k.ToolRecoveryState(),
+    )
+
+    async def run():
+        k.KERNEL._pending_authority.register(state)
+        for call_id in state.expected_tool_call_ids:
+            k.KERNEL._pending_tool_resumes[call_id] = state
+        try:
+            selected = await k.KERNEL._consume_pending_tool_resume([
+                {"role": "tool", "tool_call_id": "read-ok", "content": "useful evidence",
+                 "success": True},
+                {"role": "tool", "tool_call_id": "launch-rejected", "content": exact},
+            ])
+            history = k.JackQwenKernel._pending_tool_resume_history(*selected)
+            assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == 0
+            assert any(item.get("content") == "useful evidence" for item in history)
+            assert any(item.get("content") == exact and item.get("_jack_tool_outcome") == k.TOOL_FAILED
+                       for item in history)
+            assert sum(PROCESS_LAUNCH_REJECTION_ADVICE in str(item.get("content", ""))
+                       for item in history) == 1
+            assert sum(bool(item.get("_jack_internal_process_launch_advisory"))
+                       for item in history) == 1
+        finally:
+            await k.KERNEL._retire_pending_tool_resume(state)
+    asyncio.run(run())
+
+
+
+def test_executor_metadata_does_not_hide_repeated_bound_evidence(monkeypatch, tmp_path):
+    import copy
+    from types import SimpleNamespace
+    from test_agentic_coder_planner_executor import load
+    from jack_tool_outcomes import command_observation_content
+    from jack_tool_recovery import SOFT_ATTEMPTS, STRONG_ATTEMPTS
+
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+
+    def envelope(index, *, code=0, count=2, output="same\n"):
+        return (f"Chunk ID: {index:06x}\nWall time: 0.{index} seconds\n"
+                f"Process exited with code {code}\nOriginal token count: {count}\n"
+                f"Output:\n{output}")
+
+    first = envelope(1)
+    assert command_observation_content("exec_command", first) == command_observation_content(
+        "exec_command", envelope(2))
+    for different in (envelope(2, code=1), envelope(2, count=3),
+                      envelope(2, output="different\n"),
+                      envelope(2, output="same\nWall time: 0.4 seconds\n")):
+        assert command_observation_content("exec_command", first) != command_observation_content(
+            "exec_command", different)
+    assert command_observation_content("read", first) == first
+    incomplete = first.replace("Process exited with code 0", "Process running with session ID 42")
+    assert command_observation_content("exec_command", incomplete) == incomplete
+    quoted = "Documentation:\n" + first
+    assert command_observation_content("exec_command", quoted) == quoted
+
+    def observe(tracker, index, *, status, name="exec_command", content=None):
+        call_id = f"call-{index}"
+        call = {"id": call_id, "function": {
+            "name": name, "arguments": '{"cmd":"Get-Content notes.txt"}'}}
+        state = SimpleNamespace(
+            history=[{"role": "assistant", "tool_calls": [call]}],
+            expected_tool_call_ids=(call_id,), stage_key="thesis",
+            accepted_executor_context=None,
+        )
+        result = {"role": "tool", "tool_call_id": call_id,
+                  "content": envelope(index) if content is None else content,
+                  "_jack_tool_outcome": status}
+        before = copy.deepcopy(result)
+        advice = k._tool_recovery_record_results(state, [result], tracker=tracker)
+        assert result == before
+        snapshot = copy.deepcopy(tracker)
+        assert not k._tool_recovery_record_results(state, [result], tracker=tracker)
+        assert tracker == snapshot
+        return advice
+
+    for status in (SUCCESS, UNKNOWN):
+        tracker = k.ToolRecoveryState()
+        notices = [i for i in range(1, STRONG_ATTEMPTS + 2)
+                   if observe(tracker, i, status=status)]
+        assert notices == [SOFT_ATTEMPTS, STRONG_ATTEMPTS]
+        assert not tracker.exhausted and tracker.consecutive_failures == 0
+        assert bool(tracker.successful_calls) == (status == SUCCESS)
+        assert not observe(tracker, 100, status=status, content=envelope(100, output="new evidence"))
+        assert next(iter(tracker.unchanged_return_observations.values()))["count"] == 1
+
+    # Reported failures retain their ordinary counters, but equal substantive
+    # errors can warrant earlier advice despite changing invocation metadata.
+    tracker = k.ToolRecoveryState()
+    notices = [i for i in range(1, 7) if observe(
+        tracker, i, status=FAILED, content=envelope(i, code=1))]
+    assert notices == [3, 6]
+    assert tracker.consecutive_failures == 6 and not tracker.exhausted
+    assert tracker.last_error == envelope(6, code=1).strip()
+
+    # Do not interpret another tool's content as a command result envelope.
+    tracker = k.ToolRecoveryState()
+    assert not any(observe(tracker, i, status=UNKNOWN, name="read")
+                   for i in range(1, STRONG_ATTEMPTS + 2))
+    assert next(iter(tracker.unchanged_return_observations.values()))["count"] == 1
+
+    # The already recognized managed inspection timing wrapper has the same
+    # advisory-only treatment; its actual returned JSON remains intact.
+    tracker = k.ToolRecoveryState()
+    managed = k._INSPECTOR_LOCAL_PREFIX + "read_file"
+    assert all(not observe(tracker, i, status=UNKNOWN, name=managed,
+                           content=f'Wall time: 0.{i} seconds\nOutput:\n{{"text":"same"}}')
+               for i in range(1, SOFT_ATTEMPTS))
+    assert "repeatedly returned the same evidence" in observe(
+        tracker, SOFT_ATTEMPTS, status=UNKNOWN, name=managed,
+        content='Wall time: 1 seconds\nOutput:\n{"text":"same"}')
+
+
+
+def test_bound_command_exit_status_uses_shared_recovery_contract(monkeypatch, tmp_path):
+    import time
+    from test_agentic_coder_planner_executor import load
+    from jack_responses_compat import _messages
+    from jack_tool_outcomes import reported_completed_command_outcome
+    from jack_tool_recovery import HARD_ATTEMPTS
+
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+    k._bind_runtime_path_policy()
+
+    def envelope(index, code, output):
+        return (f"Chunk ID: {index:06x}\nWall time: 0.{index} seconds\n"
+                f"Process exited with code {code}\nOriginal token count: 4\n"
+                f"Output:\n{output}")
+
+    good = envelope(1, 0, "Error: ordinary command output\n")
+    bad = envelope(2, 1, "Access is denied.\n")
+    running = good.replace("Process exited with code 0", "Process running with session ID 42")
+    assert reported_completed_command_outcome("exec_command", good) == SUCCESS
+    assert reported_completed_command_outcome("exec_command", bad) == FAILED
+    assert reported_completed_command_outcome("exec_command", envelope(1, -9, "")) == FAILED
+    assert reported_completed_command_outcome("exec_command", running) == UNKNOWN
+    assert reported_completed_command_outcome("exec_command", "Quoted:\n" + bad) == UNKNOWN
+    assert reported_completed_command_outcome("read", bad) == UNKNOWN
+    assert reported_tool_outcome({"content": bad}) == UNKNOWN
+
+    async def accepted(index, tracker, content, expected, *, name="exec_command",
+                       signals=None):
+        call_id = "completed-command-" + str(index)
+        call = {"id": call_id, "type": "function", "function": {
+            "name": name, "arguments": '{"cmd":"example"}'}}
+        state = k.PendingToolResume(
+            resume_id="completed-command-resume-" + str(index), stage_key="thesis",
+            history=[{"role": "user", "content": "Complete the task"},
+                     {"role": "assistant", "content": "", "tool_calls": [call],
+                      "_jack_internal_tool_exchange": True}],
+            secondary_system="", usage={}, tools=None, tool_choice="auto",
+            expected_tool_call_ids=(call_id,), created_at=time.time(),
+            tool_recovery=tracker,
+        )
+        k.KERNEL._pending_authority.register(state)
+        k.KERNEL._pending_tool_resumes[call_id] = state
+        try:
+            projected = _messages({"input": [{
+                "type": "function_call_output", "call_id": call_id, "output": content,
+                **(signals or {}),
+            }]})
+            selected = await k.KERNEL._consume_pending_tool_resume(projected)
+            result = selected[1][0]
+            assert result["content"] == content
+            assert result.get("_jack_tool_outcome", UNKNOWN) == expected
+            assert bool(result.get("_jack_internal_tool_failed")) == (expected == FAILED)
+            if expected == FAILED and tracker.consecutive_failures == HARD_ATTEMPTS - 1:
+                import pytest
+                with pytest.raises(k.ToolRecoveryExhausted) as err:
+                    k.JackQwenKernel._pending_tool_resume_history(*selected)
+                assert err.value.state.consecutive_failures == HARD_ATTEMPTS
+                assert any(item.get("content") == content for item in err.value.history)
+                return err.value.state
+            history = k.JackQwenKernel._pending_tool_resume_history(*selected)
+            assert any(item.get("content") == content for item in history)
+            return k._TOOL_RECOVERY_STATE.get()
+        finally:
+            await k.KERNEL._retire_pending_tool_resume(state)
+
+    async def run():
+        tracker = k.ToolRecoveryState()
+        for i in range(1, HARD_ATTEMPTS + 1):
+            tracker = await accepted(i, tracker, envelope(i, 1, "Access is denied.\n"), FAILED)
+            assert tracker.consecutive_failures == i
+        assert tracker.exhausted
+
+        tracker = await accepted(100, k.ToolRecoveryState(), good, SUCCESS)
+        assert tracker.successful_calls and not tracker.exhausted
+        tracker = await accepted(101, k.ToolRecoveryState(), running, UNKNOWN)
+        assert not tracker.successful_calls and not tracker.consecutive_failures
+        await accepted(102, k.ToolRecoveryState(), bad, UNKNOWN, name="read")
+        # Explicit executor status is authoritative even if the content is a
+        # contradictory or quoted report. Do not override structured outcomes.
+        await accepted(103, k.ToolRecoveryState(), good, FAILED, signals={"is_error": True})
+        await accepted(104, k.ToolRecoveryState(), bad, SUCCESS, signals={"success": True})
+
+    asyncio.run(run())
+
+
+
+def test_reported_shell_syntax_failures_get_actionable_shared_guidance():
+    from jack_tool_recovery import ToolRecoveryState
+
+    separator = "The token '&&' is not a valid statement separator in this version."
+    quote = 'The string is missing the terminator: ".'
+    # The diagnostic can appear after an executor envelope and a long source
+    # excerpt. It must not be lost in the bounded recovery display.
+    for name in ("exec_command", "bash", "run_command"):
+        for diagnostic, advice in ((separator, "separate authorized calls"),
+                                   (quote, "Correct the quoting")):
+            tracker = ToolRecoveryState()
+            raw = "Chunk ID: 123abc\nWall time: 0.1 seconds\n" + "x" * 600 + "\n" + diagnostic + "\r\n"
+            tracker.fail(name + ":command:example", raw, call_id="one")
+            assert tracker.consecutive_failures == 1
+            assert not tracker.exhausted
+            assert advice in tracker.advice()
+            assert "Preserve completed work" in tracker.advice()
+            tracker.fail(name + ":command:example", raw, call_id="two")
+            assert advice in tracker.advice()
+            tracker.progress("read", call_id="three")
+            assert not tracker.advice()
+
+    # These are reported parser diagnostics, not a generic error-text
+    # classifier, a new failure condition, or a security override.
+    tracker = ToolRecoveryState()
+    tracker.fail("read:example", separator, call_id="read")
+    assert "separate authorized calls" not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.fail("exec_command:example", "Documentation: " + separator, call_id="quoted")
+    assert "separate authorized calls" not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.fail("exec_command:example", separator, call_id="denied",
+                 policy_denial=True, policy_key="restricted")
+    assert "denied this operation" in tracker.advice()
+    assert "separate authorized calls" not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.observed_return(call_id="unknown")
+    assert not tracker.advice() and not tracker.consecutive_failures
+
+
+
+def test_reported_executor_environment_diagnostics_are_advisory_only():
+    from jack_tool_recovery import ToolRecoveryState, _reported_command_diagnostic
+
+    null_path = (
+        "out-file : Could not find a part of the path 'C:\\dev\\null'.\r\n"
+        "At line:2 char:1\r\n"
+        "    + FullyQualifiedErrorId : FileOpenFailure,Microsoft.PowerShell.Commands.OutFileCommand\r\n"
+    )
+    denied = "Access is denied. \r\nError code: Bash/Service/CreateInstance/E_ACCESSDENIED"
+    nul_denied = "".join(ch + "\x00" for ch in denied)
+    alias = (
+        "Python was not found; run without arguments to install from the Microsoft Store, "
+        "or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases."
+    )
+    cases = [
+        (null_path, "$null or Out-Null"),
+        (denied, "Do not elevate privileges"),
+        (nul_denied, "Do not elevate privileges"),
+        (alias, "already installed compatible"),
+    ]
+    for payload, advice in cases:
+        for name in ("exec_command", "bash", "run_command"):
+            raw = "Chunk ID: 123abc\nWall time: 0.1 seconds\n" + "x" * 600 + "\n" + payload
+            tracker = ToolRecoveryState()
+            tracker.fail(name + ":command:example", raw, call_id="one")
+            assert advice in tracker.advice()
+            assert tracker.consecutive_failures == 1 and not tracker.exhausted
+            tracker.fail(name + ":command:example", raw, call_id="two")
+            assert advice in tracker.advice()
+            tracker.progress("read", call_id="three")
+            assert not tracker.advice()
+            assert not _reported_command_diagnostic("read", raw)
+            tracker = ToolRecoveryState()
+            tracker.fail(name, raw, call_id="denied", policy_denial=True, policy_key="restricted")
+            assert "denied this operation" in tracker.advice()
+            assert advice not in tracker.advice()
+    assert not _reported_command_diagnostic("exec_command", null_path.replace("C:\\dev\\null", "C:\\data\\notes"))
+    assert not _reported_command_diagnostic("exec_command", null_path.splitlines()[0])
+    assert not _reported_command_diagnostic("exec_command", "Access is denied.")
+    assert not _reported_command_diagnostic("exec_command", "Documentation: " + denied.splitlines()[-1])
+    assert not _reported_command_diagnostic("exec_command", "Documentation: " + alias)
