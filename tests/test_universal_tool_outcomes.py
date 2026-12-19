@@ -401,3 +401,89 @@ def test_process_rejection_survives_successful_parallel_sibling(monkeypatch, tmp
         finally:
             await k.KERNEL._retire_pending_tool_resume(state)
     asyncio.run(run())
+
+
+
+def test_executor_metadata_does_not_hide_repeated_bound_evidence(monkeypatch, tmp_path):
+    import copy
+    from types import SimpleNamespace
+    from test_agentic_coder_planner_executor import load
+    from jack_tool_outcomes import command_observation_content
+    from jack_tool_recovery import SOFT_ATTEMPTS, STRONG_ATTEMPTS
+
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+
+    def envelope(index, *, code=0, count=2, output="same\n"):
+        return (f"Chunk ID: {index:06x}\nWall time: 0.{index} seconds\n"
+                f"Process exited with code {code}\nOriginal token count: {count}\n"
+                f"Output:\n{output}")
+
+    first = envelope(1)
+    assert command_observation_content("exec_command", first) == command_observation_content(
+        "exec_command", envelope(2))
+    for different in (envelope(2, code=1), envelope(2, count=3),
+                      envelope(2, output="different\n"),
+                      envelope(2, output="same\nWall time: 0.4 seconds\n")):
+        assert command_observation_content("exec_command", first) != command_observation_content(
+            "exec_command", different)
+    assert command_observation_content("read", first) == first
+    incomplete = first.replace("Process exited with code 0", "Process running with session ID 42")
+    assert command_observation_content("exec_command", incomplete) == incomplete
+    quoted = "Documentation:\n" + first
+    assert command_observation_content("exec_command", quoted) == quoted
+
+    def observe(tracker, index, *, status, name="exec_command", content=None):
+        call_id = f"call-{index}"
+        call = {"id": call_id, "function": {
+            "name": name, "arguments": '{"cmd":"Get-Content notes.txt"}'}}
+        state = SimpleNamespace(
+            history=[{"role": "assistant", "tool_calls": [call]}],
+            expected_tool_call_ids=(call_id,), stage_key="thesis",
+            accepted_executor_context=None,
+        )
+        result = {"role": "tool", "tool_call_id": call_id,
+                  "content": envelope(index) if content is None else content,
+                  "_jack_tool_outcome": status}
+        before = copy.deepcopy(result)
+        advice = k._tool_recovery_record_results(state, [result], tracker=tracker)
+        assert result == before
+        snapshot = copy.deepcopy(tracker)
+        assert not k._tool_recovery_record_results(state, [result], tracker=tracker)
+        assert tracker == snapshot
+        return advice
+
+    for status in (SUCCESS, UNKNOWN):
+        tracker = k.ToolRecoveryState()
+        notices = [i for i in range(1, STRONG_ATTEMPTS + 2)
+                   if observe(tracker, i, status=status)]
+        assert notices == [SOFT_ATTEMPTS, STRONG_ATTEMPTS]
+        assert not tracker.exhausted and tracker.consecutive_failures == 0
+        assert bool(tracker.successful_calls) == (status == SUCCESS)
+        assert not observe(tracker, 100, status=status, content=envelope(100, output="new evidence"))
+        assert next(iter(tracker.unchanged_return_observations.values()))["count"] == 1
+
+    # Reported failures retain their ordinary counters, but equal substantive
+    # errors can warrant earlier advice despite changing invocation metadata.
+    tracker = k.ToolRecoveryState()
+    notices = [i for i in range(1, 7) if observe(
+        tracker, i, status=FAILED, content=envelope(i, code=1))]
+    assert notices == [3, 6]
+    assert tracker.consecutive_failures == 6 and not tracker.exhausted
+    assert tracker.last_error == envelope(6, code=1).strip()
+
+    # Do not interpret another tool's content as a command result envelope.
+    tracker = k.ToolRecoveryState()
+    assert not any(observe(tracker, i, status=UNKNOWN, name="read")
+                   for i in range(1, STRONG_ATTEMPTS + 2))
+    assert next(iter(tracker.unchanged_return_observations.values()))["count"] == 1
+
+    # The already recognized managed inspection timing wrapper has the same
+    # advisory-only treatment; its actual returned JSON remains intact.
+    tracker = k.ToolRecoveryState()
+    managed = k._INSPECTOR_LOCAL_PREFIX + "read_file"
+    assert all(not observe(tracker, i, status=UNKNOWN, name=managed,
+                           content=f'Wall time: 0.{i} seconds\nOutput:\n{{"text":"same"}}')
+               for i in range(1, SOFT_ATTEMPTS))
+    assert "repeatedly returned the same evidence" in observe(
+        tracker, SOFT_ATTEMPTS, status=UNKNOWN, name=managed,
+        content='Wall time: 1 seconds\nOutput:\n{"text":"same"}')

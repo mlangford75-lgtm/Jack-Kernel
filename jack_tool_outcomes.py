@@ -67,3 +67,29 @@ def reported_process_launch_rejection(tool_name: Any, content: Any) -> bool:
         r'exec_command failed: CreateProcess \{ message: "Rejected\((?:[^"\\\r\n]|\\[^\r\n])+\)" \}',
         content.strip(),
     ) is not None
+
+
+def command_observation_content(tool_name: Any, content: Any) -> Any:
+    """Project a recognized completed-command envelope for advisory comparison.
+
+    Chunk identity and elapsed time describe the invocation, not its returned
+    evidence. Keep exit code, output size, output bytes and all other content.
+    This is not an outcome classifier, a security decision or a rewrite of
+    the accepted result. Only call for a bound tool return; unrecognized
+    envelopes and other tools retain their exact original evidence.
+    """
+    if tool_name != "exec_command" or not isinstance(content, str):
+        return content
+    # Observed stock executor envelope. Do not strip arbitrary timestamps,
+    # identifiers or error-looking words from command stdout. In particular,
+    # running-session output and incomplete reports are not this contract.
+    header = re.match(
+        r"\AChunk ID: [0-9a-f]{6}\r?\n"
+        r"Wall time: [0-9]+(?:\.[0-9]+)? seconds\r?\n"
+        r"(?=Process exited with code -?[0-9]+\r?\n"
+        r"Original token count: [0-9]+\r?\nOutput:\r?\n)",
+        content,
+    )
+    if header is None:
+        return content
+    return {"envelope": "completed_command", "evidence": content[header.end():]}

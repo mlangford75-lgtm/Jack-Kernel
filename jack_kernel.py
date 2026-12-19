@@ -7840,18 +7840,34 @@ def _tool_recovery_record_results(
                     batch = observations.setdefault(
                         key, {"success": False, "errors": [], "returned": []})
                     digest = None
+                    # Compare substantive evidence for known executor envelopes
+                    # without touching authenticated raw results or outcome
+                    # classification. All stages use the same observation path.
+                    from jack_tool_outcomes import command_observation_content
+                    original = item.get("content")
+                    evidence = command_observation_content(function["name"], original)
+                    if (isinstance(original, str)
+                            and function["name"] in {
+                                _INSPECTOR_LOCAL_PREFIX + op for op in _INSPECTOR_LOCAL_SPECS
+                            }):
+                        inspection = _managed_inspection_result_text(original)
+                        if inspection != original:
+                            evidence = {"envelope": "managed_inspection", "evidence": inspection}
                     if status == TOOL_SUCCESS:
                         batch["success"] = True
                     elif status == TOOL_FAILED:
-                        batch["errors"].append(_content_to_text(item.get("content")))
+                        batch["errors"].append(
+                            _content_to_text(original) if evidence is original else
+                            json.dumps(evidence, sort_keys=True, ensure_ascii=True))
                     if status != TOOL_FAILED and "content" in item:
                         # The accepted return is evidence, not necessarily a
                         # verified execution outcome or a proof of progress.
-                        # Preserve status and content type in the fingerprint;
-                        # do not interpret shell output or tool-specific text.
+                        # Preserve status and content type in the fingerprint.
+                        # Only recognized invocation metadata was projected;
+                        # stdout, exit code and all unrecognized returns remain.
                         try:
                             digest = _sha256_text(json.dumps(
-                                [status, item["content"]], sort_keys=True,
+                                [status, evidence], sort_keys=True,
                                 ensure_ascii=True, allow_nan=False))
                         except (ValueError, TypeError, RecursionError):
                             pass
