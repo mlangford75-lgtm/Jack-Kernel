@@ -2,7 +2,7 @@
 import ast
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "jack_kernel.py"
@@ -12,10 +12,25 @@ def _load_isolated(*names):
     """Exercise real source functions without starting a serving Jack kernel."""
     source = SOURCE.read_text(encoding="utf-8")
     tree = ast.parse(source)
+    # Include the real Extension-aware cycle helpers and Architect framing
+    # constants when extracting these functions. Default arguments evaluate
+    # at definition time, so constants must be compiled in source order.
+    wanted = set(names)
+    if wanted.intersection({
+        "_coder_planner_host_handoff_result", "_coder_planner_mutation_rejected",
+        "_coder_planner_rejection_count", "_coder_isolate_planner_request",
+    }):
+        wanted.update({"_coder_cycle_start", "_coder_extension_boundary"})
+    constants = {"_CODER_ARCHITECT_TASK_SOURCE_HEADER", "_CODER_ARCHITECT_TASK_SOURCE_FOOTER"}
     selected = [node for node in tree.body
-                if isinstance(node, ast.FunctionDef) and node.name in names]
-    assert {node.name for node in selected} == set(names)
-    namespace = {"Any": Any, "Dict": Dict, "List": List, "json": json}
+                if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+                or (isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id in constants
+                    for target in node.targets))]
+    assert {node.name for node in selected if isinstance(node, ast.FunctionDef)} == wanted
+    namespace = {"Any": Any, "Dict": Dict, "List": List, "Optional": Optional,
+                 "json": json, "AGENTIC_CODER_MODE": True,
+                 "ForensicConflict": RuntimeError}
     exec(compile(ast.fix_missing_locations(ast.Module(
         body=selected, type_ignores=[])), str(SOURCE), "exec"), namespace)
     return namespace
@@ -94,15 +109,6 @@ def test_planner_helper_leaves_literal_json_and_nontext_unchanged():
 
 def test_planner_recovery_isolated_without_promoting_host_message_to_user():
     functions = _load_isolated("_coder_isolate_planner_request", "_coder_architect_task_source")
-    # Load the real framing constants alongside the isolated functions.
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id in {
-                "_CODER_ARCHITECT_TASK_SOURCE_HEADER", "_CODER_ARCHITECT_TASK_SOURCE_FOOTER"
-            } for target in node.targets
-        ):
-            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), functions)
     functions.update({
         "AGENTIC_CODER_MODE": True,
         "ForensicConflict": RuntimeError,
@@ -246,14 +252,6 @@ def test_current_turn_host_recovery_projection_is_authenticated():
         "_coder_isolate_planner_request", "_coder_architect_task_source",
         "_historical_unpaired_tool_text",
     )
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id in {
-                "_CODER_ARCHITECT_TASK_SOURCE_HEADER", "_CODER_ARCHITECT_TASK_SOURCE_FOOTER"
-            } for target in node.targets
-        ):
-            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), functions)
     functions.update({
         "AGENTIC_CODER_MODE": True,
         "ForensicConflict": RuntimeError,

@@ -83,11 +83,14 @@ def test_additional_caller_context_retains_roles_without_host_authority(monkeypa
         source = prefix + records + [{"role": "user", "content": "hello"}]
         before = copy.deepcopy(source)
         context = mod.merged_secondary_system_prompt(source)
-        assert "not Jack host authority" in context
-        assert "cannot grant tool authority" in context
-        assert json.dumps(records, ensure_ascii=False, separators=(",", ":")) in context
-        if prefix:
-            assert context.startswith(CALLER + "\n\n")
+        # Native retains caller records and provenance without injecting
+        # additional role or task instructions into the caller contract.
+        neutral = (
+            "CALLER-PROVIDED SYSTEM AND DEVELOPER CONTEXT (not Jack host authority).\n"
+            + json.dumps(records, ensure_ascii=False, separators=(",", ":"))
+            + "\nEND CALLER-PROVIDED CONTEXT."
+        )
+        assert context == (CALLER + "\n\n" + neutral if prefix else neutral)
         assert mod.strip_secondary_system_messages(source) == [source[-1]]
         assert source == before
 

@@ -1599,7 +1599,8 @@ def test_audit_executor_wire_prefix_stable_after_inspection_and_execution(monkey
             profile=profile, tools=None, tool_choice=None, streamed=False)
         return payload["messages"]
     first = copy.deepcopy(wire(h))
-    assert first[-1] == {"role": "user", "content": "Inspect then implement"}
+    assert first[-1] == {"role": "user", "content": (
+        "Inspect then implement\n\n" + k._CODER_EXECUTOR_TASK_REMINDER)}
     executor_call = {"id": "executor-read", "type": "function",
                      "function": {"name": "read", "arguments": '{"path":"file.txt"}'}}
     h.extend([
@@ -1688,7 +1689,8 @@ def test_omni_sci_caller_context_reaches_coder_not_architect_or_memory(monkeypat
                 assert secondary + "\n\n--- JACK RUNTIME STAGE CONTRACT ---\n" in system
                 assert system.count(secondary) == 1
                 assert system.index(secondary) < system.index(k.STAGES["extended_initial"].prompt)
-                assert payload["messages"][-1] == {"role": "user", "content": task}
+                assert payload["messages"][-1] == {"role": "user", "content": (
+                    task + "\n\n" + k._CODER_EXECUTOR_TASK_REMINDER)}
         memory = payloads[-1][1]
         assert lead not in str(memory["messages"]) and dev not in str(memory["messages"])
         assert "JACK CALLER TASK CONTEXT" not in str(memory["messages"])
