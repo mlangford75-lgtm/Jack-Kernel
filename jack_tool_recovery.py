@@ -25,6 +25,9 @@ _COMMAND_TOOLS = frozenset({
 })
 _UNSUPPORTED_SEPARATOR = "Executor reported an unsupported command separator (&&)."
 _UNTERMINATED_QUOTE = "Executor reported an unterminated command string."
+_NULL_DEVICE_PATH = "Executor reported an incompatible null-device output path."
+_SUBSYSTEM_LAUNCH_DENIED = "Executor reported access denied during subsystem instance creation."
+_PYTHON_INSTALL_ALIAS = "Executor reported a Python installation alias instead of an interpreter."
 
 
 def _reported_command_syntax_diagnostic(name: str, error: str) -> str:
@@ -36,6 +39,34 @@ def _reported_command_syntax_diagnostic(name: str, error: str) -> str:
     if re.search(r"""(?m)^The string is missing the terminator: ['"]\.\r?$""", error):
         return _UNTERMINATED_QUOTE
     return ""
+
+def _reported_command_diagnostic(name: str, error: str) -> str:
+    """Recognize concrete reported command failures for advisory use only."""
+    if name not in _COMMAND_TOOLS:
+        return ""
+    syntax = _reported_command_syntax_diagnostic(name, error)
+    if syntax:
+        return syntax
+    # The shell's file-open diagnostic alone does not prove the caller
+    # intended to discard output. Advice is conditional on that intent.
+    if (re.search(r"(?im)^out-file : Could not find a part of the path '[a-z]:\\dev\\null'\.\r?$", error)
+            and re.search(r"(?m)^\s*\+ FullyQualifiedErrorId : FileOpenFailure,Microsoft\.PowerShell\.Commands\.OutFileCommand\r?$", error)):
+        return _NULL_DEVICE_PATH
+    # Recognize the exact plain and NUL-interleaved diagnostic observed
+    # from the executor. Never globally strip NULs or decode arbitrary
+    # returned data; the original accepted result is retained verbatim.
+    launch_error = "Error code: Bash/Service/CreateInstance/E_ACCESSDENIED"
+    if (re.search(r"(?m)^" + re.escape(launch_error) + r"\r?$", error)
+            or re.search(r"(?:\A|\n\x00)" + re.escape("".join(ch + "\x00" for ch in launch_error))
+                         + r"(?=\Z|\r\x00|\n\x00)", error)):
+        return _SUBSYSTEM_LAUNCH_DENIED
+    if re.search(
+            r"(?m)^Python was not found; run without arguments to install from the Microsoft Store, "
+            r"or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases\.\r?$",
+            error):
+        return _PYTHON_INSTALL_ALIAS
+    return ""
+
 
 PROCESS_LAUNCH_REJECTION_ADVICE = (
     "The executor reported that native process creation was rejected. "
@@ -235,11 +266,11 @@ class ToolRecoveryState:
         name = operation.split(":", 1)[0]
         # Inspect the complete reported failure before truncating its diagnostic
         # presentation. The original accepted tool evidence remains unchanged.
-        syntax_diagnostic = (_reported_command_syntax_diagnostic(name, raw_error)
-                             if not policy_denial else "")
+        diagnostic = (_reported_command_diagnostic(name, raw_error)
+                      if not policy_denial else "")
         self.last_error = (PROCESS_LAUNCH_REJECTION
                            if reported_process_launch_rejection(name, raw_error)
-                           else syntax_diagnostic or raw_error[:500])
+                           else diagnostic or raw_error[:500])
         self.events.append({
             "attempt": str(self.consecutive_failures),
             "operation": operation,
@@ -348,11 +379,38 @@ class ToolRecoveryState:
                         "the malformed command unchanged or bypass a denied operation. "
                         "Preserve completed work."
                     )
+                if error == _NULL_DEVICE_PATH:
+                    return (
+                        "The executor reported an output redirection failure at a path "
+                        "corresponding to /dev/null. If the intent is to discard output, "
+                        "use the actual interpreter's supported null sink (for PowerShell, "
+                        "$null or Out-Null), or omit unnecessary redirection. Do not create "
+                        "the missing path merely to silence output. Preserve relevant "
+                        "diagnostics and completed work."
+                    )
+                if error == _SUBSYSTEM_LAUNCH_DENIED:
+                    return (
+                        "The executor reported access denied while creating a subsystem "
+                        "instance. Repeating the same launch is unlikely to help. Do not "
+                        "elevate privileges, disable restrictions or seek alternate access "
+                        "to a denied resource. If the task does not require that subsystem, "
+                        "use an already available authorized capability for the original "
+                        "task; otherwise report the limitation. Preserve completed work."
+                    )
                 launcher_error = re.compile(
                     r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
                     r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"
                     r"\bpython was not found\b)"
                 )
+                if error == _PYTHON_INSTALL_ALIAS:
+                    return (
+                        "The executor reported an installation alias rather than a usable "
+                        "Python interpreter. Check for an already installed compatible "
+                        "interpreter in this executor, for example python or py if available. "
+                        "Do not invoke the store shortcut without arguments, install software "
+                        "or change global aliases merely to recover this invocation. "
+                        "If the required interpreter is unavailable, report the prerequisite."
+                    )
                 if launcher_error.search(error):
                     return (
                         "The executor reported a Python launcher resolution failure. "

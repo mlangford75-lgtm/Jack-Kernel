@@ -614,3 +614,47 @@ def test_reported_shell_syntax_failures_get_actionable_shared_guidance():
     tracker = ToolRecoveryState()
     tracker.observed_return(call_id="unknown")
     assert not tracker.advice() and not tracker.consecutive_failures
+
+
+
+def test_reported_executor_environment_diagnostics_are_advisory_only():
+    from jack_tool_recovery import ToolRecoveryState, _reported_command_diagnostic
+
+    null_path = (
+        "out-file : Could not find a part of the path 'C:\\dev\\null'.\r\n"
+        "At line:2 char:1\r\n"
+        "    + FullyQualifiedErrorId : FileOpenFailure,Microsoft.PowerShell.Commands.OutFileCommand\r\n"
+    )
+    denied = "Access is denied. \r\nError code: Bash/Service/CreateInstance/E_ACCESSDENIED"
+    nul_denied = "".join(ch + "\x00" for ch in denied)
+    alias = (
+        "Python was not found; run without arguments to install from the Microsoft Store, "
+        "or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases."
+    )
+    cases = [
+        (null_path, "$null or Out-Null"),
+        (denied, "Do not elevate privileges"),
+        (nul_denied, "Do not elevate privileges"),
+        (alias, "already installed compatible"),
+    ]
+    for payload, advice in cases:
+        for name in ("exec_command", "bash", "run_command"):
+            raw = "Chunk ID: 123abc\nWall time: 0.1 seconds\n" + "x" * 600 + "\n" + payload
+            tracker = ToolRecoveryState()
+            tracker.fail(name + ":command:example", raw, call_id="one")
+            assert advice in tracker.advice()
+            assert tracker.consecutive_failures == 1 and not tracker.exhausted
+            tracker.fail(name + ":command:example", raw, call_id="two")
+            assert advice in tracker.advice()
+            tracker.progress("read", call_id="three")
+            assert not tracker.advice()
+            assert not _reported_command_diagnostic("read", raw)
+            tracker = ToolRecoveryState()
+            tracker.fail(name, raw, call_id="denied", policy_denial=True, policy_key="restricted")
+            assert "denied this operation" in tracker.advice()
+            assert advice not in tracker.advice()
+    assert not _reported_command_diagnostic("exec_command", null_path.replace("C:\\dev\\null", "C:\\data\\notes"))
+    assert not _reported_command_diagnostic("exec_command", null_path.splitlines()[0])
+    assert not _reported_command_diagnostic("exec_command", "Access is denied.")
+    assert not _reported_command_diagnostic("exec_command", "Documentation: " + denied.splitlines()[-1])
+    assert not _reported_command_diagnostic("exec_command", "Documentation: " + alias)
