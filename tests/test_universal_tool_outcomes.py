@@ -332,3 +332,22 @@ def test_admitted_legacy_goal_failure_counts_and_guides_without_guessing(monkeyp
         assert not k._known_legacy_tool_failure({"function": {"name": "read"}}, exact)
         assert not k._known_legacy_tool_failure({"function": {"name": "update_goal"}}, "Quoted documentation: " + exact)
     asyncio.run(run())
+
+
+def test_bound_native_process_rejection_is_reported_failure(monkeypatch, tmp_path):
+    from jack_tool_outcomes import reported_process_launch_rejection, reported_tool_outcome
+    from test_agentic_coder_planner_executor import load
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+    exact = 'exec_command failed: CreateProcess { message: "Rejected(example invocation)" }'
+    call = {"id": "bound", "type": "function", "function": {
+        "name": "exec_command", "arguments": '{"cmd":"Get-Content notes.txt"}'}}
+    assert reported_process_launch_rejection("exec_command", exact)
+    assert reported_tool_outcome({"content": exact}) == "UNKNOWN"
+    assert k._known_legacy_tool_failure(call, exact)
+    assert not k._known_legacy_tool_failure(call, "Output: " + exact)
+    assert not k._known_legacy_tool_failure(call, exact + "\\nother output")
+    assert not k._known_legacy_tool_failure({"function": {"name": "read"}}, exact)
+    assert not k._known_legacy_tool_failure(call, "exec_command failed: ordinary text")
+    tracker = k.ToolRecoveryState()
+    tracker.fail("exec_command", exact, call_id="bound")
+    assert "native process creation was rejected" in tracker.advice()

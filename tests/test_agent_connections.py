@@ -842,14 +842,18 @@ def test_codex_inspector_preserves_native_permissions_and_web_mcp():
 
 
 @pytest.mark.parametrize("profile", ["inspector", "Local Agentic (Preserve Thinking)"])
-def test_managed_inspector_mcp_registration_preserves_permission_modes(profile):
+@pytest.mark.parametrize("isolated", [False, True])
+def test_managed_inspector_mcp_registration_preserves_permission_modes(profile, isolated):
     runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
                                        reasoning_profile=profile, inspector_mcp=True)
     config = tomllib.loads("\n".join(connections._codex_overrides(
-        runtime, "jack_test", "secret", isolated=False)[1::2]))
+        runtime, "jack_test", "secret", isolated=isolated)[1::2]))
     assert config["mcp_servers"]["jack_inspector"] == {
         "url": "http://127.0.0.1:8001/jack/inspector/mcp",
         "bearer_token_env_var": "JACK_CODEX_API_TOKEN"}
     assert "sandbox_mode" not in config and "approval_policy" not in config
-    assert "web_search" not in config and "features" not in config
+    if isolated:
+        assert config["web_search"] == "disabled" and config["features"]["plugins"] is False
+    else:
+        assert "web_search" not in config and "features" not in config
     assert "secret" not in str(config)

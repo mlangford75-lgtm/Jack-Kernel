@@ -276,6 +276,18 @@ class ToolRecoveryState:
                 "useful non-executing deliverable appropriate to this stage. Finish "
                 "the response when the available work is complete. Preserve evidence."
             )
+        if (self.events and self.same_operation_failures in (1, 2)):
+            from jack_tool_outcomes import reported_process_launch_rejection
+            last = self.events[-1]
+            if reported_process_launch_rejection(last["operation"].split(":", 1)[0], last["error"]):
+                return (
+                    "The executor reported that native process creation was rejected. "
+                    "Do not repeat the same invocation unchanged or use terminal input "
+                    "for a process that was not established. Use another advertised "
+                    "authorized capability only if it satisfies the task without "
+                    "bypassing a denied operation. Otherwise report the executor "
+                    "limitation and preserve completed evidence."
+                )
         if self.native_edit_advisory_due:
             return (
                 "Two native edit calls reported exact-text matching failures on the same target. "

@@ -7703,6 +7703,9 @@ def _known_legacy_tool_failure(call: Any, content: Any) -> bool:
         return False
     name = fn.get("name")
     value = content.strip()
+    from jack_tool_outcomes import reported_process_launch_rejection
+    if reported_process_launch_rejection(name, value):
+        return True
     if name == "update_goal":
         return value == "cannot update goal because this thread has no goal"
     if name in {_INSPECTOR_LOCAL_PREFIX + op for op in _INSPECTOR_LOCAL_SPECS}:

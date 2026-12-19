@@ -2,11 +2,13 @@
 
 Jack does not execute agent tools. These signals originate from the caller/executor
 and are not authenticated proof that a task succeeded or a claim is correct.
-Do not infer execution failure from natural-language tool-result text.
+Do not infer execution failure from natural-language tool-result text. Exact
+legacy executor envelopes require the separately admitted call identity.
 Every future Jack-mediated mode can use this contract without special cases.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -53,3 +55,14 @@ def reported_tool_outcome(message: Any) -> str:
         or any(code == 0 for code in exit_codes)
     )
     return SUCCESS if success else UNKNOWN
+
+
+# Legacy Codex executor report, not command stdout, a security verdict or
+# authenticated proof of an effect. Call only after binding the released call.
+def reported_process_launch_rejection(tool_name: Any, content: Any) -> bool:
+    if tool_name != "exec_command" or not isinstance(content, str):
+        return False
+    return re.fullmatch(
+        r'exec_command failed: CreateProcess \{ message: "Rejected\([\s\S]+\)" \}',
+        content.strip(),
+    ) is not None
