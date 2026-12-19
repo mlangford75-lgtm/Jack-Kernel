@@ -11641,6 +11641,9 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
             for message in messages
         ]
     tools = request_body.get("tools") if isinstance(request_body.get("tools"), list) else None
+    if tools is not None:
+        from jack_responses_compat import bind_tool_catalog
+        tools = bind_tool_catalog(tools)
     sanitized: Dict[str, Any] = {
         # Request payloads are treated as immutable after validation. Downstream
         # code creates a top-level/history snapshot only where mutation is
@@ -13241,6 +13244,8 @@ class OpenAICompatibleBackend:
     ) -> None:
         if not tools:
             return
+        from jack_responses_compat import backend_tool_catalog
+        tools = backend_tool_catalog(tools)
         # LM Studio currently accepts string tool_choice values
         # (auto/none/required) but rejects OpenAI named-tool objects. Preserve
         # exact named authority by exposing only the selected tool and requiring
@@ -19388,6 +19393,8 @@ class JackQwenKernel:
         if owner["kernel"] is not self or owner["state"] is not None:
             raise RuntimeError("Request attempted to acquire more than one resume checkpoint")
         owner["state"] = state
+        from jack_responses_compat import restore_tool_catalog
+        restore_tool_catalog(getattr(state, "tools", None))
         if getattr(state, "sequential_tools", False):
             _SEQUENTIAL_TOOL_CALLS.set(True)
         saved = getattr(state, "json_object_output", False)

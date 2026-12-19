@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import hashlib
 import json
+import re
 import os
 import sys
 import time
@@ -109,9 +112,8 @@ def _tool_output_content(value: Any) -> Any:
     return _text(value)
 
 
-# Only this startup-bound local service gains namespace compatibility here.
-# Do not promote an arbitrary namespace (including REPL or hosted services)
-# into previously unsupported local execution authority.
+# Keep the managed Inspector identities unchanged. Other directly advertised
+# function namespaces use reversible adapter identities, never implicit grants.
 _INSPECTOR_NAMESPACES = frozenset({"mcp__jack_inspector", "jack_inspector"})
 _INSPECTOR_OPERATIONS = frozenset({"list_directory", "find_files", "read_file", "search_file", "file_metadata"})
 _INSPECTOR_PREFIX = "mcp__jack_inspector__"
@@ -124,9 +126,94 @@ def _inspector_namespace_alias(namespace: Any, name: Any) -> Optional[str]:
     return None
 
 
+# The same adapter identity travels with the kernel-owned tool catalog and
+# is sealed by its existing continuation checkpoints. Never send the private
+# field to the backend or accept it from public Chat Completions input.
+_TOOL_IDENTITY_FIELD = "_jack_responses_tool_identity"
+_RESPONSE_TOOL_KINDS = contextvars.ContextVar("jack_responses_tool_kinds", default=None)
+_NAMESPACE_KIND = "namespace_function:"
+
+
+def _generic_namespace_identity(namespace: Any, name: Any) -> Optional[Tuple[str, str]]:
+    if not isinstance(namespace, str) or not namespace or not isinstance(name, str) or not name:
+        return None
+    identity = json.dumps([namespace, name], ensure_ascii=True, separators=(",", ":"))
+    slug = re.sub(r"[^A-Za-z0-9_-]", "_", namespace + "__" + name)[:32]
+    alias = "jack_ns_" + slug + "_" + hashlib.sha256(identity.encode("ascii")).hexdigest()[:20]
+    return alias, _NAMESPACE_KIND + identity
+
+
+def _namespace_identity(namespace: Any, name: Any, *, managed_inspector: bool,
+                        allow_generic_namespaces: bool = True) -> Optional[Tuple[str, str]]:
+    if isinstance(namespace, str) and namespace in _INSPECTOR_NAMESPACES:
+        alias = _inspector_namespace_alias(namespace, name) if managed_inspector else None
+        return (alias, "namespace:" + namespace) if alias is not None else None
+    return _generic_namespace_identity(namespace, name) if allow_generic_namespaces else None
+
+
+def _is_namespace_kind(kind: Any) -> bool:
+    return isinstance(kind, str) and kind.startswith(("namespace:", _NAMESPACE_KIND))
+
+
+def bind_tool_catalog(tools: Any) -> Any:
+    """Attach only adapter-owned identity; strip caller-supplied private data."""
+    if not isinstance(tools, list):
+        return tools
+    kinds = _RESPONSE_TOOL_KINDS.get()
+    if kinds is None and not any(isinstance(tool, dict) and _TOOL_IDENTITY_FIELD in tool for tool in tools):
+        return tools
+    out = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            out.append(tool)
+            continue
+        clean = {key: value for key, value in tool.items() if key != _TOOL_IDENTITY_FIELD}
+        fn = clean.get("function")
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if kinds is not None and isinstance(name, str) and name in kinds:
+            clean[_TOOL_IDENTITY_FIELD] = kinds[name]
+        out.append(clean)
+    return out
+
+
+def backend_tool_catalog(tools: Any) -> Any:
+    """Remove adapter metadata before inference; schemas remain unchanged."""
+    if not isinstance(tools, list):
+        return tools
+    if not any(isinstance(tool, dict) and _TOOL_IDENTITY_FIELD in tool for tool in tools):
+        return tools
+    return [{key: value for key, value in tool.items() if key != _TOOL_IDENTITY_FIELD}
+            if isinstance(tool, dict) else tool for tool in tools]
+
+
+def restore_tool_catalog(tools: Any) -> None:
+    """Restore exact response identities only from an authenticated checkpoint."""
+    kinds = _RESPONSE_TOOL_KINDS.get()
+    if kinds is None:
+        return
+    restored = {}
+    for tool in tools or []:
+        if not isinstance(tool, dict) or not isinstance(tool.get("function"), dict):
+            continue
+        name = tool["function"].get("name")
+        if not isinstance(name, str):
+            continue
+        kind = tool.get(_TOOL_IDENTITY_FIELD)
+        if isinstance(kind, str):
+            restored[name] = kind
+        elif name in kinds and not kinds[name].startswith(_NAMESPACE_KIND):
+            # Existing pre-upgrade checkpoints retain their prior mapping.
+            restored[name] = kinds[name]
+        else:
+            restored[name] = "function"
+    kinds.clear()
+    kinds.update(restored)
+
+
 def _tools(
     value: Any, *, workspace_locked: bool = False,
     managed_inspector: bool = False, diagnostics: Optional[Dict[str, int]] = None,
+    allow_generic_namespaces: bool = True,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
@@ -137,34 +224,37 @@ def _tools(
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
         if typ == "namespace":
-            if diagnostics is not None:
-                diagnostics["namespace_definitions"] = diagnostics.get("namespace_definitions", 0) + 1
             members = tool.get("tools")
-            if not (managed_inspector and name in _INSPECTOR_NAMESPACES and isinstance(members, list)):
-                continue
-            for member in members:
-                if not isinstance(member, dict) or member.get("type") != "function":
-                    continue
-                alias = _inspector_namespace_alias(name, member.get("name"))
-                params = member.get("parameters")
-                # Do not invent a schema or load tools that the native client
-                # has marked deferred. Only direct, advertised functions.
-                if alias is None or not isinstance(params, dict) or member.get("defer_loading") is True:
-                    continue
-                if alias in kinds:
-                    raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
-                out.append({"type": "function", "function": {
-                    "name": alias, "description": str(member.get("description") or ""),
-                    "parameters": params,
-                }})
-                # Request-local reversible mapping, never a model-supplied
-                # namespace or an implicit tool grant.
-                kinds[alias] = "namespace:" + name
-                if diagnostics is not None:
-                    diagnostics["inspector_namespace_functions"] = diagnostics.get("inspector_namespace_functions", 0) + 1
+            omitted = not isinstance(members, list) or not members or tool.get("defer_loading") is True
+            if isinstance(members, list) and tool.get("defer_loading") is not True:
+                for member in members:
+                    if not isinstance(member, dict) or member.get("type") != "function":
+                        omitted = True
+                        continue
+                    identity = _namespace_identity(
+                        name, member.get("name"), managed_inspector=managed_inspector,
+                        allow_generic_namespaces=allow_generic_namespaces)
+                    params = member.get("parameters")
+                    if identity is None or not isinstance(params, dict) or member.get("defer_loading") is True:
+                        omitted = True
+                        continue
+                    alias, kind = identity
+                    if alias in kinds:
+                        detail = ("Ambiguous Inspector tool identity" if alias.startswith(_INSPECTOR_PREFIX)
+                                  else "Ambiguous Responses namespace tool identity")
+                        raise HTTPException(status_code=400, detail=detail)
+                    out.append({"type": "function", "function": {
+                        "name": alias, "description": str(member.get("description") or ""),
+                        "parameters": params,
+                    }})
+                    kinds[alias] = kind
+            if omitted and diagnostics is not None:
+                diagnostics["namespace_definitions"] = diagnostics.get("namespace_definitions", 0) + 1
             continue
-        if managed_inspector and name.startswith(_INSPECTOR_PREFIX) and name in kinds:
-            raise HTTPException(status_code=400, detail="Ambiguous Inspector tool identity")
+        if name in kinds and _is_namespace_kind(kinds[name]):
+            detail = ("Ambiguous Inspector tool identity" if name.startswith(_INSPECTOR_PREFIX)
+                      else "Ambiguous Responses namespace tool identity")
+            raise HTTPException(status_code=400, detail=detail)
         description = str(tool.get("description") or "")
         # Operational assistance is descriptive only, never execution authority.
         # Do not infer a shell from Jack's host or invent native tools.
@@ -279,10 +369,14 @@ def _messages(
         elif typ in {"function_call", "custom_tool_call"}:
             call_id = str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}")
             name = str(item.get("name") or "")
-            if managed_inspector and typ == "function_call":
-                alias = _inspector_namespace_alias(item.get("namespace"), name)
-                if alias is not None:
-                    name = alias
+            namespace = item.get("namespace")
+            if typ == "function_call" and isinstance(namespace, str) and namespace:
+                # Historical namespaced calls cannot become bare native calls
+                # even if their current catalog is unavailable or withheld.
+                identity = (_namespace_identity(namespace, name, managed_inspector=True)
+                            or _generic_namespace_identity(namespace, name))
+                if identity is not None:
+                    name = identity[0]
             args = item.get("arguments", "{}") if typ == "function_call" else json.dumps({"input": str(item.get("input") or "")}, separators=(",", ":"))
             if not isinstance(args, str):
                 args = json.dumps(args, separators=(",", ":"))
@@ -334,9 +428,11 @@ def _chat_body(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
     workspace_locked: bool = False,
     managed_inspector: bool = False,
+    allow_generic_namespaces: bool = True,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
     tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked,
-                          managed_inspector=managed_inspector, diagnostics=diagnostics)
+                          managed_inspector=managed_inspector, diagnostics=diagnostics,
+                          allow_generic_namespaces=allow_generic_namespaces)
     if managed_inspector and diagnostics is not None:
         if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
             diagnostics["inspector_catalog_missing"] = 1
@@ -379,11 +475,12 @@ def _chat_body(
             if kind not in ("function", "custom") or not isinstance(name, str) or not name:
                 raise HTTPException(status_code=400, detail="Unsupported Responses allowed_tools selector")
             if "namespace" in selector:
-                namespace = selector["namespace"]
-                alias = _inspector_namespace_alias(namespace, name) if managed_inspector and kind == "function" else None
-                if alias is None:
+                identity = (_namespace_identity(selector["namespace"], name,
+                    managed_inspector=managed_inspector, allow_generic_namespaces=allow_generic_namespaces)
+                    if kind == "function" else None)
+                if identity is None:
                     raise HTTPException(status_code=400, detail="Unsupported Responses allowed_tools namespace")
-                name, kind = alias, "namespace:" + namespace
+                name, kind = identity
             if kinds.get(name) != kind or sum(
                 (tool.get("function") or {}).get("name") == name for tool in tools
             ) != 1:
@@ -409,11 +506,13 @@ def _chat_body(
             requested_type = str(requested_choice["type"])
             requested_name = str(requested_choice["name"])
             expected_kind = requested_type
-            if managed_inspector and requested_type == "function":
-                namespace = requested_choice.get("namespace")
-                alias = _inspector_namespace_alias(namespace, requested_name)
-                if alias is not None:
-                    requested_name, expected_kind = alias, "namespace:" + namespace
+            if "namespace" in requested_choice:
+                identity = (_namespace_identity(requested_choice["namespace"], requested_name,
+                    managed_inspector=managed_inspector, allow_generic_namespaces=allow_generic_namespaces)
+                    if requested_type == "function" else None)
+                if identity is None:
+                    raise HTTPException(status_code=400, detail="Unsupported Responses named tool namespace")
+                requested_name, expected_kind = identity
             if kinds.get(requested_name) != expected_kind:
                 raise HTTPException(status_code=400, detail="Responses named tool_choice does not match an available tool")
             selected = [
@@ -461,6 +560,12 @@ def _tool_item(call: Dict[str, Any], kinds: Dict[str, str]) -> Dict[str, Any]:
         operation = name.removeprefix(_INSPECTOR_PREFIX)
         if _inspector_namespace_alias(namespace, operation) != name:
             raise HTTPException(status_code=502, detail="Invalid Inspector namespace projection")
+        item["namespace"] = namespace
+        item["name"] = operation
+    elif kind.startswith(_NAMESPACE_KIND):
+        namespace, operation = json.loads(kind[len(_NAMESPACE_KIND):])
+        if _generic_namespace_identity(namespace, operation) != (name, kind):
+            raise HTTPException(status_code=502, detail="Invalid Responses namespace projection")
         item["namespace"] = namespace
         item["name"] = operation
     return item
@@ -525,6 +630,7 @@ async def _stream(
     *,
     executor_context: Any = None,
 ) -> AsyncIterator[bytes]:
+    catalog_token = _RESPONSE_TOOL_KINDS.set(kinds)
     try:
         rid, created = f"resp_jack_{uuid.uuid4().hex}", int(time.time())
         stub = {"id": rid, "object": "response", "created_at": created, "status": "in_progress", "model": jk.CFG.virtual_model, "output": []}
@@ -691,6 +797,7 @@ async def _stream(
             payload["error"] = error
         yield _sse("response." + status, payload)
     finally:
+        _RESPONSE_TOOL_KINDS.reset(catalog_token)
         if getattr(jk, "AGENTIC_MODE", False):
             jk._AGENTIC_ACTIVE_TURN.set(None)
 
@@ -771,6 +878,8 @@ def register(jk: Any) -> None:
             body, diagnostics=diagnostics,
             workspace_locked=bool(getattr(active_policy, "workspace_enabled", False)),
             managed_inspector=bool(getattr(jk, "_inspector_local_mcp_enabled", lambda: False)()),
+            # The report-only Debugger's existing tool exposure is unchanged.
+            allow_generic_namespaces=not bool(getattr(jk, "CODE_DEBUGGING_MODE", False)),
         )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.
@@ -828,6 +937,7 @@ def register(jk: Any) -> None:
                          **compatibility_headers},
             )
         tas_token = set_current_owner(tas_owner_key) if tas_owner_enforced else None
+        catalog_token = _RESPONSE_TOOL_KINDS.set(kinds)
         try:
             async with nonstream_client_lifetime(request):
                 if executor_context is None:
@@ -857,6 +967,7 @@ def register(jk: Any) -> None:
             jk.LOG.exception("Responses compatibility request failed")
             raise HTTPException(status_code=500, detail="Jack Responses compatibility failure") from exc
         finally:
+            _RESPONSE_TOOL_KINDS.reset(catalog_token)
             if tas_token is not None:
                 reset_current_owner(tas_token)
             if getattr(jk, "AGENTIC_MODE", False):

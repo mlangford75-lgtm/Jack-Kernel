@@ -351,3 +351,8 @@ def test_bound_native_process_rejection_is_reported_failure(monkeypatch, tmp_pat
     tracker = k.ToolRecoveryState()
     tracker.fail("exec_command", exact, call_id="bound")
     assert "native process creation was rejected" in tracker.advice()
+    long_error = 'exec_command failed: CreateProcess { message: "Rejected(' + "x" * 2000 + ')" }'
+    assert k._known_legacy_tool_failure(call, long_error)
+    tracker = k.ToolRecoveryState()
+    tracker.fail("exec_command:long", long_error, call_id="long")
+    assert "native process creation was rejected" in tracker.advice()

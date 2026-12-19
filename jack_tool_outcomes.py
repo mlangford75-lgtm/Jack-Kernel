@@ -15,6 +15,7 @@ from typing import Any
 SUCCESS = "SUCCESS"
 FAILED = "FAILED"
 UNKNOWN = "UNKNOWN"
+PROCESS_LAUNCH_REJECTION = "Executor reported native process creation rejected."
 
 
 def reported_tool_outcome(message: Any) -> str:
@@ -63,6 +64,6 @@ def reported_process_launch_rejection(tool_name: Any, content: Any) -> bool:
     if tool_name != "exec_command" or not isinstance(content, str):
         return False
     return re.fullmatch(
-        r'exec_command failed: CreateProcess \{ message: "Rejected\([\s\S]+\)" \}',
+        r'exec_command failed: CreateProcess \{ message: "Rejected\((?:[^"\\\r\n]|\\[^\r\n])+\)" \}',
         content.strip(),
     ) is not None

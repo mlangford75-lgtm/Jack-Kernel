@@ -516,7 +516,7 @@ def test_managed_inspector_namespace_round_trip(namespace):
                 for name in operations
             ]},
             {"type": "namespace", "name": "mcp__node_repl", "tools": [
-                {"type": "function", "name": "js", "parameters": {"type": "object"}}
+                {"type": "function", "name": "js", "parameters": {"type": "object"}, "defer_loading": True}
             ]},
         ],
     }
@@ -679,3 +679,66 @@ def test_omni_responses_preserves_partial_output_without_false_success(reason, s
         assert not any(item["type"] in {"function_call", "custom_tool_call"} for item in value["output"])
         assert "not-admitted" not in json.dumps(value)
         assert value["output"][0]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("namespace", ["message_user", "multi_agent_v1", "goals", "other-service"])
+def test_direct_function_namespace_preserves_identity_schema_and_continuation(namespace):
+    schema = {"type": "object", "properties": {"target": {"type": "string"}},
+              "required": ["target"]}
+    body = {"input": "Task", "tools": [
+        {"type": "function", "name": "query", "parameters": schema},
+        {"type": "namespace", "name": namespace, "tools": [
+            {"type": "function", "name": "query", "description": "Caller schema", "parameters": schema},
+            {"type": "function", "name": "later", "parameters": schema, "defer_loading": True}]},
+        {"type": "namespace", "name": "other", "tools": [
+            {"type": "function", "name": "query", "parameters": schema}]},
+        {"type": "web_search"},
+    ]}
+    chat, kinds = compat._chat_body(body)
+    direct, first, second = chat["tools"]
+    alias = first["function"]["name"]
+    assert direct["function"]["name"] == "query"
+    assert len({alias, second["function"]["name"], "query"}) == 3
+    assert len(alias) <= 64 and first["function"]["parameters"] == schema
+    call = {"id": "bound", "function": {"name": alias, "arguments": '{"target":"x"}'}}
+    item = compat._tool_item(call, kinds)
+    assert item["namespace"] == namespace and item["name"] == "query"
+    assert item["call_id"] == "bound" and item["arguments"] == call["function"]["arguments"]
+    continuation, _ = compat._chat_body({"input": [
+        item, {"type": "function_call_output", "call_id": "bound", "output": "evidence"}]})
+    assert continuation["messages"][0]["tool_calls"][0]["function"] == call["function"]
+    assert continuation["messages"][1]["tool_call_id"] == "bound"
+    for choice in ({"type": "function", "namespace": namespace, "name": "query"},
+                   {"type": "allowed_tools", "mode": "required", "tools": [
+                       {"type": "function", "namespace": namespace, "name": "query"}]}):
+        narrowed, _ = compat._chat_body({**body, "tool_choice": choice})
+        assert narrowed["tool_choice"] == "required"
+        assert narrowed["tools"] == [first]
+    # Actual checkpoint catalog owns the inverse mapping, not a later caller
+    # catalog. Test the same functions used by kernel sanitize and resume.
+    original = dict(kinds)
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        sealed = compat.bind_tool_catalog(chat["tools"])
+        assert compat.backend_tool_catalog(sealed) == chat["tools"]
+        kinds.clear()
+        kinds[alias] = "function"  # changed continuation catalog
+        compat.restore_tool_catalog(sealed)
+        assert kinds == original
+        assert compat._tool_item(call, kinds)["namespace"] == namespace
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+    assert compat.bind_tool_catalog(sealed) == chat["tools"]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_generic_namespace_collision_is_not_ambiguous_native_authority(reverse):
+    schema = {"type": "object"}
+    alias, _ = compat._generic_namespace_identity("goals", "query")
+    tools = [{"type": "namespace", "name": "goals", "tools": [
+        {"type": "function", "name": "query", "parameters": schema}]},
+        {"type": "function", "name": alias, "parameters": schema}]
+    if reverse:
+        tools.reverse()
+    with pytest.raises(HTTPException, match="Ambiguous Responses namespace tool identity"):
+        compat._chat_body({"tools": tools})

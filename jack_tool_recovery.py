@@ -203,7 +203,11 @@ class ToolRecoveryState:
         else:
             self.consecutive_policy_denials = 0
             self.policy_denial_key = ""
-        self.last_error = str(error or "unspecified failure").strip()[:500]
+        from jack_tool_outcomes import PROCESS_LAUNCH_REJECTION, reported_process_launch_rejection
+        raw_error = str(error or "unspecified failure").strip()
+        self.last_error = (PROCESS_LAUNCH_REJECTION
+                           if reported_process_launch_rejection(operation.split(":", 1)[0], raw_error)
+                           else raw_error[:500])
         self.events.append({
             "attempt": str(self.consecutive_failures),
             "operation": operation,
@@ -277,9 +281,10 @@ class ToolRecoveryState:
                 "the response when the available work is complete. Preserve evidence."
             )
         if (self.events and self.same_operation_failures in (1, 2)):
-            from jack_tool_outcomes import reported_process_launch_rejection
+            from jack_tool_outcomes import PROCESS_LAUNCH_REJECTION
             last = self.events[-1]
-            if reported_process_launch_rejection(last["operation"].split(":", 1)[0], last["error"]):
+            if (last["operation"].split(":", 1)[0] == "exec_command"
+                    and last["error"] == PROCESS_LAUNCH_REJECTION):
                 return (
                     "The executor reported that native process creation was rejected. "
                     "Do not repeat the same invocation unchanged or use terminal input "
