@@ -18,6 +18,24 @@ STRONG_ATTEMPTS = 15
 HARD_ATTEMPTS = 25
 POLICY_REPEAT_LIMIT = 3
 _OPERATION_OBSERVATION_LIMIT = 64
+_COMMAND_TOOLS = frozenset({
+    "bash", "shell", "terminal", "command", "exec", "cmd",
+    "powershell", "pwsh", "exec_command", "run_command",
+    "execute_command", "shell_command", "terminal_command", "run_shell",
+})
+_UNSUPPORTED_SEPARATOR = "Executor reported an unsupported command separator (&&)."
+_UNTERMINATED_QUOTE = "Executor reported an unterminated command string."
+
+
+def _reported_command_syntax_diagnostic(name: str, error: str) -> str:
+    """Narrow reported parser diagnostics; never infer failure or authority."""
+    if name not in _COMMAND_TOOLS:
+        return ""
+    if re.search(r"(?m)^The token '&&' is not a valid statement separator in this version\.\r?$", error):
+        return _UNSUPPORTED_SEPARATOR
+    if re.search(r"""(?m)^The string is missing the terminator: ['"]\.\r?$""", error):
+        return _UNTERMINATED_QUOTE
+    return ""
 
 PROCESS_LAUNCH_REJECTION_ADVICE = (
     "The executor reported that native process creation was rejected. "
@@ -214,9 +232,14 @@ class ToolRecoveryState:
             self.policy_denial_key = ""
         from jack_tool_outcomes import PROCESS_LAUNCH_REJECTION, reported_process_launch_rejection
         raw_error = str(error or "unspecified failure").strip()
+        name = operation.split(":", 1)[0]
+        # Inspect the complete reported failure before truncating its diagnostic
+        # presentation. The original accepted tool evidence remains unchanged.
+        syntax_diagnostic = (_reported_command_syntax_diagnostic(name, raw_error)
+                             if not policy_denial else "")
         self.last_error = (PROCESS_LAUNCH_REJECTION
-                           if reported_process_launch_rejection(operation.split(":", 1)[0], raw_error)
-                           else raw_error[:500])
+                           if reported_process_launch_rejection(name, raw_error)
+                           else syntax_diagnostic or raw_error[:500])
         self.events.append({
             "attempt": str(self.consecutive_failures),
             "operation": operation,
@@ -305,10 +328,26 @@ class ToolRecoveryState:
         if self.events and self.same_operation_failures in (1, 2):
             last = self.events[-1]
             name = last["operation"].split(":", 1)[0]
-            if name in {"bash", "shell", "terminal", "command", "exec", "cmd",
-                        "powershell", "pwsh", "exec_command", "run_command",
-                        "execute_command", "shell_command", "terminal_command", "run_shell"}:
+            if name in _COMMAND_TOOLS:
                 error = last["error"]
+                if error == _UNSUPPORTED_SEPARATOR:
+                    return (
+                        "The executor reported that its command interpreter does not "
+                        "support the && separator in this invocation. Do not repeat "
+                        "the command unchanged. Use the actual interpreter's supported "
+                        "syntax or separate authorized calls; when a later action depends "
+                        "on earlier success, check that outcome before continuing. "
+                        "Preserve completed work and do not bypass a denied operation."
+                    )
+                if error == _UNTERMINATED_QUOTE:
+                    return (
+                        "The executor reported an unterminated command string. "
+                        "Correct the quoting for the actual command interpreter and "
+                        "avoid unnecessary nested shell invocations. Use simpler "
+                        "authorized calls where they satisfy the task. Do not repeat "
+                        "the malformed command unchanged or bypass a denied operation. "
+                        "Preserve completed work."
+                    )
                 launcher_error = re.compile(
                     r"(?i)(?:\b(?:python3?|py)(?:\.exe)?\s*:\s*command not found|"
                     r"['\u2018]?(?:python3?|py)(?:\.exe)?['\u2019]?\s+is not recognized as (?:an internal|the name of)|"

@@ -573,3 +573,44 @@ def test_bound_command_exit_status_uses_shared_recovery_contract(monkeypatch, tm
         await accepted(104, k.ToolRecoveryState(), bad, SUCCESS, signals={"success": True})
 
     asyncio.run(run())
+
+
+
+def test_reported_shell_syntax_failures_get_actionable_shared_guidance():
+    from jack_tool_recovery import ToolRecoveryState
+
+    separator = "The token '&&' is not a valid statement separator in this version."
+    quote = 'The string is missing the terminator: ".'
+    # The diagnostic can appear after an executor envelope and a long source
+    # excerpt. It must not be lost in the bounded recovery display.
+    for name in ("exec_command", "bash", "run_command"):
+        for diagnostic, advice in ((separator, "separate authorized calls"),
+                                   (quote, "Correct the quoting")):
+            tracker = ToolRecoveryState()
+            raw = "Chunk ID: 123abc\nWall time: 0.1 seconds\n" + "x" * 600 + "\n" + diagnostic + "\r\n"
+            tracker.fail(name + ":command:example", raw, call_id="one")
+            assert tracker.consecutive_failures == 1
+            assert not tracker.exhausted
+            assert advice in tracker.advice()
+            assert "Preserve completed work" in tracker.advice()
+            tracker.fail(name + ":command:example", raw, call_id="two")
+            assert advice in tracker.advice()
+            tracker.progress("read", call_id="three")
+            assert not tracker.advice()
+
+    # These are reported parser diagnostics, not a generic error-text
+    # classifier, a new failure condition, or a security override.
+    tracker = ToolRecoveryState()
+    tracker.fail("read:example", separator, call_id="read")
+    assert "separate authorized calls" not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.fail("exec_command:example", "Documentation: " + separator, call_id="quoted")
+    assert "separate authorized calls" not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.fail("exec_command:example", separator, call_id="denied",
+                 policy_denial=True, policy_key="restricted")
+    assert "denied this operation" in tracker.advice()
+    assert "separate authorized calls" not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.observed_return(call_id="unknown")
+    assert not tracker.advice() and not tracker.consecutive_failures
