@@ -15663,16 +15663,16 @@ class JackQwenKernel:
         )
         if correction_loop_detector is not None and detector is not None:
             detector.generation_boundary()
-        # Diagnostic only. The long-cycle observer never interrupts, retries,
-        # alters model requests, or changes any existing budget/loop decisions.
-        # Enabled only when the user has enabled the Loop Detector.
+        # The long-cycle observer is diagnostic by itself. Only the existing
+        # source-independent, pre-output interruption gate may authorize
+        # recovery in the active task-performing Agentic or Architect stage.
         shadow = (
             LongCycleShadowDetector(source_texts_from_history(history))
             if self.cfg.loop_detector_enabled and profile.thinking
             else None
         )
 
-        def observe_long_cycle(text: str) -> Optional[Tuple[int, int]]:
+        def observe_long_cycle(text: str, *, has_output_delta: bool) -> Optional[Tuple[int, int]]:
             nonlocal shadow
             if shadow is None:
                 return None
@@ -15685,8 +15685,10 @@ class JackQwenKernel:
                 # abort after visible output or a tool call has begun.
                 eligible = bool(
                     AGENTIC_MODE
-                    and stage_key == "extended_initial"
+                    and (stage_key == "extended_initial"
+                         or (AGENTIC_CODER_MODE and stage_key == "coder_planner"))
                     and self.cfg.loop_detector_enabled
+                    and not has_output_delta
                     and not content_parts
                     and not tool_state
                     and not tool_call_fragments_streamed
@@ -15725,6 +15727,7 @@ class JackQwenKernel:
         tool_state: Dict[int, Dict[str, Any]] = {}
         tool_call_fragments_streamed = False
         early_planner_denial: Optional[str] = None
+        planner_loop_handoff = False
         stage_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         budget_usage = None
         observed_stream_bytes = {"reasoning": 0, "content": 0, "tool_arguments": 0}
@@ -15837,7 +15840,8 @@ class JackQwenKernel:
                         reasoning_parts.append(text)
                     if detector is not None and detector.feed(text):
                         raise RepeatedReasoningLoop(detector.detected_cycle_words or MIN_CYCLE_WORDS, detector.repetitions)
-                    long_loop = observe_long_cycle(text)
+                    long_loop = observe_long_cycle(
+                        text, has_output_delta=bool(delta.get("content") or delta.get("tool_calls")))
                     if long_loop is not None:
                         raise LongCycleRepeatedReasoningLoop(*long_loop)
                     last_public_activity = time.monotonic()
@@ -15934,12 +15938,21 @@ class JackQwenKernel:
                 interruption.usage = dict(usage)
                 interruption.finish_reason = "operational_incomplete"
                 raise interruption from loop_error
-            if loop_retry_depth:
+            if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
+                    and (loop_retry_depth or content_parts)):
+                # Architect's unfinished plan is advisory, not the answer.
+                # Retain useful plan text and authenticated inspection results;
+                # do not let a repeated private reasoning failure destroy the
+                # original task or require replay of completed inspections.
+                LOG.warning("Architect reasoning loop; using existing host handoff: %s", loop_error)
+                planner_loop_handoff = True
+            elif loop_retry_depth:
                 LOG.warning("Jack repeated reasoning loop after one retry: %s", loop_error)
                 interruption = RepeatedLoopInterrupt()
                 interruption.structured = _active_output_contract() is not None
                 raise interruption from loop_error
-            LOG.warning("Jack native reasoning loop detected; retrying one inference: %s", loop_error)
+            if not planner_loop_handoff:
+                LOG.warning("Jack native reasoning loop detected; retrying one inference: %s", loop_error)
             if AGENTIC_MODE and stage_key == "extended_initial":
                 record = _agentic_forensic_turn(history)
                 if record is not None:
@@ -15977,7 +15990,7 @@ class JackQwenKernel:
                     record.stage2_attempt_id = None
             # Recursion begins below, after stream closure, not inside the
             # exception handler: backend stream shutdown completes first.
-            retry_loop = True
+            retry_loop = not planner_loop_handoff
         else:
             retry_loop = False
         finally:
@@ -15992,6 +16005,11 @@ class JackQwenKernel:
             await self._activity_update(backend_request_active=False)
 
         budget.reconcile(budget_usage)
+        if planner_loop_handoff:
+            fallback = _coder_planner_host_handoff_result(history, "".join(content_parts))
+            yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}
+            yield {"kind": "result", "data": fallback}
+            return
         if not retry_loop and budget.exhausted(finish_reason, budget_usage):
             raise GenerationBudgetExceeded("output", partial_content="".join(content_parts),
                                            usage=dict(usage), stage_key=stage_key, streamed=True)
@@ -16001,7 +16019,9 @@ class JackQwenKernel:
             async for retry_packet in self._run_stage_streamed(
                 history, secondary_system, stage_key, usage,
                 tools=tools, tool_choice=tool_choice, append=append,
-                same_stage_resume=(same_stage_resume or (AGENTIC_MODE and stage_key == "extended_initial")),
+                same_stage_resume=(same_stage_resume or (AGENTIC_MODE and
+                    (stage_key == "extended_initial" or
+                     (AGENTIC_CODER_MODE and stage_key == "coder_planner")))),
                 tool_validation_repair_depth=tool_validation_repair_depth,
                 loop_retry_depth=1,
                 empty_stream_retry_depth=empty_stream_retry_depth,
