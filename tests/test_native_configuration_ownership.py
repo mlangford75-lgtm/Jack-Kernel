@@ -11,7 +11,6 @@ from test_agentic_coder_planner_executor import load
 @pytest.mark.parametrize("effort", ["off", "medium", "high", "x-high"])
 @pytest.mark.parametrize("streamed", [False, True])
 def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
-    monkeypatch.setenv("JACK_NATIVE_SAMPLING_MODE", "backend")
     monkeypatch.setenv("JACK_PRESERVE_THINKING", "0")
     k = load(monkeypatch, tmp_path, reasoning_level=effort)
     backend = k.OpenAICompatibleBackend(k.CFG)
@@ -40,8 +39,8 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
         assert payload["tool_choice"] == "auto"
         assert payload["stop"] == ["END"]
         assert payload["stream"] is streamed
-        assert not ({"temperature", "top_p", "top_k", "min_p", "presence_penalty",
-                     "frequency_penalty", "repeat_penalty"} & set(payload))
+        expected = k.QWEN_NONTHINKING_SAMPLING if effort == "off" else k.QWEN_THINKING_SAMPLING
+        assert all(payload[key] == value for key, value in expected.items())
         assert payload["chat_template_kwargs"]["enable_thinking"] is (effort != "off")
         assert payload["chat_template_kwargs"]["preserve_thinking"] is False
         assert payload["reasoning_effort"] == {"off": "none", "x-high": "xhigh"}.get(effort, effort)
@@ -51,15 +50,12 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
 
 
 def test_configured_native_sampling_and_agent_boundary(monkeypatch, tmp_path):
-    monkeypatch.setenv("JACK_NATIVE_SAMPLING_MODE", "configured")
     monkeypatch.setenv("JACK_THINKING_TEMPERATURE", "0.42")
-    monkeypatch.setenv("JACK_THINKING_FREQUENCY_PENALTY", "0.2")
     k = load(monkeypatch, tmp_path, reasoning_level="x-high")
     backend = k.OpenAICompatibleBackend(k.CFG)
     try:
         sampler = backend._sampling_for_profile(k.STAGES["thesis"])
         assert sampler["temperature"] == 0.42
-        assert sampler["frequency_penalty"] == 0.2
         body = {"messages": [{"role": "user", "content": "Task"}],
                 "temperature": 0.99, "reasoning_effort": "none", "model": "other",
                 "stop": ["done"], "parallel_tool_calls": False}
@@ -81,7 +77,6 @@ def test_configured_native_sampling_and_agent_boundary(monkeypatch, tmp_path):
 
 
 def test_specialized_agent_remains_unchanged(monkeypatch, tmp_path):
-    monkeypatch.setenv("JACK_NATIVE_SAMPLING_MODE", "backend")
     k = load(monkeypatch, tmp_path, profile="coder", planner="balanced")
     backend = k.OpenAICompatibleBackend(k.CFG)
     try:

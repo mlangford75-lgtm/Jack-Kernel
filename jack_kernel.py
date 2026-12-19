@@ -403,20 +403,6 @@ class KernelConfig:
         "JACK_BACKEND_ADMISSION_QUALIFIED", "0"
     ).strip().lower() in {"1", "true", "yes", "on"}
 
-    # Native sampling is operator-owned. Preserve explicit legacy environment
-    # settings; fresh runtimes otherwise inherit the selected backend defaults.
-    native_sampling_mode: str = os.getenv(
-        "JACK_NATIVE_SAMPLING_MODE",
-        "configured" if any(
-            f"JACK_{family}_{field}" in os.environ
-            for family in ("THINKING", "NONTHINKING")
-            for field in ("TEMPERATURE", "TOP_P", "TOP_K", "MIN_P", "PRESENCE_PENALTY",
-                          "REPEAT_PENALTY", "FREQUENCY_PENALTY")
-        ) else "backend",
-    ).strip().lower()
-    native_thinking_frequency_penalty: str = os.getenv("JACK_THINKING_FREQUENCY_PENALTY", "")
-    native_nonthinking_frequency_penalty: str = os.getenv("JACK_NONTHINKING_FREQUENCY_PENALTY", "")
-
     # Optional deterministic seed. Empty = let backend choose.
     seed: str = os.getenv("JACK_SEED", "")
 
@@ -1074,8 +1060,6 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 LOG = logging.getLogger("jack-kernel")
 
-if CFG.native_sampling_mode not in {"backend", "configured"}:
-    raise RuntimeError("JACK_NATIVE_SAMPLING_MODE must be backend or configured")
 if CFG.qwen_control_shape not in {"template_kwargs", "top_level", "hybrid", "ollama_openai", "openai_standard"}:
     raise RuntimeError(
         "JACK_QWEN_CONTROL_SHAPE must be template_kwargs, top_level, hybrid, ollama_openai, or openai_standard"
@@ -12632,9 +12616,6 @@ class OpenAICompatibleBackend:
             return self._resolved_model
 
     def _sampling_for_profile(self, profile: StageProfile) -> Dict[str, Any]:
-        ordinary_native = NATIVE_MODE and profile.name == "Native answer"
-        if ordinary_native and self.cfg.native_sampling_mode == "backend":
-            return {}
         # An Agentic profile changes *only* native thinking stages. Samplers are
         # stable across Thorough/Balanced/Flash; stage temperature and presence
         # penalty remain independently governed by their existing stage profiles.
@@ -12644,18 +12625,10 @@ class OpenAICompatibleBackend:
             base["temperature"] = float(profile.temperature)
         if profile.presence_penalty is not None:
             base["presence_penalty"] = float(profile.presence_penalty)
-        if ordinary_native:
-            frequency = (self.cfg.native_thinking_frequency_penalty if profile.thinking
-                         else self.cfg.native_nonthinking_frequency_penalty)
-            if frequency != "":
-                base["frequency_penalty"] = float(frequency)
-        # Preserve existing adapter capability restrictions.
+        # Ollama's OpenAI-compatible endpoint intentionally supports a narrower
+        # sampler surface. Do not send llama.cpp-only extensions that it may reject.
         if self.cfg.backend_profile == "ollama" or self.cfg.qwen_control_shape == "openai_standard":
             allowed = {"temperature", "top_p", "presence_penalty"}
-            if ordinary_native and self.cfg.qwen_control_shape == "openai_standard":
-                allowed.add("frequency_penalty")
-            if ordinary_native:
-                LOG.debug("Native sampler fields omitted by backend adapter: %s", ", ".join(sorted(set(base) - allowed)))
             return {k: v for k, v in base.items() if k in allowed}
         return base
 
@@ -23027,7 +23000,6 @@ def _runtime_identity_details() -> Dict[str, Any]:
         "flow": flow,
         "authoritative_stage": authoritative_stage,
         "preserve_thinking": bool(CFG.preserve_thinking),
-        "native_sampling_mode": CFG.native_sampling_mode if NATIVE_MODE else None,
         "native_reasoning_control": (
             ("not_transmitted" if CFG.qwen_control_shape == "openai_standard" else "requested_not_verified")
             if NATIVE_MODE else None
@@ -24317,9 +24289,6 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "forensic_archive_dir": "",
     "security_path_policy": None,
     "security_irq_settings": None,
-    "native_sampling_mode": "backend",
-    "thinking_frequency_penalty": "",
-    "nonthinking_frequency_penalty": "",
     "thinking_temperature": 1.0,
     "thinking_top_p": 0.95,
     "thinking_top_k": 20,
@@ -24387,15 +24356,6 @@ def _load_cli_config() -> Dict[str, Any]:
             for key in cfg:
                 if key in loaded:
                     cfg[key] = loaded[key]
-            # Preserve existing saved sampler selections.
-            if "native_sampling_mode" not in loaded and any(
-                f"{family}_{field}" in loaded
-                for family in ("thinking", "nonthinking")
-                for field in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
-            ):
-                cfg["native_sampling_mode"] = "configured"
-            if cfg["native_sampling_mode"] not in {"backend", "configured"}:
-                raise ValueError("Invalid native sampling mode")
             if "dynamic_reasoning_defaults" not in loaded:
                 old = {key: loaded.get(key, 100000) for key in ("reasoning_budget_tokens", "output_budget_tokens")}
                 if any(value != 100000 for value in old.values()):
@@ -25624,27 +25584,6 @@ def _edit_forensic_archive(cfg: Dict[str, Any]) -> None:
 def _edit_sampling(cfg: Dict[str, Any]) -> None:
     _print_back_hint()
     print()
-    if cfg.get("reasoning_level") in {"off", "medium", "high", "x-high"}:
-        current = cfg.get("native_sampling_mode", "backend")
-        print("Native sampling — 1) Backend defaults  2) Jack configured samplers")
-        choice = _cli_input(f"Select [1-2] [{1 if current == 'backend' else 2}]: ").strip()
-        if choice not in {"", "1", "2"}:
-            print("Invalid selection; keeping current setting.")
-            return
-        cfg["native_sampling_mode"] = {"1": "backend", "2": "configured"}.get(choice, current)
-        if cfg["native_sampling_mode"] == "backend":
-            print("Native sampling fields are omitted; backend defaults apply. Saved sampler values are retained.")
-            return
-        print("Edit existing Jack sampler settings (also used by staged profiles where applicable).")
-        for family in ("thinking", "nonthinking"):
-            print("\n" + family + " sampling")
-            for field, cast in (("temperature", float), ("top_p", float), ("top_k", int),
-                                ("min_p", float), ("presence_penalty", float), ("repeat_penalty", float)):
-                key = f"{family}_{field}"
-                cfg[key] = _prompt_value(field, cfg[key], cast)
-            key = f"{family}_frequency_penalty"
-            cfg[key] = _prompt_value("frequency_penalty (optional; clear = omit)", cfg.get(key, ""), float, allow_empty=True)
-        return
     print("Stage temperatures")
     print("Deep Research: Stage 1 = 0.85; Stage 2 = 0.70; Stage 3 = 0.70 (fixed).")
     print("Agentic: Stage 1 = 0.70; Stage 2 distillation = 0.50 (fixed).")
@@ -26174,9 +26113,6 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_LOOP_REPETITIONS": cfg.get("loop_detector_repetitions", 12),
         "JACK_FORENSIC_ARCHIVE_MODE": cfg.get("forensic_archive_mode", "stage"),
         "JACK_FORENSIC_ARCHIVE_DIR": cfg.get("forensic_archive_dir", ""),
-        "JACK_NATIVE_SAMPLING_MODE": cfg.get("native_sampling_mode", "backend"),
-        "JACK_THINKING_FREQUENCY_PENALTY": cfg.get("thinking_frequency_penalty", ""),
-        "JACK_NONTHINKING_FREQUENCY_PENALTY": cfg.get("nonthinking_frequency_penalty", ""),
         "JACK_THINKING_TEMPERATURE": cfg["thinking_temperature"],
         "JACK_THINKING_TOP_P": cfg["thinking_top_p"],
         "JACK_THINKING_TOP_K": cfg["thinking_top_k"],
