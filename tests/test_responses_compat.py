@@ -115,6 +115,7 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
         async def stream(self, _body):
             for obj in [
                 {"choices": [{"delta": {"reasoning_content": "think"}}]},
+                {"choices": [{"delta": {"reasoning_content": " twice"}}]},
                 {"choices": [{"delta": {"content": "OK"}}]},
                 {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "shell_command", "arguments": "{}"}}]}}]},
                 {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
@@ -142,18 +143,24 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
 
     events = asyncio.run(collect())
     kinds = [event["type"] for event in events]
-    assert kinds.index("response.reasoning_summary_part.added") < kinds.index("response.reasoning_summary_text.delta") < kinds.index("response.reasoning_summary_text.done") < kinds.index("response.reasoning_summary_part.done")
-    added = next(e for e in events if e["type"] == "response.reasoning_summary_part.added")
-    done = next(e for e in events if e["type"] == "response.reasoning_summary_part.done")
+    assert kinds.index("response.content_part.added") < kinds.index("response.reasoning_text.delta") < kinds.index("response.output_text.delta") < kinds.index("response.reasoning_text.done") < kinds.index("response.content_part.done")
+    added = next(e for e in events if e["type"] == "response.content_part.added")
+    done = next(e for e in events if e["type"] == "response.content_part.done")
     assert added["item_id"] == done["item_id"]
-    assert added["summary_index"] == done["summary_index"] == 0
-    assert added["part"] == {"type": "summary_text", "text": ""}
-    assert done["part"] == {"type": "summary_text", "text": "think"}
-    assert "response.reasoning_text.delta" not in kinds
-    assert "".join(e["delta"] for e in events if e["type"] == "response.reasoning_summary_text.delta") == "think"
+    assert added["content_index"] == done["content_index"] == 0
+    assert added["part"] == {"type": "reasoning_text", "text": ""}
+    assert done["part"] == {"type": "reasoning_text", "text": "think twice"}
+    assert not any(kind.startswith("response.reasoning_summary") for kind in kinds)
+    fragments = [e for e in events if e["type"] == "response.reasoning_text.delta"]
+    assert [e["delta"] for e in fragments] == ["think", " twice"]
+    assert all(e["item_id"] == added["item_id"] and e["content_index"] == 0
+               and e["output_index"] == added["output_index"] for e in fragments)
     reasoning_item = next(item for item in events[-1]["response"]["output"] if item["type"] == "reasoning")
-    assert reasoning_item["summary"] == [{"type": "summary_text", "text": "think"}]
-    assert reasoning_item["content"] == []
+    assert reasoning_item["summary"] == []
+    assert reasoning_item["content"] == [{"type": "reasoning_text", "text": "think twice"}]
+    # Replayed presentation items are not new model input or authority.
+    assert compat._messages({"input": [reasoning_item, {"role": "user", "content": "next"}]}) == [
+        {"role": "user", "content": "next"}]
     assert "response.output_text.delta" in kinds
     assert kinds[-1] == "response.completed"
     completed = events[-1]["response"]
@@ -586,8 +593,8 @@ def test_nonstream_reasoning_projection_preserves_committed_content():
     jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test"))
     response = compat._nonstream(jk, result, {})
     assert response["output_text"] == committed
-    assert response["output"][0]["summary"] == [{"type": "summary_text", "text": result.reasoning_content}]
-    assert response["output"][0]["content"] == []
+    assert response["output"][0]["summary"] == []
+    assert response["output"][0]["content"] == [{"type": "reasoning_text", "text": result.reasoning_content}]
     assert response["output"][1]["content"][0]["text"] == committed
 
 

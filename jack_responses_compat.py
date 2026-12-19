@@ -670,12 +670,12 @@ async def _stream(
                             if rs_index is None:
                                 rs_index = int(msg_index is not None)
                                 yield _sse("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
-                                yield _sse("response.reasoning_summary_part.added", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": ""}})
+                                yield _sse("response.content_part.added", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "part": {"type": "reasoning_text", "text": ""}})
                             r = str(r); reasoning.append(r)
-                            # Project each reasoning fragment once through the
-                            # Responses summary channel, not both summary and raw
-                            # channels. Jack owns the original reasoning and A1/M.
-                            yield _sse("response.reasoning_summary_text.delta", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "delta": r})
+                            # Native reasoning already cleared for release by
+                            # Jack is raw content, not an authored summary.
+                            # Project it once, preserving Jack's A1/M ownership.
+                            yield _sse("response.reasoning_text.delta", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "delta": r})
                         c = delta.get("content")
                         if c:
                             if msg_index is None:
@@ -772,10 +772,10 @@ async def _stream(
         completed_items = {}
         if rs_index is not None:
             text = "".join(reasoning)
-            item = {"id": rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": text}], "content": [], "status": item_status}
+            item = {"id": rs_id, "type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": text}], "status": item_status}
             completed_items[rs_index] = item
-            yield _sse("response.reasoning_summary_text.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "text": text})
-            yield _sse("response.reasoning_summary_part.done", {"item_id": rs_id, "output_index": rs_index, "summary_index": 0, "part": {"type": "summary_text", "text": text}})
+            yield _sse("response.reasoning_text.done", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "text": text})
+            yield _sse("response.content_part.done", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "part": {"type": "reasoning_text", "text": text}})
         if msg_index is not None:
             text = "".join(visible)
             item = {"id": msg_id, "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": text, "annotations": []}]}
@@ -809,7 +809,7 @@ def _nonstream(jk: Any, result: Any, kinds: Dict[str, str]) -> Dict[str, Any]:
         getattr(result, "finish_reason", None), bool(calls))
     item_status = "completed" if status == "completed" else "incomplete"
     if reasoning:
-        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [{"type": "summary_text", "text": reasoning}], "content": [], "status": item_status})
+        output.append({"id": f"rs_{uuid.uuid4().hex}", "type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": reasoning}], "status": item_status})
     if content:
         output.append({"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": content, "annotations": []}]})
     for call in calls if status == "completed" else []:
