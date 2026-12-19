@@ -1599,7 +1599,8 @@ def test_audit_executor_wire_prefix_stable_after_inspection_and_execution(monkey
             profile=profile, tools=None, tool_choice=None, streamed=False)
         return payload["messages"]
     first = copy.deepcopy(wire(h))
-    assert first[-1] == {"role": "user", "content": "Inspect then implement"}
+    assert first[-1] == {"role": "user", "content": (
+        "Inspect then implement\n\n" + k._CODER_EXECUTOR_TASK_REMINDER)}
     executor_call = {"id": "executor-read", "type": "function",
                      "function": {"name": "read", "arguments": '{"path":"file.txt"}'}}
     h.extend([
@@ -1688,7 +1689,8 @@ def test_omni_sci_caller_context_reaches_coder_not_architect_or_memory(monkeypat
                 assert secondary + "\n\n--- JACK RUNTIME STAGE CONTRACT ---\n" in system
                 assert system.count(secondary) == 1
                 assert system.index(secondary) < system.index(k.STAGES["extended_initial"].prompt)
-                assert payload["messages"][-1] == {"role": "user", "content": task}
+                assert payload["messages"][-1] == {"role": "user", "content": (
+                    task + "\n\n" + k._CODER_EXECUTOR_TASK_REMINDER)}
         memory = payloads[-1][1]
         assert lead not in str(memory["messages"]) and dev not in str(memory["messages"])
         assert "JACK CALLER TASK CONTEXT" not in str(memory["messages"])
@@ -1697,3 +1699,43 @@ def test_omni_sci_caller_context_reaches_coder_not_architect_or_memory(monkeypat
 
     asyncio.run(run())
 
+
+
+def test_architect_long_reasoning_loop_recovers_without_losing_task(monkeypatch, tmp_path):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, planner="thorough")
+    cfg = replace(k.CFG, loop_detector_enabled=True, loop_detector_repetitions=12)
+    # Width exceeds the existing exact detector's maximum. Four consecutive
+    # near-identical, source-independent self-replanning cycles qualify for the
+    # existing long-cycle gate; no token-count threshold is involved.
+    words = "let me read actually let me check let me draft".split()
+    words += [f"unique_word_{i}" for i in range(2064 - len(words))]
+    cycle = " ".join(words) + " "
+    calls, closed = [], []
+    task = "Explain the workspace notes without changing them."
+    class Backend:
+        async def chat_stream(self, *, messages, secondary_system, profile, tools=None, tool_choice=None):
+            calls.append(profile.name)
+            if profile.name == "Agentic Coder Planner":
+                try:
+                    for _ in range(5):
+                        yield {"choices": [{"delta": {"reasoning_content": cycle}}]}
+                    raise AssertionError("Qualified long-cycle must close Architect stream")
+                finally:
+                    closed.append(profile.name)
+            elif profile.name == "Agentic native pass 1":
+                plan = next(m for m in messages if m.get("_jack_coder_plan"))
+                assert task in plan["content"] and "Jack host recovery handoff" in plan["content"]
+                yield {"choices": [{"delta": {"content": "Coder completed the explanation."},
+                                    "finish_reason": "stop"}]}
+            else:
+                yield {"choices": [{"delta": {"content": "Working knowledge"}, "finish_reason": "stop"}]}
+    async def run():
+        kernel = k.JackQwenKernel(Backend(), cfg)
+        output = "".join([chunk.decode() async for chunk in kernel.stream({
+            "messages": [{"role": "user", "content": task}], "stream": True})])
+        assert "Coder completed the explanation." in output
+        assert calls.count("Agentic Coder Planner") == 2
+        assert len(closed) == 2
+        assert calls.count("Agentic native pass 1") == 1
+    asyncio.run(run())

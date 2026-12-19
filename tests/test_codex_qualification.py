@@ -773,3 +773,40 @@ def test_windows_foreground_scope_graceful_exit(tmp_path):
         scope.settle_foreground(process, report)
         assert report["owned_scope_forced_teardown"] is False
         assert report["owned_scope_members_after_close"] == 0
+
+
+def test_qualification_windows_sandbox_override_preserves_other_settings(monkeypatch):
+    from Codex import qualify_cli as q
+    from types import SimpleNamespace
+    # Do not globally change os.name: pathlib/pytest may use it.
+    monkeypatch.setattr(q, "os", SimpleNamespace(name="nt"))
+    original = ["-c", 'windows.sandbox="unelevated"', "-c", 'features.plugins=false',
+                "-c", 'approval_policy="never"']
+    changed = q.qualification_windows_sandbox(original, "elevated")
+    assert original[1] == 'windows.sandbox="unelevated"'
+    assert changed[1] == 'windows.sandbox="elevated"'
+    assert changed[2:] == original[2:]
+    assert q.qualification_windows_sandbox(original) is original
+    import pytest
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox([], "elevated")
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox(original + original, "elevated")
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox(original, "disabled")
+    monkeypatch.setattr(q, "os", SimpleNamespace(name="posix"))
+    with pytest.raises(ValueError):
+        q.qualification_windows_sandbox(original, "elevated")
+
+
+def test_managed_inspection_case_preserves_native_negative_control():
+    from Codex import qualify_cli as q
+    entries = q.cases("PRIVATE_MARKER", managed_inspection=True)
+    managed = next(entry for entry in entries if entry[0] == "managed_inspection")
+    assert managed[1] == "read-only" and "PRIVATE_MARKER" not in managed[2]
+    assert len(entries) == len(q.cases("PRIVATE_MARKER")) + 1
+    specs = q.concurrent_specs("native", 6, tools=True, managed_inspection=True)
+    assert len(specs) == 6
+    assert any("managed_inspection" in spec[0] for spec in specs)
+    assert any("read_only_probe" in spec[0] for spec in specs)
+    assert any("workspace_write" in spec[0] for spec in specs)

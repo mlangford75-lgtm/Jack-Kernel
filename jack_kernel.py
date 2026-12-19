@@ -7703,6 +7703,9 @@ def _known_legacy_tool_failure(call: Any, content: Any) -> bool:
         return False
     name = fn.get("name")
     value = content.strip()
+    from jack_tool_outcomes import reported_process_launch_rejection
+    if reported_process_launch_rejection(name, value):
+        return True
     if name == "update_goal":
         return value == "cannot update goal because this thread has no goal"
     if name in {_INSPECTOR_LOCAL_PREFIX + op for op in _INSPECTOR_LOCAL_SPECS}:
@@ -11638,6 +11641,9 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
             for message in messages
         ]
     tools = request_body.get("tools") if isinstance(request_body.get("tools"), list) else None
+    if tools is not None:
+        from jack_responses_compat import bind_tool_catalog
+        tools = bind_tool_catalog(tools)
     sanitized: Dict[str, Any] = {
         # Request payloads are treated as immutable after validation. Downstream
         # code creates a top-level/history snapshot only where mutation is
@@ -13238,6 +13244,8 @@ class OpenAICompatibleBackend:
     ) -> None:
         if not tools:
             return
+        from jack_responses_compat import backend_tool_catalog
+        tools = backend_tool_catalog(tools)
         # LM Studio currently accepts string tool_choice values
         # (auto/none/required) but rejects OpenAI named-tool objects. Preserve
         # exact named authority by exposing only the selected tool and requiring
@@ -15655,16 +15663,16 @@ class JackQwenKernel:
         )
         if correction_loop_detector is not None and detector is not None:
             detector.generation_boundary()
-        # Diagnostic only. The long-cycle observer never interrupts, retries,
-        # alters model requests, or changes any existing budget/loop decisions.
-        # Enabled only when the user has enabled the Loop Detector.
+        # The long-cycle observer is diagnostic by itself. Only the existing
+        # source-independent, pre-output interruption gate may authorize
+        # recovery in the active task-performing Agentic or Architect stage.
         shadow = (
             LongCycleShadowDetector(source_texts_from_history(history))
             if self.cfg.loop_detector_enabled and profile.thinking
             else None
         )
 
-        def observe_long_cycle(text: str) -> Optional[Tuple[int, int]]:
+        def observe_long_cycle(text: str, *, has_output_delta: bool) -> Optional[Tuple[int, int]]:
             nonlocal shadow
             if shadow is None:
                 return None
@@ -15677,8 +15685,10 @@ class JackQwenKernel:
                 # abort after visible output or a tool call has begun.
                 eligible = bool(
                     AGENTIC_MODE
-                    and stage_key == "extended_initial"
+                    and (stage_key == "extended_initial"
+                         or (AGENTIC_CODER_MODE and stage_key == "coder_planner"))
                     and self.cfg.loop_detector_enabled
+                    and not has_output_delta
                     and not content_parts
                     and not tool_state
                     and not tool_call_fragments_streamed
@@ -15717,6 +15727,7 @@ class JackQwenKernel:
         tool_state: Dict[int, Dict[str, Any]] = {}
         tool_call_fragments_streamed = False
         early_planner_denial: Optional[str] = None
+        planner_loop_handoff = False
         stage_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         budget_usage = None
         observed_stream_bytes = {"reasoning": 0, "content": 0, "tool_arguments": 0}
@@ -15829,7 +15840,8 @@ class JackQwenKernel:
                         reasoning_parts.append(text)
                     if detector is not None and detector.feed(text):
                         raise RepeatedReasoningLoop(detector.detected_cycle_words or MIN_CYCLE_WORDS, detector.repetitions)
-                    long_loop = observe_long_cycle(text)
+                    long_loop = observe_long_cycle(
+                        text, has_output_delta=bool(delta.get("content") or delta.get("tool_calls")))
                     if long_loop is not None:
                         raise LongCycleRepeatedReasoningLoop(*long_loop)
                     last_public_activity = time.monotonic()
@@ -15926,12 +15938,21 @@ class JackQwenKernel:
                 interruption.usage = dict(usage)
                 interruption.finish_reason = "operational_incomplete"
                 raise interruption from loop_error
-            if loop_retry_depth:
+            if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
+                    and (loop_retry_depth or content_parts)):
+                # Architect's unfinished plan is advisory, not the answer.
+                # Retain useful plan text and authenticated inspection results;
+                # do not let a repeated private reasoning failure destroy the
+                # original task or require replay of completed inspections.
+                LOG.warning("Architect reasoning loop; using existing host handoff: %s", loop_error)
+                planner_loop_handoff = True
+            elif loop_retry_depth:
                 LOG.warning("Jack repeated reasoning loop after one retry: %s", loop_error)
                 interruption = RepeatedLoopInterrupt()
                 interruption.structured = _active_output_contract() is not None
                 raise interruption from loop_error
-            LOG.warning("Jack native reasoning loop detected; retrying one inference: %s", loop_error)
+            if not planner_loop_handoff:
+                LOG.warning("Jack native reasoning loop detected; retrying one inference: %s", loop_error)
             if AGENTIC_MODE and stage_key == "extended_initial":
                 record = _agentic_forensic_turn(history)
                 if record is not None:
@@ -15969,7 +15990,7 @@ class JackQwenKernel:
                     record.stage2_attempt_id = None
             # Recursion begins below, after stream closure, not inside the
             # exception handler: backend stream shutdown completes first.
-            retry_loop = True
+            retry_loop = not planner_loop_handoff
         else:
             retry_loop = False
         finally:
@@ -15984,6 +16005,11 @@ class JackQwenKernel:
             await self._activity_update(backend_request_active=False)
 
         budget.reconcile(budget_usage)
+        if planner_loop_handoff:
+            fallback = _coder_planner_host_handoff_result(history, "".join(content_parts))
+            yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}
+            yield {"kind": "result", "data": fallback}
+            return
         if not retry_loop and budget.exhausted(finish_reason, budget_usage):
             raise GenerationBudgetExceeded("output", partial_content="".join(content_parts),
                                            usage=dict(usage), stage_key=stage_key, streamed=True)
@@ -15993,7 +16019,9 @@ class JackQwenKernel:
             async for retry_packet in self._run_stage_streamed(
                 history, secondary_system, stage_key, usage,
                 tools=tools, tool_choice=tool_choice, append=append,
-                same_stage_resume=(same_stage_resume or (AGENTIC_MODE and stage_key == "extended_initial")),
+                same_stage_resume=(same_stage_resume or (AGENTIC_MODE and
+                    (stage_key == "extended_initial" or
+                     (AGENTIC_CODER_MODE and stage_key == "coder_planner")))),
                 tool_validation_repair_depth=tool_validation_repair_depth,
                 loop_retry_depth=1,
                 empty_stream_retry_depth=empty_stream_retry_depth,
@@ -18027,7 +18055,10 @@ class JackQwenKernel:
             for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
             and call.get("id") in state.expected_tool_call_ids
         }
+        from jack_tool_outcomes import reported_process_launch_rejection
+        from jack_tool_recovery import PROCESS_LAUNCH_REJECTION_ADVICE
         uncertain_failed_effect = False
+        process_launch_rejected = False
         debugger_effect_observed = False
         debugger_pass = CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(state.stage_key) is not None
         for item in tool_messages:
@@ -18045,6 +18076,11 @@ class JackQwenKernel:
                 # This is advisory, not an additional replay prohibition.
                 uncertain_failed_effect = True
             function = call.get("function", {}) if isinstance(call, dict) else {}
+            if (call is not None and _host_reported_tool_status(item) == TOOL_FAILED
+                    and (state.tool_recovery is None
+                         or call_id not in state.tool_recovery.seen_tool_ids)
+                    and reported_process_launch_rejection(function.get("name"), item.get("content"))):
+                process_launch_rejected = True
             if (debugger_pass and call is not None and effect == "MUTATION"
                     and function.get("name") not in {"create_goal", "update_goal"}
                     and (state.tool_recovery is None
@@ -18141,11 +18177,21 @@ class JackQwenKernel:
                 "The return alone does not establish whether project files changed. "
                 "If relevant, inspect the affected state without modifying it; do not "
                 "repeat a mutation or automatically undo possible effects.")))
+        # A successful sibling may reset the global failure streak, but does
+        # not erase a separately admitted process-launch rejection. Give one
+        # condition-specific notice per active stage without charging extra
+        # failures or weakening the existing mixed-batch rules.
+        process_advice_due = process_launch_rejected and not _stage_recovery_notice_seen(
+            history, state.stage_key, "_jack_internal_process_launch_advisory")
+        if process_advice_due:
+            operation_advice = " ".join(filter(None, (operation_advice, PROCESS_LAUNCH_REJECTION_ADVICE)))
         if operation_advice:
             notice = {
                 "role": "user",
                 "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
                            + _stage_recovery_advice(operation_advice, state.stage_key),
+                **({"_jack_internal_process_launch_advisory": state.stage_key}
+                   if process_advice_due else {}),
                 "_jack_internal_tool_validation_rejection": True,
                 **({"_jack_internal_failed_effect_advisory": state.stage_key}
                    if effect_advice_due else {}),
@@ -18175,9 +18221,12 @@ class JackQwenKernel:
                 _filesystem_recovery_advice(tracker, recovery_tools, recovery_choice, state.stage_key)
                 if new_failure and tracker.same_operation_failures in (1, 2) else ""
             )
-            advisory = _stage_recovery_advice(
-                filesystem_advice or tracker.advice(), state.stage_key
-            ) if new_failure else ""
+            recovery_advice = filesystem_advice or tracker.advice() if new_failure else ""
+            if (recovery_advice == PROCESS_LAUNCH_REJECTION_ADVICE
+                    and _stage_recovery_notice_seen(
+                        history, state.stage_key, "_jack_internal_process_launch_advisory")):
+                recovery_advice = ""
+            advisory = _stage_recovery_advice(recovery_advice, state.stage_key)
             if advisory:
                 notice = {
                     "role": "user",
@@ -19385,6 +19434,8 @@ class JackQwenKernel:
         if owner["kernel"] is not self or owner["state"] is not None:
             raise RuntimeError("Request attempted to acquire more than one resume checkpoint")
         owner["state"] = state
+        from jack_responses_compat import restore_tool_catalog
+        restore_tool_catalog(getattr(state, "tools", None))
         if getattr(state, "sequential_tools", False):
             _SEQUENTIAL_TOOL_CALLS.set(True)
         saved = getattr(state, "json_object_output", False)

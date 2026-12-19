@@ -19,6 +19,15 @@ HARD_ATTEMPTS = 25
 POLICY_REPEAT_LIMIT = 3
 _OPERATION_OBSERVATION_LIMIT = 64
 
+PROCESS_LAUNCH_REJECTION_ADVICE = (
+    "The executor reported that native process creation was rejected. "
+    "Do not repeat the same invocation unchanged or use terminal input "
+    "for a process that was not established. Use another advertised "
+    "authorized capability only if it satisfies the task without "
+    "bypassing a denied operation. Otherwise report the executor "
+    "limitation and preserve completed evidence."
+)
+
 
 def operation_key(call: Any) -> str:
     if not isinstance(call, dict):
@@ -203,7 +212,11 @@ class ToolRecoveryState:
         else:
             self.consecutive_policy_denials = 0
             self.policy_denial_key = ""
-        self.last_error = str(error or "unspecified failure").strip()[:500]
+        from jack_tool_outcomes import PROCESS_LAUNCH_REJECTION, reported_process_launch_rejection
+        raw_error = str(error or "unspecified failure").strip()
+        self.last_error = (PROCESS_LAUNCH_REJECTION
+                           if reported_process_launch_rejection(operation.split(":", 1)[0], raw_error)
+                           else raw_error[:500])
         self.events.append({
             "attempt": str(self.consecutive_failures),
             "operation": operation,
@@ -276,6 +289,12 @@ class ToolRecoveryState:
                 "useful non-executing deliverable appropriate to this stage. Finish "
                 "the response when the available work is complete. Preserve evidence."
             )
+        if (self.events and self.same_operation_failures in (1, 2)):
+            from jack_tool_outcomes import PROCESS_LAUNCH_REJECTION
+            last = self.events[-1]
+            if (last["operation"].split(":", 1)[0] == "exec_command"
+                    and last["error"] == PROCESS_LAUNCH_REJECTION):
+                return PROCESS_LAUNCH_REJECTION_ADVICE
         if self.native_edit_advisory_due:
             return (
                 "Two native edit calls reported exact-text matching failures on the same target. "

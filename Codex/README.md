@@ -89,6 +89,32 @@ workspace and temporary Codex home. Noninteractive approval is set to
 never, with read-only or workspace-write sandbox; no unrestricted sandbox
 or approval escalation is requested. Managed policy remains authoritative.
 
+On native Windows, isolated qualification normally requests the stock
+`unelevated` sandbox implementation. If the executor rejects process creation,
+do not interpret the failed configuration as proof that every stock Codex
+configuration is incompatible. The qualification-only `--windows-sandbox`
+option permits an explicit comparison of `unelevated` and `elevated` using
+separate disposable output directories, with native read-only/workspace-write
+scope and never-approve policy unchanged. Elevated sandbox setup may require
+operator authorization; Jack neither requests elevation automatically nor falls
+back to unrestricted execution. Run the sequential cases before concurrency.
+Production connections continue to preserve the user's native sandbox settings.
+
+The per-case report distinguishes the requested sandbox implementation,
+authenticated runtime advertisement of managed inspection, and requested MCP
+registration from evidence of actual command execution or MCP invocation.
+When the authenticated runtime advertises managed inspection, the runner
+includes a read-only MCP smoke case independent of shell and supplies the
+actual absolute disposable workspace and fixture paths. The managed service
+retains its startup-owned workspace and path policy. For this trial, start
+Jack using the existing authorized workspace configuration covering the
+disposable output directory; never rebind the service from a client cwd or
+expand an existing lock. An out-of-scope case is not evidence of a broken MCP
+implementation. Check the raw call and result against the fixture.
+A missing or rejected native capability is not a successful task. Do not
+expand inspection authority to shell execution or change stock Codex code
+to make a qualification pass.
+
 The runner records version, revision, runtime identity, native JSONL events,
 filesystem checks and global configuration comparison. Raw stderr and events
 may contain sensitive diagnostics: retain locally, review before sharing.

@@ -270,6 +270,13 @@ also informs the report-only Code Debugging filter. It does not grant the Window
 factory read exception to custom tools. Never configure an inspect contract for
 a tool that can mutate files; the operator must verify the actual implementation.
 Model-supplied tool names, descriptions and schemas do not register contracts.
+For a verified Responses function advertised inside a namespace, the same
+startup entry may additionally specify `"namespace":"catalog"` alongside
+`"name":"inspect_file"`. Jack derives the identical transport identity used
+by its Responses projection, so existing path checks and stage capability
+checks apply to that exact pair. A similarly named function in another
+namespace, a bare member name, or an advertised description does not inherit
+the contract. The managed Jack Inspector namespace remains reserved.
 Unregistered tools are not claimed to have structured filesystem coverage.
 This is represented-target enforcement, not executor attestation, nested path
 schema support or strict containment. Independent agents must integrate the
