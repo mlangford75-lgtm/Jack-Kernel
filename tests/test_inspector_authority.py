@@ -985,3 +985,33 @@ def test_server_only_inspector_does_not_guess_unconfigured_workspace(monkeypatch
     assert not k._INSPECTOR_LOCAL_WORKSPACE
     assert not any(c.tool_name.startswith("mcp__jack_inspector__")
                    for c in k._runtime_path_policy().custom_tool_contracts)
+
+
+def test_namespace_registry_applies_existing_inspection_and_schema_contract(monkeypatch, tmp_path):
+    import jack_responses_compat as compat
+    import jack_path_policy as paths
+    monkeypatch.setenv("JACK_STRUCTURED_TOOL_CONTRACTS_JSON", json.dumps({
+        "version": 1, "tools": [{"namespace": "catalog", "name": "read_file",
+            "operation": "inspect", "path_fields": ["path"],
+            "argument_types": {"path": "string"}, "required_fields": ["path"]}]}))
+    k = inspector(monkeypatch, tmp_path)
+    schema = {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"]}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "namespace", "name": ns, "tools": [
+            {"type": "function", "name": "read_file", "parameters": schema}]}
+        for ns in ("catalog", "unknown")]})
+    registered, unknown = chat["tools"]
+    alias = registered["function"]["name"]
+    assert paths.responses_namespace_tool_identity("catalog", "read_file")[0] == alias
+    assert k._inspector_project_tools(chat["tools"], "auto") == ([registered], "auto")
+    assert k._coder_planner_tools(chat["tools"]) == [registered]
+    assert k._inspector_call_allowed(call(alias, {"path": str(tmp_path / "source.txt")}))
+    assert not k._inspector_call_allowed(call(unknown["function"]["name"], {"path": "source.txt"}))
+    assert not k._inspector_call_allowed(call(alias, {"path": "source.txt", "command": "write"}))
+    extracted = paths.extract_structured_tool_paths(
+        alias, {"path": "source.txt"}, path_style=k._runtime_path_policy().path_style,
+        custom_contracts=k._runtime_path_policy().custom_tool_contracts)
+    assert extracted.applicable and not extracted.error
+    item = compat._tool_item(call(alias, {"path": "source.txt"}), kinds)
+    assert item["namespace"] == "catalog" and item["name"] == "read_file"

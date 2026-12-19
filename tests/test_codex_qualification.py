@@ -797,3 +797,16 @@ def test_qualification_windows_sandbox_override_preserves_other_settings(monkeyp
     monkeypatch.setattr(q, "os", SimpleNamespace(name="posix"))
     with pytest.raises(ValueError):
         q.qualification_windows_sandbox(original, "elevated")
+
+
+def test_managed_inspection_case_preserves_native_negative_control():
+    from Codex import qualify_cli as q
+    entries = q.cases("PRIVATE_MARKER", managed_inspection=True)
+    managed = next(entry for entry in entries if entry[0] == "managed_inspection")
+    assert managed[1] == "read-only" and "PRIVATE_MARKER" not in managed[2]
+    assert len(entries) == len(q.cases("PRIVATE_MARKER")) + 1
+    specs = q.concurrent_specs("native", 6, tools=True, managed_inspection=True)
+    assert len(specs) == 6
+    assert any("managed_inspection" in spec[0] for spec in specs)
+    assert any("read_only_probe" in spec[0] for spec in specs)
+    assert any("workspace_write" in spec[0] for spec in specs)

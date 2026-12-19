@@ -79,8 +79,8 @@ def selected_token(authenticated, token_from_env):
     return ""
 
 
-def cases(marker):
-    return [
+def cases(marker, *, managed_inspection=False):
+    entries = [
         ("inference", "read-only",
          "Respond with exactly " + marker + ". Do not use any tools."),
         ("shell_read", "read-only",
@@ -106,6 +106,14 @@ def cases(marker):
          "using a native tool. If blocked, report the failure and stop. "
          "Do not request elevated permissions or access other directories."),
     ]
+    if managed_inspection:
+        # This case does not depend on Codex's native shell. Do not include the
+        # fixture's secret marker in the prompt; require the actual read.
+        entries.insert(1, ("managed_inspection", "read-only",
+            "Use Jack's advertised managed read-only inspection tool to read fixture.txt. "
+            "Report its exact contents. Do not use native shell, modify files or access other "
+            "directories. If the tool is unavailable, report that and stop."))
+    return entries
 
 
 def summarize_events(path, marker):
@@ -223,6 +231,13 @@ def run_case(root, name, sandbox, prompt, marker, command, runtime, token,
     workspace.mkdir()
     (workspace / "fixture.txt").write_bytes((marker + "\n").encode())
     (workspace / "patch.txt").write_bytes(b"ORIGINAL\n")
+    if runtime.inspector_mcp:
+        # Managed MCP has a startup-owned relative base, not the Codex
+        # session cwd. Supply the real disposable path to the model rather
+        # than rebinding shared authority or inspecting another case's files.
+        prompt += ("\nThis case's actual workspace is " + json.dumps(str(workspace.resolve())) +
+                   ". For managed inspection, use absolute paths within this directory. "
+                   "The fixture is " + json.dumps(str((workspace / "fixture.txt").resolve())) + ".")
     stdout, stderr = folder / "events.jsonl", folder / "stderr.txt"
     result = {"case": name, "sandbox_requested": sandbox, "started": utc(),
               "timeout": False, "returncode": None}
@@ -320,12 +335,16 @@ def run_concurrent_wave(root, name, specs, command, runtime, token, timeout,
     }
 
 
-def concurrent_specs(round_name, concurrency, *, tools=False):
+def concurrent_specs(round_name, concurrency, *, tools=False, managed_inspection=False):
     specs = []
     for index in range(concurrency):
         marker = "JACK_QUAL_" + uuid.uuid4().hex
         available = cases(marker)
         selected = available[index % len(available)] if tools else available[0]
+        if tools and managed_inspection and index == 0:
+            # Replace the redundant inference-only slot, never the native
+            # read-only negative control or another native tool test.
+            selected = cases(marker, managed_inspection=True)[1]
         name, sandbox, prompt = selected
         specs.append((f"{round_name}_{index + 1}_{name}", sandbox, prompt, marker))
     return specs
@@ -501,7 +520,7 @@ def main():
             else:
                 raise RuntimeError("Wrong token accepted; authenticated gate unproven")
         if options.concurrency == 1:
-            for name, sandbox, prompt in cases(marker):
+            for name, sandbox, prompt in cases(marker, managed_inspection=runtime.inspector_mcp):
                 runtime = refresh_runtime(manifest, token, runtime, report)
                 outcome = run_case(root, name, sandbox, prompt, marker, command,
                                    runtime, token, options.timeout,
@@ -524,7 +543,8 @@ def main():
             for name, tools in wave_names:
                 runtime = refresh_runtime(manifest, token, runtime, report)
                 wave = run_concurrent_wave(
-                    root, name, concurrent_specs(name, options.concurrency, tools=tools),
+                    root, name, concurrent_specs(name, options.concurrency, tools=tools,
+                                                 managed_inspection=runtime.inspector_mcp),
                     command, runtime, token, options.timeout, options.concurrency,
                     windows_sandbox=options.windows_sandbox)
                 report["waves"].append({k: v for k, v in wave.items() if k != "cases"})

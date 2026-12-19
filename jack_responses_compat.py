@@ -3,9 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import hashlib
 import json
-import re
 import os
 import sys
 import time
@@ -135,11 +133,11 @@ _NAMESPACE_KIND = "namespace_function:"
 
 
 def _generic_namespace_identity(namespace: Any, name: Any) -> Optional[Tuple[str, str]]:
-    if not isinstance(namespace, str) or not namespace or not isinstance(name, str) or not name:
+    from jack_path_policy import responses_namespace_tool_identity
+    projected = responses_namespace_tool_identity(namespace, name)
+    if projected is None:
         return None
-    identity = json.dumps([namespace, name], ensure_ascii=True, separators=(",", ":"))
-    slug = re.sub(r"[^A-Za-z0-9_-]", "_", namespace + "__" + name)[:32]
-    alias = "jack_ns_" + slug + "_" + hashlib.sha256(identity.encode("ascii")).hexdigest()[:20]
+    alias, identity = projected
     return alias, _NAMESPACE_KIND + identity
 
 
