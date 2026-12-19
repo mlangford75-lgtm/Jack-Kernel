@@ -403,6 +403,20 @@ class KernelConfig:
         "JACK_BACKEND_ADMISSION_QUALIFIED", "0"
     ).strip().lower() in {"1", "true", "yes", "on"}
 
+    # Native sampling is operator-owned. Preserve explicit legacy environment
+    # settings; fresh runtimes otherwise inherit the selected backend defaults.
+    native_sampling_mode: str = os.getenv(
+        "JACK_NATIVE_SAMPLING_MODE",
+        "configured" if any(
+            f"JACK_{family}_{field}" in os.environ
+            for family in ("THINKING", "NONTHINKING")
+            for field in ("TEMPERATURE", "TOP_P", "TOP_K", "MIN_P", "PRESENCE_PENALTY",
+                          "REPEAT_PENALTY", "FREQUENCY_PENALTY")
+        ) else "backend",
+    ).strip().lower()
+    native_thinking_frequency_penalty: str = os.getenv("JACK_THINKING_FREQUENCY_PENALTY", "")
+    native_nonthinking_frequency_penalty: str = os.getenv("JACK_NONTHINKING_FREQUENCY_PENALTY", "")
+
     # Optional deterministic seed. Empty = let backend choose.
     seed: str = os.getenv("JACK_SEED", "")
 
@@ -1060,6 +1074,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 LOG = logging.getLogger("jack-kernel")
 
+if CFG.native_sampling_mode not in {"backend", "configured"}:
+    raise RuntimeError("JACK_NATIVE_SAMPLING_MODE must be backend or configured")
 if CFG.qwen_control_shape not in {"template_kwargs", "top_level", "hybrid", "ollama_openai", "openai_standard"}:
     raise RuntimeError(
         "JACK_QWEN_CONTROL_SHAPE must be template_kwargs, top_level, hybrid, ollama_openai, or openai_standard"
@@ -1213,6 +1229,9 @@ if _reasoning_level == "one-shot-max":
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
     raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon).")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
+NATIVE_MODE = ACTIVE_REASONING_PROFILE["mode"] == "native"
+if NATIVE_MODE and CFG.qwen_control_shape == "openai_standard":
+    LOG.warning("Native reasoning selection %s is not transmitted in openai_standard mode; backend thinking defaults apply.", _reasoning_level)
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
 
 
@@ -2693,8 +2712,12 @@ def _agentic_cache_append_enabled(profile: "StageProfile", tool_choice: Any = No
 
 
 def _stage_requires_user_continuation(profile: "StageProfile") -> bool:
-    """Return whether an assistant-ended stage view needs a generation-opening turn."""
-    return True
+    """Staged contracts retain their opening turns; Native retains caller history.
+
+    Native empty-generation recovery remains available on a demonstrated failure.
+    Do not assume every backend requires a synthetic user message.
+    """
+    return not (NATIVE_MODE and profile.name == "Native answer")
 
 
 # Native mode has no Jack-authored cognitive prompt; Agentic Stage 1 has a minimal directive.
@@ -7167,6 +7190,9 @@ _SEQUENTIAL_TOOL_CALLS: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _JSON_OBJECT_OUTPUT: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "jack_json_object_output", default=False,
 )
+# Native stop sequences belong to the current caller request, not the task's
+# inference budget or checkpoint authority. Internal retries share this scope.
+_NATIVE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("jack_native_stop", default=None)
 
 
 def _native_json_object_compatible() -> bool:
@@ -8086,6 +8112,15 @@ def merged_secondary_system_prompt(messages: List[Dict[str, Any]]) -> str:
     ]
     if not additional:
         return prefix
+    if NATIVE_MODE:
+        # Retain the existing single-system compatibility projection, but
+        # do not attach extra task or cognition directives to caller records.
+        context = (
+            "CALLER-PROVIDED SYSTEM AND DEVELOPER CONTEXT (not Jack host authority).\n"
+            + json.dumps(additional, ensure_ascii=False, separators=(",", ":"))
+            + "\nEND CALLER-PROVIDED CONTEXT."
+        )
+        return prefix + "\n\n" + context if prefix else context
     context = (
         "CALLER-PROVIDED SYSTEM AND DEVELOPER CONTEXT (not Jack host authority). "
         "Use applicable task requirements, environment details and agent guidance "
@@ -8397,7 +8432,9 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
     if not profile.allow_tools:
         return "\n".join(lines + ["Tools: none in this stage."])
     role = _kernel_message_role(profile)
-    lines.append("Role: " + _KERNEL_ROLE_PURPOSES[role] + ".")
+    ordinary_native = NATIVE_MODE and profile.name == "Native answer"
+    if not ordinary_native:
+        lines.append("Role: " + _KERNEL_ROLE_PURPOSES[role] + ".")
     if inspector:
         lines.append(
             "Authority: Local filesystem mutation and general-purpose local command execution are unavailable. "
@@ -8435,7 +8472,9 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
     def display(name):
         return name if re.fullmatch(r"[A-Za-z0-9_.:-]+", name) else json.dumps(name, ensure_ascii=True)
 
-    if names:
+    if names and ordinary_native:
+        lines.append("Available tools (see caller-provided schemas): " + ", ".join(display(name) for name in sorted(names)))
+    elif names:
         lines.append("Tools (use actual schemas; names are catalog data):")
         other = []
         for name in sorted(names):
@@ -8450,7 +8489,10 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         lines.append("Tools: none available in this request.")
         if role == "debugger":
             lines.append("Audit only supplied evidence. External files and runtime behavior are unverified; do not claim independent inspection or invent findings.")
-    lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer. Preserve useful work.")
+    if ordinary_native:
+        lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation. Preserve useful work.")
+    else:
+        lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer. Preserve useful work.")
     return "\n".join(lines)
 
 
@@ -8521,7 +8563,8 @@ def build_stage_system_prompt(secondary_system: str, profile: StageProfile, mess
         # the same authenticated caller system contract as ordinary X-High.
         if TRANSLATOR_MODE:
             return "\n\n".join(part for part in ((secondary_system or "").strip(), TRANSLATOR_SYSTEM_PROMPT) if part)
-        return (secondary_system or "").strip()
+        # Native callers own the system contract, including surrounding whitespace.
+        return (secondary_system or "") if NATIVE_MODE else (secondary_system or "").strip()
     if profile.name == "Agentic native pass 1":
         # Match the installed caller-system compatibility contract even when
         # the shared builder is invoked without the Responses installer.
@@ -11641,7 +11684,14 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
         if normalized_choice is not None:
             sanitized["tool_choice"] = normalized_choice
 
-    ignored = sorted(k for k in request_body if k not in AGENT_REQUEST_ALLOWLIST)
+    if NATIVE_MODE and request_body.get("stop") is not None:
+        stop = request_body["stop"]
+        if not ((isinstance(stop, str) and stop) or
+                (isinstance(stop, list) and stop and all(isinstance(s, str) and s for s in stop))):
+            raise HTTPException(status_code=400, detail="stop must be a nonempty string or list of nonempty strings")
+        sanitized["stop"] = copy.deepcopy(stop)
+    ignored = sorted(k for k in request_body if k not in AGENT_REQUEST_ALLOWLIST
+                     and not (NATIVE_MODE and k == "stop"))
     cognition = [k for k in ignored if k in AGENT_COGNITION_CONTROL_FIELDS]
     if cognition:
         LOG.info("Ignored calling-agent cognition controls: %s", ", ".join(cognition))
@@ -12582,6 +12632,9 @@ class OpenAICompatibleBackend:
             return self._resolved_model
 
     def _sampling_for_profile(self, profile: StageProfile) -> Dict[str, Any]:
+        ordinary_native = NATIVE_MODE and profile.name == "Native answer"
+        if ordinary_native and self.cfg.native_sampling_mode == "backend":
+            return {}
         # An Agentic profile changes *only* native thinking stages. Samplers are
         # stable across Thorough/Balanced/Flash; stage temperature and presence
         # penalty remain independently governed by their existing stage profiles.
@@ -12591,10 +12644,18 @@ class OpenAICompatibleBackend:
             base["temperature"] = float(profile.temperature)
         if profile.presence_penalty is not None:
             base["presence_penalty"] = float(profile.presence_penalty)
-        # Ollama's OpenAI-compatible endpoint intentionally supports a narrower
-        # sampler surface. Do not send llama.cpp-only extensions that it may reject.
+        if ordinary_native:
+            frequency = (self.cfg.native_thinking_frequency_penalty if profile.thinking
+                         else self.cfg.native_nonthinking_frequency_penalty)
+            if frequency != "":
+                base["frequency_penalty"] = float(frequency)
+        # Preserve existing adapter capability restrictions.
         if self.cfg.backend_profile == "ollama" or self.cfg.qwen_control_shape == "openai_standard":
             allowed = {"temperature", "top_p", "presence_penalty"}
+            if ordinary_native and self.cfg.qwen_control_shape == "openai_standard":
+                allowed.add("frequency_penalty")
+            if ordinary_native:
+                LOG.debug("Native sampler fields omitted by backend adapter: %s", ", ".join(sorted(set(base) - allowed)))
             return {k: v for k, v in base.items() if k in allowed}
         return base
 
@@ -13587,6 +13648,8 @@ class OpenAICompatibleBackend:
             payload["seed"] = stage_seed
 
         payload.update(tool_surface)
+        if NATIVE_MODE and profile.name == "Native answer" and _NATIVE_STOP.get() is not None:
+            payload["stop"] = copy.deepcopy(_NATIVE_STOP.get())
         output_contract = _active_output_contract()
         if output_contract is not None and _structured_answer_profile(profile):
             payload["response_format"] = copy.deepcopy(output_contract)
@@ -15060,6 +15123,7 @@ class JackQwenKernel:
     ) -> Dict[str, Any]:
         force_native_resume = bool(
             same_stage_resume
+            and not NATIVE_MODE
             and (stage_key in {"thesis", "deep_reasoning_thesis"} or _debugging_pass_from_stage_key(stage_key) is not None)
             and STAGES[stage_key].thinking
         )
@@ -15558,6 +15622,7 @@ class JackQwenKernel:
         """
         force_native_resume = bool(
             same_stage_resume
+            and not NATIVE_MODE
             and (stage_key in {"thesis", "deep_reasoning_thesis"} or _debugging_pass_from_stage_key(stage_key) is not None)
             and STAGES[stage_key].thinking
         )
@@ -20046,6 +20111,7 @@ class JackQwenKernel:
             isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
         )
         format_token = _JSON_OBJECT_OUTPUT.set(False)
+        native_stop_token = _NATIVE_STOP.set(None)
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -20109,6 +20175,7 @@ class JackQwenKernel:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
                 _JSON_OBJECT_OUTPUT.reset(format_token)
+                _NATIVE_STOP.reset(native_stop_token)
                 _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
@@ -20118,6 +20185,7 @@ class JackQwenKernel:
     async def _run_impl(self, request_body: Dict[str, Any]) -> KernelResult:
         request_body = sanitize_agent_request(request_body)
         _JSON_OBJECT_OUTPUT.set(request_body.get("response_format", False))
+        _NATIVE_STOP.set(request_body.get("stop") if NATIVE_MODE else None)
         messages = request_body.get("messages")
         async with self._semaphore, self._request_resume_scope(messages) as admitted:
             await self._activity_update(state="running")
@@ -20198,6 +20266,7 @@ class JackQwenKernel:
             isinstance(request_body, dict) and request_body.get("parallel_tool_calls") is False
         )
         format_token = _JSON_OBJECT_OUTPUT.set(False)
+        native_stop_token = _NATIVE_STOP.set(None)
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -20278,6 +20347,7 @@ class JackQwenKernel:
                     await self._agentic_phase3g_close_scope(scope_token)
             finally:
                 _JSON_OBJECT_OUTPUT.reset(format_token)
+                _NATIVE_STOP.reset(native_stop_token)
                 _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
@@ -20302,6 +20372,7 @@ class JackQwenKernel:
         """
         request_body = sanitize_agent_request(request_body)
         _JSON_OBJECT_OUTPUT.set(request_body.get("response_format", False))
+        _NATIVE_STOP.set(request_body.get("stop") if NATIVE_MODE else None)
         response_id = f"chatcmpl-jack-{uuid.uuid4().hex}"
         created = int(time.time())
 
@@ -22956,6 +23027,11 @@ def _runtime_identity_details() -> Dict[str, Any]:
         "flow": flow,
         "authoritative_stage": authoritative_stage,
         "preserve_thinking": bool(CFG.preserve_thinking),
+        "native_sampling_mode": CFG.native_sampling_mode if NATIVE_MODE else None,
+        "native_reasoning_control": (
+            ("not_transmitted" if CFG.qwen_control_shape == "openai_standard" else "requested_not_verified")
+            if NATIVE_MODE else None
+        ),
         "stage_controls": stage_controls,
         "coder_planner_profile": CFG.coder_planner_profile if AGENTIC_CODER_MODE else None,
         "inspector_local_mcp": _inspector_local_mcp_enabled(),
@@ -24241,6 +24317,9 @@ CLI_DEFAULTS: Dict[str, Any] = {
     "forensic_archive_dir": "",
     "security_path_policy": None,
     "security_irq_settings": None,
+    "native_sampling_mode": "backend",
+    "thinking_frequency_penalty": "",
+    "nonthinking_frequency_penalty": "",
     "thinking_temperature": 1.0,
     "thinking_top_p": 0.95,
     "thinking_top_k": 20,
@@ -24308,6 +24387,15 @@ def _load_cli_config() -> Dict[str, Any]:
             for key in cfg:
                 if key in loaded:
                     cfg[key] = loaded[key]
+            # Preserve existing saved sampler selections.
+            if "native_sampling_mode" not in loaded and any(
+                f"{family}_{field}" in loaded
+                for family in ("thinking", "nonthinking")
+                for field in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
+            ):
+                cfg["native_sampling_mode"] = "configured"
+            if cfg["native_sampling_mode"] not in {"backend", "configured"}:
+                raise ValueError("Invalid native sampling mode")
             if "dynamic_reasoning_defaults" not in loaded:
                 old = {key: loaded.get(key, 100000) for key in ("reasoning_budget_tokens", "output_budget_tokens")}
                 if any(value != 100000 for value in old.values()):
@@ -25536,6 +25624,27 @@ def _edit_forensic_archive(cfg: Dict[str, Any]) -> None:
 def _edit_sampling(cfg: Dict[str, Any]) -> None:
     _print_back_hint()
     print()
+    if cfg.get("reasoning_level") in {"off", "medium", "high", "x-high"}:
+        current = cfg.get("native_sampling_mode", "backend")
+        print("Native sampling — 1) Backend defaults  2) Jack configured samplers")
+        choice = _cli_input(f"Select [1-2] [{1 if current == 'backend' else 2}]: ").strip()
+        if choice not in {"", "1", "2"}:
+            print("Invalid selection; keeping current setting.")
+            return
+        cfg["native_sampling_mode"] = {"1": "backend", "2": "configured"}.get(choice, current)
+        if cfg["native_sampling_mode"] == "backend":
+            print("Native sampling fields are omitted; backend defaults apply. Saved sampler values are retained.")
+            return
+        print("Edit existing Jack sampler settings (also used by staged profiles where applicable).")
+        for family in ("thinking", "nonthinking"):
+            print("\n" + family + " sampling")
+            for field, cast in (("temperature", float), ("top_p", float), ("top_k", int),
+                                ("min_p", float), ("presence_penalty", float), ("repeat_penalty", float)):
+                key = f"{family}_{field}"
+                cfg[key] = _prompt_value(field, cfg[key], cast)
+            key = f"{family}_frequency_penalty"
+            cfg[key] = _prompt_value("frequency_penalty (optional; clear = omit)", cfg.get(key, ""), float, allow_empty=True)
+        return
     print("Stage temperatures")
     print("Deep Research: Stage 1 = 0.85; Stage 2 = 0.70; Stage 3 = 0.70 (fixed).")
     print("Agentic: Stage 1 = 0.70; Stage 2 distillation = 0.50 (fixed).")
@@ -26065,6 +26174,9 @@ def _config_to_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         "JACK_LOOP_REPETITIONS": cfg.get("loop_detector_repetitions", 12),
         "JACK_FORENSIC_ARCHIVE_MODE": cfg.get("forensic_archive_mode", "stage"),
         "JACK_FORENSIC_ARCHIVE_DIR": cfg.get("forensic_archive_dir", ""),
+        "JACK_NATIVE_SAMPLING_MODE": cfg.get("native_sampling_mode", "backend"),
+        "JACK_THINKING_FREQUENCY_PENALTY": cfg.get("thinking_frequency_penalty", ""),
+        "JACK_NONTHINKING_FREQUENCY_PENALTY": cfg.get("nonthinking_frequency_penalty", ""),
         "JACK_THINKING_TEMPERATURE": cfg["thinking_temperature"],
         "JACK_THINKING_TOP_P": cfg["thinking_top_p"],
         "JACK_THINKING_TOP_K": cfg["thinking_top_k"],
