@@ -356,3 +356,48 @@ def test_bound_native_process_rejection_is_reported_failure(monkeypatch, tmp_pat
     tracker = k.ToolRecoveryState()
     tracker.fail("exec_command:long", long_error, call_id="long")
     assert "native process creation was rejected" in tracker.advice()
+
+
+def test_process_rejection_survives_successful_parallel_sibling(monkeypatch, tmp_path):
+    import time
+    from test_agentic_coder_planner_executor import load
+    from jack_tool_recovery import PROCESS_LAUNCH_REJECTION_ADVICE
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+    k._bind_runtime_path_policy()
+    failed = {"id": "launch-rejected", "type": "function", "function": {
+        "name": "exec_command", "arguments": '{"cmd":"Get-Content notes.txt"}'}}
+    successful = {"id": "read-ok", "type": "function", "function": {
+        "name": "read", "arguments": '{"path":"notes.txt"}'}}
+    exact = 'exec_command failed: CreateProcess { message: "Rejected(example invocation)" }'
+    state = k.PendingToolResume(
+        resume_id="process-launch-mixed-batch", stage_key="thesis",
+        history=[{"role": "user", "content": "Inspect the workspace"},
+                 {"role": "assistant", "content": "", "tool_calls": [failed, successful],
+                  "_jack_internal_tool_exchange": True}],
+        secondary_system="", usage={}, tools=None, tool_choice="auto",
+        expected_tool_call_ids=("launch-rejected", "read-ok"),
+        created_at=time.time(), debugging_run_id=None, tool_recovery=k.ToolRecoveryState(),
+    )
+
+    async def run():
+        k.KERNEL._pending_authority.register(state)
+        for call_id in state.expected_tool_call_ids:
+            k.KERNEL._pending_tool_resumes[call_id] = state
+        try:
+            selected = await k.KERNEL._consume_pending_tool_resume([
+                {"role": "tool", "tool_call_id": "read-ok", "content": "useful evidence",
+                 "success": True},
+                {"role": "tool", "tool_call_id": "launch-rejected", "content": exact},
+            ])
+            history = k.JackQwenKernel._pending_tool_resume_history(*selected)
+            assert k._TOOL_RECOVERY_STATE.get().consecutive_failures == 0
+            assert any(item.get("content") == "useful evidence" for item in history)
+            assert any(item.get("content") == exact and item.get("_jack_tool_outcome") == k.TOOL_FAILED
+                       for item in history)
+            assert sum(PROCESS_LAUNCH_REJECTION_ADVICE in str(item.get("content", ""))
+                       for item in history) == 1
+            assert sum(bool(item.get("_jack_internal_process_launch_advisory"))
+                       for item in history) == 1
+        finally:
+            await k.KERNEL._retire_pending_tool_resume(state)
+    asyncio.run(run())

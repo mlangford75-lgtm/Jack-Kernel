@@ -18035,7 +18035,10 @@ class JackQwenKernel:
             for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
             and call.get("id") in state.expected_tool_call_ids
         }
+        from jack_tool_outcomes import reported_process_launch_rejection
+        from jack_tool_recovery import PROCESS_LAUNCH_REJECTION_ADVICE
         uncertain_failed_effect = False
+        process_launch_rejected = False
         debugger_effect_observed = False
         debugger_pass = CODE_DEBUGGING_MODE and _debugging_pass_from_stage_key(state.stage_key) is not None
         for item in tool_messages:
@@ -18053,6 +18056,11 @@ class JackQwenKernel:
                 # This is advisory, not an additional replay prohibition.
                 uncertain_failed_effect = True
             function = call.get("function", {}) if isinstance(call, dict) else {}
+            if (call is not None and _host_reported_tool_status(item) == TOOL_FAILED
+                    and (state.tool_recovery is None
+                         or call_id not in state.tool_recovery.seen_tool_ids)
+                    and reported_process_launch_rejection(function.get("name"), item.get("content"))):
+                process_launch_rejected = True
             if (debugger_pass and call is not None and effect == "MUTATION"
                     and function.get("name") not in {"create_goal", "update_goal"}
                     and (state.tool_recovery is None
@@ -18149,11 +18157,21 @@ class JackQwenKernel:
                 "The return alone does not establish whether project files changed. "
                 "If relevant, inspect the affected state without modifying it; do not "
                 "repeat a mutation or automatically undo possible effects.")))
+        # A successful sibling may reset the global failure streak, but does
+        # not erase a separately admitted process-launch rejection. Give one
+        # condition-specific notice per active stage without charging extra
+        # failures or weakening the existing mixed-batch rules.
+        process_advice_due = process_launch_rejected and not _stage_recovery_notice_seen(
+            history, state.stage_key, "_jack_internal_process_launch_advisory")
+        if process_advice_due:
+            operation_advice = " ".join(filter(None, (operation_advice, PROCESS_LAUNCH_REJECTION_ADVICE)))
         if operation_advice:
             notice = {
                 "role": "user",
                 "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
                            + _stage_recovery_advice(operation_advice, state.stage_key),
+                **({"_jack_internal_process_launch_advisory": state.stage_key}
+                   if process_advice_due else {}),
                 "_jack_internal_tool_validation_rejection": True,
                 **({"_jack_internal_failed_effect_advisory": state.stage_key}
                    if effect_advice_due else {}),
@@ -18183,9 +18201,12 @@ class JackQwenKernel:
                 _filesystem_recovery_advice(tracker, recovery_tools, recovery_choice, state.stage_key)
                 if new_failure and tracker.same_operation_failures in (1, 2) else ""
             )
-            advisory = _stage_recovery_advice(
-                filesystem_advice or tracker.advice(), state.stage_key
-            ) if new_failure else ""
+            recovery_advice = filesystem_advice or tracker.advice() if new_failure else ""
+            if (recovery_advice == PROCESS_LAUNCH_REJECTION_ADVICE
+                    and _stage_recovery_notice_seen(
+                        history, state.stage_key, "_jack_internal_process_launch_advisory")):
+                recovery_advice = ""
+            advisory = _stage_recovery_advice(recovery_advice, state.stage_key)
             if advisory:
                 notice = {
                     "role": "user",

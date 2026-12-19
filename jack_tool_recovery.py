@@ -19,6 +19,15 @@ HARD_ATTEMPTS = 25
 POLICY_REPEAT_LIMIT = 3
 _OPERATION_OBSERVATION_LIMIT = 64
 
+PROCESS_LAUNCH_REJECTION_ADVICE = (
+    "The executor reported that native process creation was rejected. "
+    "Do not repeat the same invocation unchanged or use terminal input "
+    "for a process that was not established. Use another advertised "
+    "authorized capability only if it satisfies the task without "
+    "bypassing a denied operation. Otherwise report the executor "
+    "limitation and preserve completed evidence."
+)
+
 
 def operation_key(call: Any) -> str:
     if not isinstance(call, dict):
@@ -285,14 +294,7 @@ class ToolRecoveryState:
             last = self.events[-1]
             if (last["operation"].split(":", 1)[0] == "exec_command"
                     and last["error"] == PROCESS_LAUNCH_REJECTION):
-                return (
-                    "The executor reported that native process creation was rejected. "
-                    "Do not repeat the same invocation unchanged or use terminal input "
-                    "for a process that was not established. Use another advertised "
-                    "authorized capability only if it satisfies the task without "
-                    "bypassing a denied operation. Otherwise report the executor "
-                    "limitation and preserve completed evidence."
-                )
+                return PROCESS_LAUNCH_REJECTION_ADVICE
         if self.native_edit_advisory_due:
             return (
                 "Two native edit calls reported exact-text matching failures on the same target. "
