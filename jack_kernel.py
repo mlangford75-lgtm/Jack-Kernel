@@ -18001,19 +18001,30 @@ class JackQwenKernel:
                 (m for m in tool_messages if m["tool_call_id"] in expected),
                 key=lambda m: m["tool_call_id"],
             ))
-            # Classify only the exact returned error of a bound, released call.
-            # Apply the same deterministic projection on transport retries.
+            # Normalize only recognized executor reports of a bound, released
+            # call. Explicit structured outcomes retain precedence. Apply
+            # the same deterministic projection on transport retries.
             admitted_calls = {
                 call.get("id"): call
                 for entry in state.history if isinstance(entry, dict)
                 for call in (entry.get("tool_calls") or []) if isinstance(call, dict)
                 and call.get("id") in expected
             }
+            from jack_tool_outcomes import reported_completed_command_outcome
             for item in matched_messages:
-                if (item.get("_jack_tool_outcome", TOOL_UNKNOWN) == TOOL_UNKNOWN
-                        and _known_legacy_tool_failure(
-                            admitted_calls.get(item["tool_call_id"]), item.get("content"))):
-                    item["_jack_tool_outcome"] = TOOL_FAILED
+                if item.get("_jack_tool_outcome", TOOL_UNKNOWN) != TOOL_UNKNOWN:
+                    continue
+                call = admitted_calls.get(item["tool_call_id"])
+                function = call.get("function") if isinstance(call, dict) else None
+                outcome = reported_completed_command_outcome(
+                    function.get("name") if isinstance(function, dict) else None,
+                    item.get("content"))
+                if outcome == TOOL_UNKNOWN and _known_legacy_tool_failure(
+                        call, item.get("content")):
+                    outcome = TOOL_FAILED
+                if outcome != TOOL_UNKNOWN:
+                    item["_jack_tool_outcome"] = outcome
+                if outcome == TOOL_FAILED:
                     item["_jack_internal_tool_failed"] = True
                     item["_jack_failure_carry_hops"] = 1
             if state.accepted_tool_results is None:

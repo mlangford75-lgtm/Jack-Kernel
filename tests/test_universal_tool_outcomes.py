@@ -487,3 +487,89 @@ def test_executor_metadata_does_not_hide_repeated_bound_evidence(monkeypatch, tm
     assert "repeatedly returned the same evidence" in observe(
         tracker, SOFT_ATTEMPTS, status=UNKNOWN, name=managed,
         content='Wall time: 1 seconds\nOutput:\n{"text":"same"}')
+
+
+
+def test_bound_command_exit_status_uses_shared_recovery_contract(monkeypatch, tmp_path):
+    import time
+    from test_agentic_coder_planner_executor import load
+    from jack_responses_compat import _messages
+    from jack_tool_outcomes import reported_completed_command_outcome
+    from jack_tool_recovery import HARD_ATTEMPTS
+
+    k = load(monkeypatch, tmp_path, reasoning_level="off")
+    k._bind_runtime_path_policy()
+
+    def envelope(index, code, output):
+        return (f"Chunk ID: {index:06x}\nWall time: 0.{index} seconds\n"
+                f"Process exited with code {code}\nOriginal token count: 4\n"
+                f"Output:\n{output}")
+
+    good = envelope(1, 0, "Error: ordinary command output\n")
+    bad = envelope(2, 1, "Access is denied.\n")
+    running = good.replace("Process exited with code 0", "Process running with session ID 42")
+    assert reported_completed_command_outcome("exec_command", good) == SUCCESS
+    assert reported_completed_command_outcome("exec_command", bad) == FAILED
+    assert reported_completed_command_outcome("exec_command", envelope(1, -9, "")) == FAILED
+    assert reported_completed_command_outcome("exec_command", running) == UNKNOWN
+    assert reported_completed_command_outcome("exec_command", "Quoted:\n" + bad) == UNKNOWN
+    assert reported_completed_command_outcome("read", bad) == UNKNOWN
+    assert reported_tool_outcome({"content": bad}) == UNKNOWN
+
+    async def accepted(index, tracker, content, expected, *, name="exec_command",
+                       signals=None):
+        call_id = "completed-command-" + str(index)
+        call = {"id": call_id, "type": "function", "function": {
+            "name": name, "arguments": '{"cmd":"example"}'}}
+        state = k.PendingToolResume(
+            resume_id="completed-command-resume-" + str(index), stage_key="thesis",
+            history=[{"role": "user", "content": "Complete the task"},
+                     {"role": "assistant", "content": "", "tool_calls": [call],
+                      "_jack_internal_tool_exchange": True}],
+            secondary_system="", usage={}, tools=None, tool_choice="auto",
+            expected_tool_call_ids=(call_id,), created_at=time.time(),
+            tool_recovery=tracker,
+        )
+        k.KERNEL._pending_authority.register(state)
+        k.KERNEL._pending_tool_resumes[call_id] = state
+        try:
+            projected = _messages({"input": [{
+                "type": "function_call_output", "call_id": call_id, "output": content,
+                **(signals or {}),
+            }]})
+            selected = await k.KERNEL._consume_pending_tool_resume(projected)
+            result = selected[1][0]
+            assert result["content"] == content
+            assert result.get("_jack_tool_outcome", UNKNOWN) == expected
+            assert bool(result.get("_jack_internal_tool_failed")) == (expected == FAILED)
+            if expected == FAILED and tracker.consecutive_failures == HARD_ATTEMPTS - 1:
+                import pytest
+                with pytest.raises(k.ToolRecoveryExhausted) as err:
+                    k.JackQwenKernel._pending_tool_resume_history(*selected)
+                assert err.value.state.consecutive_failures == HARD_ATTEMPTS
+                assert any(item.get("content") == content for item in err.value.history)
+                return err.value.state
+            history = k.JackQwenKernel._pending_tool_resume_history(*selected)
+            assert any(item.get("content") == content for item in history)
+            return k._TOOL_RECOVERY_STATE.get()
+        finally:
+            await k.KERNEL._retire_pending_tool_resume(state)
+
+    async def run():
+        tracker = k.ToolRecoveryState()
+        for i in range(1, HARD_ATTEMPTS + 1):
+            tracker = await accepted(i, tracker, envelope(i, 1, "Access is denied.\n"), FAILED)
+            assert tracker.consecutive_failures == i
+        assert tracker.exhausted
+
+        tracker = await accepted(100, k.ToolRecoveryState(), good, SUCCESS)
+        assert tracker.successful_calls and not tracker.exhausted
+        tracker = await accepted(101, k.ToolRecoveryState(), running, UNKNOWN)
+        assert not tracker.successful_calls and not tracker.consecutive_failures
+        await accepted(102, k.ToolRecoveryState(), bad, UNKNOWN, name="read")
+        # Explicit executor status is authoritative even if the content is a
+        # contradictory or quoted report. Do not override structured outcomes.
+        await accepted(103, k.ToolRecoveryState(), good, FAILED, signals={"is_error": True})
+        await accepted(104, k.ToolRecoveryState(), bad, SUCCESS, signals={"success": True})
+
+    asyncio.run(run())
