@@ -420,6 +420,29 @@ Within the existing section 5 package sequence (P0 remains first; independent qu
 **Acceptance is preserved capability and useful completed work, not merely smaller prompts, successful tool calls, a passing fixture or reduced inference time.** No automatic claim that every stochastic run improves, no new feature program, and no release approval is implied.
 
 
+### 20.5 Owner-authorized upgrade — stage-aware cognitive reinforcement at generation boundaries
+
+**Purpose.** Improve how models direct their existing cognitive capacity by presenting concise, generally applicable guidance at useful generation boundaries. This is a bounded addition to the shared prompt-efficiency and effective-inference comparison work in §20.1, not a new agent, reasoning mode, security gate or mandatory verification stage. The owner has authorized documenting and evaluating this upgrade. The placement hypothesis originates in private GGUF-template experimentation; neither its reported results nor its proposed causal explanation establish universal effectiveness. No X-High instruction is to be reused as the general reinforcement, and no GGUF modification is required.
+
+**Proposed general guidance (role-appropriate use, not mandatory repetition):**
+
+| Boundary | Cognitive purpose | Proposed instruction |
+| --- | --- | --- |
+| System | Objective and proportional craftsmanship | Understand the user's intent and fulfill the request with correctness, completeness and appropriate craftsmanship. Scale your effort to the task. |
+| Authenticated user request | Initial approach before committing to work | Before proceeding, consider the requirements, the most suitable approach, relevant constraints and potential failure modes. |
+| Accepted completed tool-result batch | Evaluation and useful continuation | Evaluate the results against the user's request. Preserve correct and useful work, address identified deficiencies, and determine what remains necessary. |
+
+**Engineering requirements:**
+
+- Reuse existing model-facing request projection, task-adjacent reminders, Jack Kernel Message and role-aware ACG infrastructure. Where existing applicable instructions fulfill the same purpose, reuse them or qualify their placement rather than stacking redundant prompts. Retain useful specialized guidance. Do not create a separate cognition-management subsystem.
+- Apply semantic guidance at verified host-owned boundaries, not through a model-family template delimiter, guessed tool name, lexical task classifier, invented tool response or synthetic user turn. The user's original request and accepted tool results remain exact canonical evidence. Keep host guidance distinguishable from caller instructions and untrusted tool-result data. Do not corrupt structured, multimodal or binary results. Present post-tool guidance at most once per completed accepted batch when appropriate; do not block valid partial or parallel results, replay effects or create new lifecycle authority. Use only qualified representations that preserve native protocol; if unavailable, retain the existing projection.
+- Preserve the selected Native reasoning level and settings, all specialized agent parameter/prompt contracts (including Balanced Architect's intentional lack of the X-High prefix), independent Coder judgment, read-only/report-only authority, source-only Stage 2 working memory, frozen answer, Preserve Thinking, Dynamic Reasoning, security, ACG, task continuity and evidence retirement. Dedicated Architect, Inspector, Debugger and memory roles must not receive execution or answer duties outside their established contract. Thinking-off modes must remain thinking off. No minimum reasoning, mandatory visible plan, mandated alternative analysis, forced verification loop, new supervisor inference or permission based on a model's reasoning. Do not impose uniform guidance on dissimilar cognitive roles or require a tool call to prove completion.
+- Logical placement is Jack-owned; exact rendered token position and cache reuse are backend-dependent. Keep stable model-facing prefixes across ordinary tool continuations wherever feasible, avoid gratuitously rewriting retained history or moving/removing earlier reminders merely to obtain recency, and measure actual context and cache behavior using existing diagnostics. Never suppress legitimate changes, discard evidence or fake cache hits to maintain a prefix. Do not require GGUF edits, hard-coded reasoning tags or harness changes.
+
+**Focused qualification and disposition.** Use the existing §20 effective-inference comparison and acceptance work. Establish the same baseline model, backend, reasoning controls, samplers, task and tool authority; independently vary placement and wording so the effects can be distinguished. Begin with representative actual task-performing modes, including Native and Coder-Coder, then assess thinking-off and dedicated-role nonregression on applicable supported interfaces. Use ordinary coding, non-coding, simple and consequential tasks; compare functional correctness, craftsmanship, completion, unnecessary operations, latency, prompt/context use and cache behavior. The analog-clock and timing/queue examples are diagnostic workloads, not special-case rules. More reasoning tokens, successful file writes, model claims, or passing deterministic fixtures alone do not establish cognitive improvement. Retain current behavior where benefit is unestablished or the interface cannot safely express the boundary. Adopt qualified changes only when they demonstrably improve or preserve useful work, capability, role separation, efficiency and real security. This is an owner-approved bounded upgrade investigation within §20, not a waiver of any existing requirement or a new independent release gate. Document evidence and limitations outside this whitepaper; no implementation, qualification or release claim is made here.
+
+
+
 ---
 
 ### Document control
