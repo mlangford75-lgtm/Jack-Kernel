@@ -1,6 +1,6 @@
 # Repository contributor instructions
 
-Before changing Jack, read [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) and the [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) relevant to the requested work. For the active Omni program, read [v1.6 — Focused Completion and Evidence-Driven Engineering](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.6.md) first, then its incorporated technical requirements for the work.
+Before changing Jack, read [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) and the [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) relevant to the requested work. For the active Omni program, read [v1.7 — Focused Completion and Universal Adaptive Tool Exposure](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md) first, then its incorporated technical requirements for the work.
 
 The Building Philosophy is permanent; do not delete or silently weaken it. Preserve useful work, enforce real security proportionately, remain universal across agents/models/harnesses/operating systems, and distinguish implementation from qualification. Do not modify upstream harnesses, invent constraints, change approved cognitive contracts or merge an experimental release without authorization.
 

@@ -131,7 +131,7 @@ Preferred inference endpoint: `http://127.0.0.1:8001/v1` · Virtual model: `jack
 
 ## Building philosophy and governing build documents
 
-**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including the active Omni v1.6 governing program and retained prior obligations. Completed plans move to the historical record after formal closure; they are not released-feature claims.
+**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including the active [Omni v1.7 governing program](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md), including the approved Universal Adaptive Tool Exposure requirement (implementation and qualification pending) and retained prior obligations. Completed plans move to the historical record after formal closure; they are not released-feature claims.
 
 ## Qualification and development
 
