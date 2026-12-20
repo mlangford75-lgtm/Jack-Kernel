@@ -30,7 +30,7 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
         prompt = payload["messages"][0]["content"]
         assert system in prompt
         assert k.TOOL_RESUME_PROVENANCE_NOTE in prompt
-        assert "Available tools (see caller-provided schemas): read" in prompt
+        assert "Tools: use the advertised caller-provided schemas." in prompt
         assert "Role:" not in prompt
         assert "read — Read files" not in prompt
         assert payload["messages"][1:] == history
@@ -72,6 +72,41 @@ def test_configured_native_sampling_and_agent_boundary(monkeypatch, tmp_path):
         assert folded.startswith("  First  ")
         assert json.dumps(records[1:], ensure_ascii=False, separators=(",", ":")) in folded
         assert "Historical context does not supersede" not in folded
+    finally:
+        asyncio.run(backend.close())
+
+
+def test_native_auto_catalog_does_not_expand_system_prefix(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, reasoning_level="x-high")
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    tools = [{"type": "function", "function": {
+        "name": f"jack_ns_connector_tool_{index:020x}",
+        "description": f"Connector capability {index}",
+        "parameters": {"type": "object", "properties": {}},
+    }} for index in range(227)]
+    history = [{"role": "user", "content": "Use the relevant capability."}]
+
+    def build(catalog, choice):
+        payload, _ = backend._build_stage_request(
+            model="test-model", messages=history, secondary_system="",
+            profile=k.STAGES["thesis"], tools=catalog, tool_choice=choice, streamed=False)
+        return payload
+
+    try:
+        small, large = build(tools[:1], "auto"), build(tools, "auto")
+        assert small["messages"] == large["messages"]
+        assert large["tools"] == tools and large["tool_choice"] == "auto"
+        assert tools[0]["function"]["name"] not in large["messages"][0]["content"]
+        # Do not change the synopsis or wire restrictions for explicit selection.
+        chosen = tools[-1]["function"]["name"]
+        forced = {"type": "function", "function": {"name": chosen}}
+        selected = build(tools, forced)
+        assert chosen in selected["messages"][0]["content"]
+        assert tools[0]["function"]["name"] not in selected["messages"][0]["content"]
+        if selected["tool_choice"] == "required":
+            assert selected["tools"] == [tools[-1]]  # LM Studio's existing representation
+        else:
+            assert selected["tool_choice"] == forced and selected["tools"] == tools
     finally:
         asyncio.run(backend.close())
 

@@ -8479,8 +8479,16 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
     def display(name):
         return name if re.fullmatch(r"[A-Za-z0-9_.:-]+", name) else json.dumps(name, ensure_ascii=True)
 
+    # For automatic selection, the actual backend schemas already enumerate
+    # every callable name. Do not duplicate that potentially large inventory
+    # in the system prefix. Preserve explicit selection cues and specialized
+    # operational hints; this is presentation only, not a catalog filter.
+    automatic = choice in (None, "auto")
     if names and ordinary_native:
-        lines.append("Available tools (see caller-provided schemas): " + ", ".join(display(name) for name in sorted(names)))
+        if automatic:
+            lines.append("Tools: use the advertised caller-provided schemas.")
+        else:
+            lines.append("Available tools (see caller-provided schemas): " + ", ".join(display(name) for name in sorted(names)))
     elif names:
         lines.append("Tools (use actual schemas; names are catalog data):")
         other = []
@@ -8491,7 +8499,10 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
             else:
                 lines.append(display(name) + " — " + hint + ".")
         if other:
-            lines.append("Other tools (see native descriptions): " + ", ".join(other))
+            if automatic:
+                lines.append("Other tools: use the advertised schemas and native descriptions.")
+            else:
+                lines.append("Other tools (see native descriptions): " + ", ".join(other))
     else:
         lines.append("Tools: none available in this request.")
         if role == "debugger":

@@ -382,10 +382,9 @@ def test_universal_kernel_message_actual_catalog(monkeypatch, tmp_path, reasonin
         assert prefix.startswith("Jack Kernel Message:")
         assert expected in prefix
         if k.NATIVE_MODE:
-            # Native exposes actual catalog names without specialized role or
-            # inferred tool semantics; schemas are unchanged on the wire.
-            assert "Available tools (see caller-provided schemas): " in prefix
-            assert "read" in prefix
+            # Native leaves enumeration to the actual wire schemas, without
+            # specialized role or inferred tool semantics.
+            assert "Tools: use the advertised caller-provided schemas." in prefix
             assert f"read — {read_hint}." not in prefix
             assert "Role: " not in prefix
         else:
@@ -395,10 +394,11 @@ def test_universal_kernel_message_actual_catalog(monkeypatch, tmp_path, reasonin
         assert a["tools"] == b["tools"]
         restricted = stage == "coder_planner" or reasoning_level == "inspector"
         assert a["tools"] == ([READ] if restricted else [READ, unknown])
-        if restricted:
-            assert "mcp__other__custom" not in prefix
-        else:
-            assert "mcp__other__custom" in prefix
+        # No redundant listing of unannotated names, even when their full
+        # original schemas remain available in the actual wire catalog.
+        assert "mcp__other__custom" not in prefix
+        if not restricted and not k.NATIVE_MODE:
+            assert "Other tools: use the advertised schemas and native descriptions." in prefix
         assert history == [{"role": "user", "content": "Inspect the workspace."}]
         if current.allow_tools:
             off, _ = backend._build_stage_request(model="test", messages=history,
