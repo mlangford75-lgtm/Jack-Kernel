@@ -8,13 +8,13 @@
 | Qualified Main production baseline | [124aea16](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/124aea16d6f2dada96d3bab217d54dadefb3ea17), agent corrections promoted December 16; all six automated workflows passed. Subsequent completion-plan updates are documentation-only. |
 | Integration milestone | [December 7 Codex tag](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/codex-cli-integration-validated-2026-12-07); scoped qualification, not a packaged release. |
 | Current runtime version | **v0.5.0-dev.1** — Main development checkpoint, not a packaged release. |
-| Development | [PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188), merged; Omni v1.6 remains active, v0.5 not packaged or finally qualified. |
+| Development | [PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188), merged; Omni v1.7 remains active, v0.5 not packaged or finally qualified. |
 
 Historical PR #187 evidence: the retained Windows suite passed **1,089 / 1,089** cases (61.16 seconds, two warnings; [CI evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48002152023)). Six specialized workflows passed: Pi bridge, native portability, Architect authority, combined security/privacy, executable integrity and connection contracts. Historical Audit 4 secured candidate workflow was skipped. PR #187 changed tests and CI, not production. The older 2,605/2,710 baseline is historical; reduced test count does not establish identical coverage or prove all historical defects were fixed.
 
 ## Development program
 
-The owner-approved [remaining completion sequence](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.6.md#approved-remaining-completion-sequence--december-17-2026) governs the work: P0 closure; cross-harness qualification in parallel where safe; Dynamic Reasoning/PCA/BCI and passive context observation; remaining Coder-Hybrid and Debugger lifecycle; dependency-proven retirement; final combined acceptance. Existing cognition is not to be redesigned absent a demonstrated material defect or mandatory missing behavior. Endless Context is separate from Omni; OPT-01 and CPU optimization remain deferred. This is a completion plan, not a qualification or release claim.
+The owner-approved [remaining completion sequence](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md#approved-remaining-completion-sequence--december-17-2026) governs the work: P0 closure; cross-harness qualification in parallel where safe, including the newly approved UATE requirements (implementation and live qualification pending); Dynamic Reasoning/PCA/BCI and passive context observation; remaining Coder-Hybrid and Debugger lifecycle; dependency-proven retirement; final combined acceptance. Existing cognition is not to be redesigned absent a demonstrated material defect or mandatory missing behavior. Endless Context is separate from Omni; OPT-01 and CPU optimization remain deferred. This is a completion plan, not a qualification or release claim.
 
 | Workstream | Objective |
 | --- | --- |
