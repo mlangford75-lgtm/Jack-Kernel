@@ -130,6 +130,8 @@ def _inspector_namespace_alias(namespace: Any, name: Any) -> Optional[str]:
 _TOOL_IDENTITY_FIELD = "_jack_responses_tool_identity"
 _RESPONSE_TOOL_KINDS = contextvars.ContextVar("jack_responses_tool_kinds", default=None)
 _NAMESPACE_KIND = "namespace_function:"
+_CLIENT_SEARCH_KIND = "client_tool_search"
+_CLIENT_SEARCH_NAME = "tool_search"
 
 
 def _generic_namespace_identity(namespace: Any, name: Any) -> Optional[Tuple[str, str]]:
@@ -212,15 +214,39 @@ def _tools(
     value: Any, *, workspace_locked: bool = False,
     managed_inspector: bool = False, diagnostics: Optional[Dict[str, int]] = None,
     allow_generic_namespaces: bool = True,
+    allow_client_tool_search: bool = True,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     if not isinstance(value, list):
         return [], {}
     out: List[Dict[str, Any]] = []
     kinds: Dict[str, str] = {}
+    native_search = allow_client_tool_search and any(
+        isinstance(tool, dict) and tool.get("type") == "tool_search"
+        and tool.get("execution") == "client" and isinstance(tool.get("parameters"), dict)
+        for tool in value)
     for tool in value:
         if not isinstance(tool, dict):
             continue
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
+        if typ == "tool_search":
+            if (native_search and tool.get("execution") == "client"
+                    and isinstance(tool.get("parameters"), dict)):
+                if _CLIENT_SEARCH_NAME in kinds:
+                    raise HTTPException(status_code=400, detail="Ambiguous Responses tool search identity")
+                out.append({"type": "function", "function": {
+                    "name": _CLIENT_SEARCH_NAME,
+                    "description": str(tool.get("description") or
+                                       "Search the client's deferred tools; use returned tools when needed."),
+                    "parameters": tool["parameters"],
+                }})
+                kinds[_CLIENT_SEARCH_NAME] = _CLIENT_SEARCH_KIND
+            elif diagnostics is not None:
+                diagnostics["tool_search_unsupported"] = diagnostics.get("tool_search_unsupported", 0) + 1
+            continue
+        if native_search and typ in ("function", "custom") and tool.get("defer_loading") is True:
+            continue
+        if native_search and name == _CLIENT_SEARCH_NAME:
+            raise HTTPException(status_code=400, detail="Ambiguous Responses tool search identity")
         if typ == "namespace":
             members = tool.get("tools")
             omitted = not isinstance(members, list) or not members or tool.get("defer_loading") is True
@@ -324,6 +350,139 @@ def _tools(
     return out, kinds
 
 
+def _search_result_content(item: Dict[str, Any]) -> str:
+    # Preserve the client's exact returned definitions in accepted tool evidence.
+    return json.dumps({key: item.get(key) for key in ("type", "execution", "status", "tools")},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _search_result_definitions(content: Any) -> list:
+    if not isinstance(content, str):
+        return []
+    try:
+        item = json.loads(content)
+    except (ValueError, TypeError, RecursionError):
+        return []
+    if (not isinstance(item, dict) or item.get("type") != "tool_search_output"
+            or item.get("execution") != "client" or item.get("status") != "completed"
+            or not isinstance(item.get("tools"), list)):
+        return []
+    return item["tools"]
+
+
+def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list,
+                           *, managed_inspector: bool = False,
+                           allow_generic_namespaces: bool = True) -> None:
+    """Load only explicit client-returned callable definitions, never a new grant.
+
+    A returned defer_loading flag marks the origin, not a request to defer again.
+    Keep already owned identities and schemas immutable, including collisions.
+    The ordinary stage and path authority checks still govern every invocation.
+    """
+    def direct_function(tool):
+        callers = tool.get("allowed_callers")
+        return (tool.get("type") == "function"
+                and isinstance(tool.get("name"), str) and bool(tool["name"])
+                and isinstance(tool.get("parameters"), dict)
+                and (callers is None or (isinstance(callers, list) and "direct" in callers)))
+
+    for raw in definitions:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("type") == "namespace":
+            members = raw.get("tools")
+            if not isinstance(members, list):
+                continue
+            # Project independently so one malformed or ambiguous member does
+            # not discard the valid siblings in the same search output.
+            candidates = [{**raw, "defer_loading": False,
+                           "tools": [{**member, "defer_loading": False}]}
+                          for member in members if isinstance(member, dict) and direct_function(member)]
+        elif direct_function(raw):
+            candidates = [{**raw, "defer_loading": False}]
+        else:
+            continue
+        for candidate in candidates:
+            projected, identities = _tools(
+                [candidate], managed_inspector=managed_inspector,
+                allow_generic_namespaces=allow_generic_namespaces, allow_client_tool_search=False)
+            for tool in projected:
+                name = tool["function"]["name"]
+                if name in kinds or name == _CLIENT_SEARCH_NAME:
+                    continue
+                tools.append(tool)
+                kinds[name] = identities[name]
+
+
+def _replayed_search_definitions(body: Dict[str, Any]) -> list:
+    """Explicit client declaration of loaded tools for a fresh request.
+
+    A search result must follow its matching client search call. Historical
+    replay is not accepted continuation authority; the kernel independently
+    owns any active checkpoint and ignores a replacement caller catalog.
+    """
+    definitions = []
+    pending = set()
+    for item in body.get("input") if isinstance(body.get("input"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        call_id = item.get("call_id")
+        if not isinstance(call_id, str) or not call_id:
+            continue
+        if (item.get("type") == "tool_search_call" and item.get("execution") == "client"
+                and isinstance(item.get("arguments"), dict)):
+            pending.add(call_id)
+        elif item.get("type") == "tool_search_output" and call_id in pending:
+            pending.remove(call_id)
+            definitions.extend(_search_result_definitions(_search_result_content(item)))
+    return definitions
+
+
+def resumed_tool_catalog(state: Any, *, managed_inspector: bool = False) -> Any:
+    """Derive a successor catalog solely from the sealed admitted search result.
+
+    No pending checkpoint is mutated. A fresh catalog becomes owned only via
+    the ordinary successor publication path. A retry derives the same catalog
+    from immutable accepted evidence, never from replacement caller schemas.
+    """
+    original = getattr(state, "tools", None)
+    if (not isinstance(original, list) or getattr(state, "tool_choice", None) not in (None, "auto")
+            or not any(isinstance(tool, dict) and tool.get(_TOOL_IDENTITY_FIELD) == _CLIENT_SEARCH_KIND
+                       for tool in original)):
+        return original
+    accepted = getattr(state, "accepted_tool_results", None)
+    if not accepted:
+        return original
+    search_ids = {
+        call.get("id") for item in state.history if isinstance(item, dict)
+        for call in item.get("tool_calls") or [] if isinstance(call, dict)
+        and isinstance(call.get("function"), dict)
+        and call["function"].get("name") == _CLIENT_SEARCH_NAME
+        and call.get("id") in state.expected_tool_call_ids
+    }
+    kinds = {tool["function"]["name"]: tool.get(_TOOL_IDENTITY_FIELD, "function")
+             for tool in original if isinstance(tool, dict)
+             and isinstance(tool.get("function"), dict)
+             and isinstance(tool["function"].get("name"), str)}
+    tools = list(original)
+    for result in accepted:
+        if (not isinstance(result, dict) or result.get("tool_call_id") not in search_ids
+                or result.get("_jack_internal_tool_failed") is True
+                or result.get("_jack_tool_outcome") == TOOL_FAILED):
+            continue
+        before = len(tools)
+        _load_discovered_tools(tools, kinds, _search_result_definitions(result.get("content")),
+                               managed_inspector=managed_inspector)
+        # Seal only the new adapter-owned identities; never rewrite the predecessor.
+        for index in range(before, len(tools)):
+            tool = tools[index]
+            tools[index] = {**tool, _TOOL_IDENTITY_FIELD: kinds[tool["function"]["name"]]}
+    if len(tools) == len(original):
+        return original
+    restore_tool_catalog(tools)
+    return tools
+
+
 def _messages(
     body: Dict[str, Any], *, diagnostics: Optional[Dict[str, int]] = None,
     managed_inspector: bool = False,
@@ -364,6 +523,24 @@ def _messages(
             if role not in {"user", "assistant", "system", "developer", "tool"}:
                 role = "user"
             out.append({"role": role, "content": _message_content(item.get("content"))})
+        elif typ == "tool_search_call" and item.get("execution") == "client":
+            call_id = item.get("call_id")
+            args = item.get("arguments")
+            if isinstance(call_id, str) and call_id and isinstance(args, dict):
+                pending.append({"id": call_id, "type": "function", "function": {
+                    "name": _CLIENT_SEARCH_NAME,
+                    "arguments": json.dumps(args, ensure_ascii=False, separators=(",", ":"))}})
+            else:
+                note("unsupported_history_item")
+        elif typ == "tool_search_output" and item.get("execution") == "client":
+            flush()
+            call_id = item.get("call_id")
+            result = {"role": "tool", "content": _search_result_content(item)}
+            if isinstance(call_id, str) and call_id.strip():
+                result["tool_call_id"] = call_id
+            else:
+                note("unlinked_tool_output")
+            out.append(result)
         elif typ in {"function_call", "custom_tool_call"}:
             call_id = str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}")
             name = str(item.get("name") or "")
@@ -427,10 +604,16 @@ def _chat_body(
     workspace_locked: bool = False,
     managed_inspector: bool = False,
     allow_generic_namespaces: bool = True,
+    allow_client_tool_search: bool = True,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
     tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked,
                           managed_inspector=managed_inspector, diagnostics=diagnostics,
-                          allow_generic_namespaces=allow_generic_namespaces)
+                          allow_generic_namespaces=allow_generic_namespaces,
+                          allow_client_tool_search=allow_client_tool_search)
+    if kinds.get(_CLIENT_SEARCH_NAME) == _CLIENT_SEARCH_KIND:
+        _load_discovered_tools(tools, kinds, _replayed_search_definitions(body),
+                               managed_inspector=managed_inspector,
+                               allow_generic_namespaces=allow_generic_namespaces)
     if managed_inspector and diagnostics is not None:
         if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
             diagnostics["inspector_catalog_missing"] = 1
@@ -542,6 +725,15 @@ def _tool_item(call: Dict[str, Any], kinds: Dict[str, str]) -> Dict[str, Any]:
     name, args = str(fn.get("name") or ""), fn.get("arguments", "{}")
     args = tool_argument_text(args)
     call_id = str(call.get("id") or f"call_{uuid.uuid4().hex}")
+    if kinds.get(name) == _CLIENT_SEARCH_KIND:
+        try:
+            parsed = json.loads(args)
+        except (ValueError, TypeError, RecursionError):
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise HTTPException(status_code=502, detail="Invalid Responses tool search arguments")
+        return {"id": f"ts_{uuid.uuid4().hex}", "type": "tool_search_call",
+                "call_id": call_id, "execution": "client", "arguments": parsed, "status": "completed"}
     if kinds.get(name) == "custom":
         raw = args
         try:
@@ -878,6 +1070,7 @@ def register(jk: Any) -> None:
             managed_inspector=bool(getattr(jk, "_inspector_local_mcp_enabled", lambda: False)()),
             # The report-only Debugger's existing tool exposure is unchanged.
             allow_generic_namespaces=not bool(getattr(jk, "CODE_DEBUGGING_MODE", False)),
+            allow_client_tool_search=bool(getattr(jk, "_responses_client_tool_search_supported", lambda: False)()),
         )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.

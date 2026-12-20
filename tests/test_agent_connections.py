@@ -574,6 +574,13 @@ def test_codex_catalog_derives_local_identity_and_direct_tools():
     assert entry["supports_reasoning_summary_parameter"] is True
     assert entry["experimental_supported_tools"] == []
     assert not entry["supports_search_tool"]
+    from dataclasses import replace
+    capable = replace(runtime, responses_client_tool_search=True)
+    deferred = connections._codex_local_catalog({"models": [template]}, capable)
+    assert deferred["models"][0]["supports_search_tool"] is True
+    direct_only = connections._codex_local_catalog(
+        {"models": [dict(template, supports_search_tool=False)]}, capable)
+    assert direct_only["models"][0]["supports_search_tool"] is False
     assert "upgrade" not in entry
     assert template["slug"] == "cloud-model"
     assert connections._codex_local_catalog(

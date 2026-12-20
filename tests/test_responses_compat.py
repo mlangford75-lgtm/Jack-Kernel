@@ -749,3 +749,71 @@ def test_generic_namespace_collision_is_not_ambiguous_native_authority(reverse):
         tools.reverse()
     with pytest.raises(HTTPException, match="Ambiguous Responses namespace tool identity"):
         compat._chat_body({"tools": tools})
+
+
+def test_client_tool_search_roundtrip_loads_only_discovered_schemas():
+    schema = {"type": "object", "properties": {"query": {"type": "string"}},
+              "required": ["query"]}
+    search = {"type": "tool_search", "execution": "client", "description": "Discover",
+              "parameters": schema}
+    direct = {"type": "function", "name": "read", "parameters": schema}
+    deferred = {"type": "function", "name": "later", "parameters": schema, "defer_loading": True}
+    body = {"input": "Task", "tools": [search, direct, deferred]}
+    chat, kinds = compat._chat_body(body)
+    assert [x["function"]["name"] for x in chat["tools"]] == ["tool_search", "read"]
+    call = {"id": "search-1", "function": {"name": "tool_search", "arguments": '{"query":"calendar"}'}}
+    wire = compat._tool_item(call, kinds)
+    assert wire["type"] == "tool_search_call" and wire["execution"] == "client"
+    assert wire["call_id"] == "search-1" and wire["arguments"] == {"query": "calendar"}
+    definition = {"type": "namespace", "name": "mcp__calendar", "tools": [
+        {"type": "function", "name": "list_events", "parameters": schema, "defer_loading": True}]}
+    result = {"type": "tool_search_output", "execution": "client", "status": "completed",
+              "call_id": "search-1", "tools": [definition, deferred]}
+    replay, replay_kinds = compat._chat_body({**body, "input": [
+        {"role": "user", "content": "Task"}, wire, result]})
+    alias, kind = compat._generic_namespace_identity("mcp__calendar", "list_events")
+    assert [x["function"]["name"] for x in replay["tools"]] == ["tool_search", "read", alias, "later"]
+    assert replay_kinds[alias] == kind
+    assert replay["messages"][1]["tool_calls"][0]["function"] == call["function"]
+    assert replay["messages"][2]["tool_call_id"] == "search-1"
+    assert compat._tool_item({"id": "next", "function": {"name": alias, "arguments": '{"query":"x"}'}},
+                             replay_kinds)["namespace"] == "mcp__calendar"
+    assert definition["tools"][0]["defer_loading"] is True
+    unbound, _ = compat._chat_body({**body, "input": [result, {"role": "user", "content": "new"}]})
+    assert [x["function"]["name"] for x in unbound["tools"]] == ["tool_search", "read"]
+    unsupported, _ = compat._chat_body(body, allow_client_tool_search=False)
+    assert "tool_search" not in [x["function"]["name"] for x in unsupported["tools"]]
+
+
+def test_client_search_resume_uses_only_owned_accepted_results_and_keeps_predecessor():
+    from types import SimpleNamespace
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
+    chat, kinds = compat._chat_body({"input": "Task", "tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema},
+        {"type": "function", "name": "read", "parameters": schema}]})
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        original = compat.bind_tool_catalog(chat["tools"])
+        call = {"id": "search-1", "function": {"name": "tool_search", "arguments": '{"query":"calendar"}'}}
+        discovered = {"type": "function", "name": "calendar", "parameters": schema, "defer_loading": True}
+        result = {"type": "tool_search_output", "execution": "client", "status": "completed",
+                  "tools": [discovered, {"type": "function", "name": "read", "parameters": {}}]}
+        accepted = {"tool_call_id": "search-1", "content": compat._search_result_content(result)}
+        state = SimpleNamespace(tools=original, tool_choice="auto",
+            expected_tool_call_ids=("search-1",), history=[{"tool_calls": [call]}],
+            accepted_tool_results=(accepted,))
+        expanded = compat.resumed_tool_catalog(state)
+        assert len(original) == 2 and len(expanded) == 3
+        assert expanded[:2] == original
+        assert expanded[2]["function"]["name"] == "calendar"
+        assert kinds["calendar"] == "function"
+        assert compat.resumed_tool_catalog(state) == expanded
+        state.tool_choice = "required"
+        assert compat.resumed_tool_catalog(state) is original
+        state.tool_choice = "auto"
+        state.accepted_tool_results = ({**accepted, "tool_call_id": "other"},)
+        assert compat.resumed_tool_catalog(state) is original
+        state.accepted_tool_results = ({**accepted, "_jack_internal_tool_failed": True},)
+        assert compat.resumed_tool_catalog(state) is original
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)

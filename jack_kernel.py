@@ -18238,7 +18238,9 @@ class JackQwenKernel:
                      or item.get("tool_call_id") not in state.tool_recovery.seen_tool_ids)
                 for item in tool_messages
             )
-            recovery_tools, recovery_choice = state.tools, state.tool_choice
+            from jack_responses_compat import resumed_tool_catalog
+        recovery_tools = resumed_tool_catalog(state, managed_inspector=_inspector_local_mcp_enabled())
+        recovery_choice = state.tool_choice
             is_planner = AGENTIC_CODER_MODE and state.stage_key == "coder_planner"
             if is_planner:
                 recovery_tools = (_coder_planner_tools_for_attempt(history, state.tools)
@@ -18754,6 +18756,8 @@ class JackQwenKernel:
         state: PendingToolResume,
         tool_messages: List[Dict[str, Any]],
     ) -> KernelResult | PreparedCommit:
+        from jack_responses_compat import resumed_tool_catalog
+        resumed_tools = resumed_tool_catalog(state, managed_inspector=_inspector_local_mcp_enabled())
         if ULTRA_MODE:
             allowed = {"extended_synthesis"}
         elif AGENTIC_MODE:
@@ -18815,7 +18819,7 @@ class JackQwenKernel:
                     run=debugging_run,
                     secondary_system=state.secondary_system,
                     usage=usage,
-                    tools=state.tools,
+                    tools=resumed_tools,
                     tool_choice=state.tool_choice,
                     start_pass=debugging_pass_number + 1,
                 )
@@ -18828,7 +18832,7 @@ class JackQwenKernel:
                     state.secondary_system,
                     stage_key,
                     usage,
-                    tools=state.tools,
+                    tools=resumed_tools,
                     tool_choice=state.tool_choice,
                     append=False,
                     same_stage_resume=True,
@@ -18838,7 +18842,7 @@ class JackQwenKernel:
             except GenerationBudgetExceeded as exc:
                 if await self._begin_coder_extension(history, exc, state):
                     return await self._coder_plan_then_execute_nonstream(
-                        history, state.secondary_system, usage, state.tools, state.tool_choice)
+                        history, state.secondary_system, usage, resumed_tools, state.tool_choice)
                 raise
             if self._tool_interrupt(stage, usage):
                 successor = await self._register_stage_tool_resume(
@@ -18846,7 +18850,7 @@ class JackQwenKernel:
                     history=history,
                     secondary_system=state.secondary_system,
                     usage=usage,
-                    tools=state.tools,
+                    tools=resumed_tools,
                     tool_choice=state.tool_choice,
                     data=stage,
                     debugging_run_id=(debugging_run.run_id if debugging_run is not None else None),
@@ -18866,7 +18870,7 @@ class JackQwenKernel:
                 state, retain_incomplete=not _one_shot_max_enabled())
             return await self._coder_finish_after_planner_nonstream(
                 history, state.secondary_system, usage,
-                state.tools, state.tool_choice,
+                resumed_tools, state.tool_choice,
             )
 
         if CODE_DEBUGGING_MODE:
@@ -18883,7 +18887,7 @@ class JackQwenKernel:
                     history=history,
                     secondary_system=state.secondary_system,
                     usage=usage,
-                    tools=state.tools,
+                    tools=resumed_tools,
                     tool_choice=state.tool_choice,
                     data=stage,
                     question=question,
@@ -18901,7 +18905,7 @@ class JackQwenKernel:
                 run=debugging_run,
                 secondary_system=state.secondary_system,
                 usage=usage,
-                tools=state.tools,
+                tools=resumed_tools,
                 tool_choice=state.tool_choice,
                 start_pass=pass_number + 1,
             )
@@ -18914,7 +18918,7 @@ class JackQwenKernel:
                 history=history,
                 secondary_system=state.secondary_system,
                 usage=usage,
-                tools=state.tools,
+                tools=resumed_tools,
                 tool_choice=state.tool_choice,
                 stage=stage,
             )
@@ -18958,7 +18962,7 @@ class JackQwenKernel:
                     state.secondary_system,
                     "extended_reflection",
                     usage,
-                    tools=state.tools if AGENTIC_CACHE_APPEND_EXPERIMENT else None,
+                    tools=resumed_tools if AGENTIC_CACHE_APPEND_EXPERIMENT else None,
                     tool_choice=state.tool_choice if AGENTIC_CACHE_APPEND_EXPERIMENT else None,
                     append=False,
                 )
@@ -18997,14 +19001,14 @@ class JackQwenKernel:
             _ultra_begin_review(history, stage)
             stage = await self._run_stage(
                 history, state.secondary_system, "thesis", usage,
-                tools=state.tools, tool_choice=state.tool_choice,
+                tools=resumed_tools, tool_choice=state.tool_choice,
                 append=False, same_stage_resume=True,
             )
             if self._tool_interrupt(stage, usage):
                 successor = await self._register_stage_tool_resume(
                     stage_key="thesis", history=history,
                     secondary_system=state.secondary_system, usage=usage,
-                    tools=state.tools, tool_choice=state.tool_choice,
+                    tools=resumed_tools, tool_choice=state.tool_choice,
                     data=stage,
                 )
                 await self._retire_pending_tool_resume(state)
@@ -20547,7 +20551,8 @@ class JackQwenKernel:
                     _AGENTIC_ACTIVE_TURN.set(record.turn_id)
                     if scope is not None:
                         scope["stage1_frozen"] = True
-                tools = state.tools
+                from jack_responses_compat import resumed_tool_catalog
+                tools = resumed_tool_catalog(state, managed_inspector=_inspector_local_mcp_enabled())
                 tool_choice = state.tool_choice
                 usage = dict(state.frozen_stage1_usage if state.frozen_stage1_usage is not None else state.usage)
                 if CODE_DEBUGGING_MODE:
@@ -22995,6 +23000,14 @@ def completion_envelope(result: KernelResult) -> Dict[str, Any]:
     }
 
 
+def _responses_client_tool_search_supported() -> bool:
+    # Client-side discovery uses the ordinary pending-tool successor path.
+    # Keep dedicated managed-inspection and distinct report/research flows on
+    # their existing direct contract until native discovery is qualified there.
+    return bool((NATIVE_MODE or AGENTIC_MODE) and not _managed_inspection_mode()
+                and not CODE_DEBUGGING_MODE and not DEEP_REASONING_MODE and not ULTRA_MODE)
+
+
 def _runtime_identity_details() -> Dict[str, Any]:
     if DEEP_REASONING_MODE:
         mode = "deep-reasoning"
@@ -23085,6 +23098,7 @@ def _runtime_identity_details() -> Dict[str, Any]:
         "stage_controls": stage_controls,
         "coder_planner_profile": CFG.coder_planner_profile if AGENTIC_CODER_MODE else None,
         "inspector_local_mcp": _inspector_local_mcp_enabled(),
+        "responses_client_tool_search": _responses_client_tool_search_supported(),
         "historical_evidence_replay_recall": _k8_recall_supported(),
         "inspector_local_mcp_status": (
             "available" if _inspector_local_mcp_enabled() else

@@ -39,6 +39,7 @@ class LocalRuntime:
     context_window: int | None = None
     reasoning_profile: str | None = None
     inspector_mcp: bool = False
+    responses_client_tool_search: bool = False
 
 
 def _registered_codex_executable() -> str | None:
@@ -212,7 +213,8 @@ def verify_runtime(manifest: Mapping[str, Any], token: str) -> LocalRuntime:
     profile = details.get("reasoning_profile") if isinstance(details, dict) else None
     return LocalRuntime(runtime_id, lane_id, host, port, model, context,
                         profile if isinstance(profile, str) else None,
-                        isinstance(details, dict) and details.get("inspector_local_mcp") is True)
+                        isinstance(details, dict) and details.get("inspector_local_mcp") is True,
+                        isinstance(details, dict) and details.get("responses_client_tool_search") is True)
 
 
 def _pi_environment(token: str) -> dict[str, str]:
@@ -409,7 +411,12 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
     models = bundled.get("models") if isinstance(bundled, dict) else None
     if not isinstance(models, list):
         return None
-    for item in models:
+    # Prefer an installed direct-tool template with search support when Jack
+    # has the corresponding runtime capability; otherwise retain direct tools.
+    candidates = sorted(models, key=lambda item: not (
+        runtime.responses_client_tool_search and isinstance(item, dict)
+        and item.get("supports_search_tool") is True))
+    for item in candidates:
         if (not isinstance(item, dict)
                 or item.get("tool_mode") is not None
                 or item.get("shell_type") != "unified_exec"
@@ -434,7 +441,10 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
             # Jack supplies reasoning telemetry; any requested summary/effort
             # is ignored by the Responses-to-Chat authority boundary.
             "supports_reasoning_summary_parameter": True,
-            "supports_search_tool": False,
+            # Advertise the gateway's actual client-search bridge only when the
+            # installed harness has a matching direct-tool search profile.
+            "supports_search_tool": (runtime.responses_client_tool_search
+                                     and item.get("supports_search_tool") is True),
             "truncation_policy": truncation,
             "experimental_supported_tools": [],
             "context_window": runtime.context_window,
