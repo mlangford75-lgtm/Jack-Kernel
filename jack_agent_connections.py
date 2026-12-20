@@ -373,6 +373,10 @@ def _codex_overrides(runtime: LocalRuntime, provider: str, token: str,
         "model_provider=" + quoted(provider),
         "model=" + quoted(runtime.model),
         "model_providers." + provider + "={" + ", ".join(fields) + "}",
+        # A remembered TUI host preference can otherwise select Codex Cloud
+        # even with a local provider override. Keep this Jack-owned connection
+        # local; do not edit the user's saved host preferences or global config.
+        "features.tui_multi_backend=false",
         # Presentation only: Jack remains the sole reasoning authority.
         "hide_agent_reasoning=false",
         "show_raw_agent_reasoning=true",

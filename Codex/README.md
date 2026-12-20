@@ -25,7 +25,12 @@ overrides. It uses HTTP SSE, not WebSockets. The interactive launch preserves
 web and plugin settings; provider-hosted features still depend on actual local
 Responses compatibility. The reported context window is passed when known; this is
 not dynamic context synchronization. No automatic cloud/provider fallback is
-configured. Codex receives only the selected Jack API token from Jack, via a
+configured. The Jack-launched CLI also sets the session-only
+`features.tui_multi_backend=false` override: Codex versions that remember a
+preferred conversation host must not replace the selected local Jack connection
+with Codex Cloud. This disables the TUI's alternate conversation-host selection
+for this launch, not the user's normal Codex configuration, native tools, MCP,
+web access or independent Cloud sessions. Codex receives only the selected Jack API token from Jack, via a
 provider environment key, not argv or a settings file. Stock native sandbox
 and approval mechanisms are not disabled or bypassed.
 

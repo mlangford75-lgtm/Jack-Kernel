@@ -277,7 +277,7 @@ def test_codex_launch_preserves_user_configuration_and_pins_provider(monkeypatch
         assert config["show_raw_agent_reasoning"] is True
         assert "model_reasoning_effort" not in config
         assert "web_search" not in config
-        assert "features" not in config
+        assert config["features"] == {"tui_multi_backend": False}
         assert "windows" not in config
         assert config["shell_environment_policy"]["set"]["JACK_CODEX_API_TOKEN"] == ""
         assert "approval_policy" not in config
@@ -841,7 +841,8 @@ def test_codex_inspector_preserves_native_permissions_and_web_mcp():
     args = connections._codex_overrides(runtime, "jack_test", "test-token", isolated=False)
     config = tomllib.loads("\n".join(args[1::2]))
     assert "sandbox_mode" not in config and "approval_policy" not in config
-    assert "web_search" not in config and "features" not in config
+    assert "web_search" not in config
+    assert config["features"] == {"tui_multi_backend": False}
     assert "mcp_servers" not in config
     assert config["shell_environment_policy"]["set"]["JACK_CODEX_API_TOKEN"] == ""
     for profile in (None, "agentic", "coder"):
@@ -866,7 +867,9 @@ def test_managed_inspector_mcp_registration_preserves_permission_modes(profile, 
         "bearer_token_env_var": "JACK_CODEX_API_TOKEN"}
     assert "sandbox_mode" not in config and "approval_policy" not in config
     if isolated:
-        assert config["web_search"] == "disabled" and config["features"]["plugins"] is False
+        assert config["web_search"] == "disabled"
+        assert config["features"] == {"plugins": False, "tui_multi_backend": False}
     else:
-        assert "web_search" not in config and "features" not in config
+        assert "web_search" not in config
+        assert config["features"] == {"tui_multi_backend": False}
     assert "secret" not in str(config)
