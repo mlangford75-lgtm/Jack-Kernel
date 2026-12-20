@@ -12046,6 +12046,28 @@ _BACKEND_CONTEXT_SINK: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "jack_backend_context_sink", default=None,
 )
 
+# Optional, request-local inventory publication shares the existing private
+# storage and activity lifetime; it never participates in admission or resume.
+_PROJECTED_TOOL_INVENTORY: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "jack_projected_tool_inventory", default=None,
+)
+
+
+def _observe_projected_tool_inventory(profile, tools, payload):
+    inventory = _PROJECTED_TOOL_INVENTORY.get()
+    if inventory is None:
+        return
+    try:
+        inventory.publish(stage=profile.name, tools=tools if profile.allow_tools else None,
+                          surface=payload)
+    except Exception as exc:
+        # Do not leave a previously valid snapshot presented as current after
+        # publication fails. Native execution and owned evidence are unaffected.
+        with contextlib.suppress(Exception):
+            inventory.clear()
+        LOG.warning("Optional tool inventory publication unavailable (%s)", type(exc).__name__)
+
+
 
 def _context_count(value: Any) -> Optional[int]:
     return value if type(value) is int and value >= 0 else None
@@ -13599,6 +13621,14 @@ class OpenAICompatibleBackend:
         # it offers no executable authority and invites model protocol echoes.
         if not reasoning_primary:
             kernel_message = _jack_kernel_message(profile, tool_surface)
+            from jack_responses_compat import bound_client_search_available
+            if bound_client_search_available(tools, projected=tool_surface.get("tools", []),
+                                             choice=tool_surface.get("tool_choice")):
+                kernel_message += (
+                    "\nAdditional client tools: use the advertised tool_search contract "
+                    "when a needed capability is not exposed; use returned schemas only "
+                    "within existing authority. No search is required for ordinary core work."
+                )
             if _SEQUENTIAL_TOOL_CALLS.get() and tool_surface.get("tools") and tool_surface.get("tool_choice") != "none":
                 kernel_message += "\nCaller tool scheduling: propose at most one tool call per generation; wait for its result before another."
             stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
@@ -13725,6 +13755,7 @@ class OpenAICompatibleBackend:
                 payload = await meter.prepare_request(payload, messages)
         async def post_backend(current_payload: Dict[str, Any]) -> httpx.Response:
             self._note_durable_backend_dispatch(current_payload, meter, profile)
+            _observe_projected_tool_inventory(profile, tools, current_payload)
             await self._observe_context_dispatch(model, primary=url == primary_url,
                                                  payload=current_payload, meter=meter, stage_name=profile.name)
             try:
@@ -13892,6 +13923,7 @@ class OpenAICompatibleBackend:
 
         async def send_stream(current_payload: Dict[str, Any], *, allow_aux_fallback: bool = False) -> httpx.Response:
             self._note_durable_backend_dispatch(current_payload, meter, profile)
+            _observe_projected_tool_inventory(profile, tools, current_payload)
             await self._observe_context_dispatch(model, primary=url == primary_url,
                                                  payload=current_payload, meter=meter, stage_name=profile.name)
             try:
@@ -15014,7 +15046,7 @@ class JackQwenKernel:
         """Best-effort activity lifecycle that cannot alter cognition authority."""
         try:
             scope = self.activity.request_scope(transport)
-            await scope.__aenter__()
+            request_id = await scope.__aenter__()
         except Exception:
             self._activity_telemetry_degraded = True
             LOG.exception(
@@ -15023,6 +15055,22 @@ class JackQwenKernel:
             yield
             return
 
+        inventory = None
+        if CFG.durable_tool_state_dir and _secured_serving_ready() and isinstance(request_id, str):
+            try:
+                from jack_tool_recovery import ProjectedToolInventory
+                from jack_responses_compat import _RESPONSE_TOOL_KINDS
+                executor = _phase4_current_executor_context()
+                harness = (executor.adapter if executor is not None else
+                           "responses-client" if _RESPONSE_TOOL_KINDS.get() is not None else
+                           "unidentified-chat-client")
+                inventory = ProjectedToolInventory(
+                    _durable_checkpoint_root(), runtime=RUNTIME_ID, lane=LANE_ID,
+                    request=request_id, harness=harness, permits=_diagnostic_archive_allowed,
+                )
+            except Exception as exc:
+                LOG.warning("Optional tool inventory storage unavailable (%s)", type(exc).__name__)
+        inventory_token = _PROJECTED_TOOL_INVENTORY.set(inventory)
         context_sink_token = _BACKEND_CONTEXT_SINK.set(self._activity_update)
         try:
             yield
@@ -15057,6 +15105,12 @@ class JackQwenKernel:
                 )
         finally:
             _BACKEND_CONTEXT_SINK.reset(context_sink_token)
+            _PROJECTED_TOOL_INVENTORY.reset(inventory_token)
+            if inventory is not None:
+                try:
+                    inventory.clear()
+                except Exception as exc:
+                    LOG.warning("Optional tool inventory cleanup unavailable (%s)", type(exc).__name__)
 
     @staticmethod
     def _cache_bind_stage_work(
@@ -18260,7 +18314,8 @@ class JackQwenKernel:
                 from jack_tool_recovery import structured_recovery_advice
                 recovery_advice += structured_recovery_advice(
                     tracker.last_error,
-                    _recovery_catalog(recovery_tools, recovery_choice, state.stage_key))
+                    _recovery_catalog(recovery_tools, recovery_choice, state.stage_key),
+                    choice=recovery_choice)
             if (recovery_advice == PROCESS_LAUNCH_REJECTION_ADVICE
                     and _stage_recovery_notice_seen(
                         history, state.stage_key, "_jack_internal_process_launch_advisory")):

@@ -10,7 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -101,22 +103,131 @@ def core_tool_candidates(tools: Any) -> Dict[str, List[str]]:
     return result
 
 
-def structured_recovery_advice(error: str, tools: Any) -> str:
+def structured_recovery_advice(error: str, tools: Any, *, choice: Any = None) -> str:
     """Catalog-aware addition to shared recovery, never a new failure gate."""
     if error not in (_UNSUPPORTED_HEREDOC, _UNTERMINATED_QUOTE,
                      _INCOMPATIBLE_PARAMETER, _UNSUPPORTED_SEPARATOR):
         return ""
+    from jack_responses_compat import bound_client_search_available
     candidates = core_tool_candidates(tools)
     parts = [capability.capitalize() + ": " + ", ".join(candidates[capability])
              for capability in ("read", "write", "edit") if candidates.get(capability)]
-    if not parts:
-        return ""
-    return (
-        " If the intended operation is ordinary file work, the current projected "
-        "catalog contains structured candidates (" + "; ".join(parts) + "). "
-        "Prefer an appropriate one only if its actual schema and existing authority "
-        "satisfy the task. Do not repeat a completed write or bypass a denied target."
-    )
+    advice = ""
+    if parts:
+        advice = (
+            " If the intended operation is ordinary file work, the current projected "
+            "catalog contains structured candidates (" + "; ".join(parts) + "). "
+            "Prefer an appropriate one only if its actual schema and existing authority "
+            "satisfy the task. Do not repeat a completed write or bypass a denied target."
+        )
+    if (any(not candidates.get(capability) for capability in ("read", "write", "edit"))
+            and bound_client_search_available(tools, choice=choice)):
+        advice += (
+            " If a needed structured file capability is not exposed, use the available "
+            "client tool_search to look for it before attempting another incompatible "
+            "shell operation. A match is not guaranteed and does not change permissions."
+        )
+    return advice
+
+
+class ProjectedToolInventory:
+    """Optional compact, request-owned description of the actual tool projection.
+
+    The caller supplies Jack's already validated private storage root. No
+    schema, permission, dispatch, or recovery decision consults this file.
+    A missing inventory never prevents ordinary inference or native discovery.
+    """
+
+    def __init__(self, root: Path, *, runtime: str, lane: str, request: str,
+                 harness: str, permits):
+        self.scope = {"runtime": runtime, "lane": lane, "request": request, "harness": harness}
+        scope_bytes = json.dumps(self.scope, sort_keys=True).encode("utf-8")
+        self.path = root / ("tool-catalog-" + hashlib.sha256(scope_bytes).hexdigest() + ".json")
+        self._permits = permits
+        self._last: Optional[bytes] = None
+
+    def clear(self) -> None:
+        # Do not read or trust the existing file, even to compare its contents.
+        self._last = None
+        self.path.unlink(missing_ok=True)
+
+    def publish(self, *, stage: str, tools: Any, surface: Dict[str, Any]) -> bool:
+        """Publish only observed backend schemas, and preserve bound identities.
+
+        A deferred client index is not asserted to be locally available. The
+        existing adapter/checkpoint remains the exact source of callable schemas.
+        """
+        from jack_responses_compat import (
+            _TOOL_IDENTITY_FIELD, backend_tool_catalog, bound_client_search_available,
+        )
+        projected = surface.get("tools")
+        projected = projected if isinstance(projected, list) else []
+        choice = surface.get("tool_choice")
+        source = {}
+        for tool in tools if isinstance(tools, list) else []:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if isinstance(name, str):
+                source.setdefault(name, []).append(tool)
+        candidates = core_tool_candidates(projected)
+        forced = (choice.get("function") or {}).get("name") if (
+            isinstance(choice, dict) and isinstance(choice.get("function"), dict)) else None
+        discovery = bound_client_search_available(tools, projected=projected, choice=choice)
+        entries = []
+        for tool in projected:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if not isinstance(name, str) or not name:
+                continue
+            matching = source.get(name, [])
+            identity = (matching[0].get(_TOOL_IDENTITY_FIELD)
+                        if len(matching) == 1 and backend_tool_catalog(matching)[0] == tool
+                        else None)
+            # Fingerprint the actual parameters, never publish defaults/schema
+            # bodies or secret values embedded in an arbitrary schema.
+            schema = json.dumps(fn.get("parameters"), ensure_ascii=True,
+                                sort_keys=True, separators=(",", ":"), allow_nan=False)
+            entry = {
+                "name": name,
+                "schema_sha256": hashlib.sha256(schema.encode("ascii")).hexdigest(),
+                "state": ("restricted" if choice == "none" or (forced is not None and forced != name)
+                          else "projected"),
+                "core_candidates": [key for key, names in candidates.items() if name in names],
+            }
+            if isinstance(identity, str):
+                entry["adapter_identity"] = identity
+            description = fn.get("description")
+            if isinstance(description, str) and description and self._permits(description):
+                # Compact descriptive data only. Screen the full original first;
+                # clipping a protected value must not bypass the privacy check.
+                entry["description"] = " ".join(description.split())[:240]
+            entries.append(entry)
+        record = {"scope": self.scope, "stage": stage, "tool_choice": choice,
+                  "native_discovery": "tool_search" if discovery else None,
+                  "client_deferred_index": "client_owned_not_enumerated" if discovery else None,
+                  "projected_schema_count": len(projected), "tools": entries,
+                  "authoritative": False}
+        if not self._permits(record):
+            self.clear()
+            return False
+        data = (json.dumps(record, ensure_ascii=True, sort_keys=True,
+                           separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+        if data == self._last:
+            return True
+        temporary = None
+        try:
+            # NamedTemporaryFile creates private files; atomic replace never
+            # follows a previous catalog symlink to read or overwrite its target.
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=".tool-catalog-",
+                                             delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(data)
+            os.replace(temporary, self.path)
+            self._last = data
+            return True
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def _reported_command_syntax_diagnostic(name: str, error: str) -> str:

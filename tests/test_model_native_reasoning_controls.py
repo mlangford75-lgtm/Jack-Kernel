@@ -186,3 +186,63 @@ def test_frozen_prompts_remain_unchanged(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, model="meta/muse-glimmer")
     assert k.AGENTIC_STAGE1_PROMPT.startswith("Reasoning effort is set to xhigh.")
     assert k.AGENTIC_36_STAGE2_PROMPT == k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
+
+
+def test_inventory_observes_actual_dispatch_in_both_transports(monkeypatch, tmp_path):
+    from dataclasses import replace
+    from jack_responses_compat import _TOOL_IDENTITY_FIELD, _CLIENT_SEARCH_KIND
+
+    k = load(monkeypatch, tmp_path, model="test-model")
+    monkeypatch.setattr(k, "CFG", replace(k.CFG, durable_tool_state_dir=str(tmp_path)))
+    # Exercise the already-validated storage/serving boundary; independent
+    # secured integration qualifies the path policy rather than mocking an
+    # execution grant in this wire-level observation test.
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    monkeypatch.setattr(k, "_durable_checkpoint_root", lambda: tmp_path)
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    search = {"type": "function", "function": {"name": "tool_search", "parameters": schema},
+              _TOOL_IDENTITY_FIELD: _CLIENT_SEARCH_KIND}
+    seen = []
+
+    async def exercise(stream):
+        def mock(request):
+            body = json.loads(request.content)
+            files = list(tmp_path.glob("tool-catalog-*.json"))
+            assert len(files) == 1
+            record = json.loads(files[0].read_text())
+            assert record["native_discovery"] == "tool_search"
+            assert record["projected_schema_count"] == len(body["tools"]) == 1
+            assert _TOOL_IDENTITY_FIELD not in body["tools"][0]
+            assert "Additional client tools:" in body["messages"][0]["content"]
+            seen.append(stream)
+            if stream:
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                    text='data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+            return httpx.Response(200, json={"choices": [
+                {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {}})
+
+        backend = k.OpenAICompatibleBackend(k.CFG)
+        await backend._client.aclose()
+        backend._client = httpx.AsyncClient(transport=httpx.MockTransport(mock))
+
+        async def model():
+            return k.CFG.backend_model
+
+        backend.resolve_model = model
+        try:
+            async with k.KERNEL._activity_request_scope("stream" if stream else "nonstream"):
+                kwargs = dict(messages=task_history(), secondary_system="",
+                              profile=k.STAGES["extended_initial"], tools=[search], tool_choice="auto")
+                if stream:
+                    async for _ in backend.chat_stream(**kwargs):
+                        pass
+                else:
+                    await backend.chat(**kwargs)
+            assert not list(tmp_path.glob("tool-catalog-*.json"))
+        finally:
+            await backend._client.aclose()
+
+    for stream in (False, True):
+        asyncio.run(exercise(stream))
+    assert seen == [False, True]

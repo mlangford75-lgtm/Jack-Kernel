@@ -710,3 +710,80 @@ def test_core_mapping_and_reported_file_operation_friction():
     tracker.fail("exec_command", "Missing file specification after redirection operator.",
                  call_id="incomplete")
     assert "heredoc syntax" not in tracker.advice()
+
+
+def test_projected_inventory_uses_current_schemas_scope_and_privacy(tmp_path):
+    import json
+    from jack_responses_compat import _chat_body, _RESPONSE_TOOL_KINDS, bind_tool_catalog, backend_tool_catalog
+    from jack_tool_recovery import ProjectedToolInventory
+
+    schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+    raw = {"tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema},
+        {"type": "function", "name": "read", "parameters": schema},
+        {"type": "namespace", "name": "service", "tools": [
+            {"type": "function", "name": "read", "description": "Inspect remote data",
+             "parameters": schema}]},
+        {"type": "function", "name": "deferred", "parameters": schema, "defer_loading": True},
+    ]}
+    chat, kinds = _chat_body(raw)
+    token = _RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        owned = bind_tool_catalog(chat["tools"])
+    finally:
+        _RESPONSE_TOOL_KINDS.reset(token)
+    surface = {"tools": backend_tool_catalog(owned), "tool_choice": "auto"}
+    first = ProjectedToolInventory(tmp_path, runtime="r", lane="a", request="one",
+                                   harness="codex", permits=lambda value: "PRIVATE" not in str(value))
+    second = ProjectedToolInventory(tmp_path, runtime="r", lane="a", request="two",
+                                    harness="codex", permits=lambda value: True)
+    assert first.path != second.path and not first.path.exists()
+    assert first.publish(stage="Native answer", tools=owned, surface=surface)
+    record = json.loads(first.path.read_text())
+    assert record["authoritative"] is False and record["scope"]["request"] == "one"
+    assert record["native_discovery"] == "tool_search"
+    assert record["client_deferred_index"] == "client_owned_not_enumerated"
+    assert record["projected_schema_count"] == 3
+    assert record["tools"][1]["core_candidates"] == ["read"]
+    assert record["tools"][2]["adapter_identity"].startswith("namespace_function:")
+    assert "deferred" not in [item["name"] for item in record["tools"]]
+    assert "parameters" not in str(record["tools"])
+    stat = first.path.stat()
+    assert first.publish(stage="Native answer", tools=owned, surface=surface)
+    assert first.path.stat().st_mtime_ns == stat.st_mtime_ns
+
+    # Removal/new schema are reflected at the next actual projection, not
+    # guessed from history or a file edited by someone else.
+    changed = {"tools": [{"type": "function", "function": {
+        "name": "read", "parameters": {"type": "object", "properties": {"path": {"type": "array"}}},
+        "description": "PRIVATE",
+    }}], "tool_choice": "auto"}
+    assert first.publish(stage="Native answer", tools=changed["tools"], surface=changed)
+    updated = json.loads(first.path.read_text())
+    assert len(updated["tools"]) == 1 and updated["native_discovery"] is None
+    assert updated["tools"][0]["schema_sha256"] != record["tools"][1]["schema_sha256"]
+    assert updated["tools"][0]["core_candidates"] == []
+    assert "PRIVATE" not in first.path.read_text()
+
+    assert second.publish(stage="Native answer", tools=owned, surface=surface)
+    assert first.publish(stage="memory", tools=None, surface={})
+    assert json.loads(first.path.read_text())["tools"] == []
+    rejected = {"tools": [{"type": "function", "function": {"name": "PRIVATE"}}]}
+    assert not first.publish(stage="Native answer", tools=None, surface=rejected)
+    assert not first.path.exists() and second.path.exists()
+    second.clear()
+    assert not second.path.exists()
+
+
+def test_acg_discovery_requires_bound_search_and_auto_selection():
+    from jack_responses_compat import _TOOL_IDENTITY_FIELD, _CLIENT_SEARCH_KIND
+    from jack_tool_recovery import _UNSUPPORTED_HEREDOC, structured_recovery_advice
+
+    named = {"type": "function", "function": {
+        "name": "tool_search", "parameters": {"type": "object"}}}
+    owned = {**named, _TOOL_IDENTITY_FIELD: _CLIENT_SEARCH_KIND}
+    assert structured_recovery_advice(_UNSUPPORTED_HEREDOC, [named]) == ""
+    assert "client tool_search" in structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned])
+    assert not structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned], choice="none")
+    assert not structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned], choice="required")
+    assert not structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned, named])

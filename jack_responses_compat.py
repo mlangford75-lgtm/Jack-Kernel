@@ -186,6 +186,30 @@ def backend_tool_catalog(tools: Any) -> Any:
             if isinstance(tool, dict) else tool for tool in tools]
 
 
+def bound_client_search_available(tools: Any, *, projected: Any = None, choice: Any = None) -> bool:
+    """Recognize the actual adapter-bound discovery contract, not a tool name.
+
+    A same-named ordinary function is not the native search operation.  When
+    the backend projection is supplied, require the exact schema to survive it.
+    Do not suggest a different call under forced or tools-off selection.
+    """
+    if choice not in (None, "auto") or not isinstance(tools, list):
+        return False
+    matches = [tool for tool in tools if isinstance(tool, dict)
+               and isinstance(tool.get("function"), dict)
+               and tool["function"].get("name") == _CLIENT_SEARCH_NAME]
+    if len(matches) != 1 or matches[0].get(_TOOL_IDENTITY_FIELD) != _CLIENT_SEARCH_KIND:
+        return False
+    if projected is None:
+        return True
+    if not isinstance(projected, list):
+        return False
+    visible = [tool for tool in projected if isinstance(tool, dict)
+               and isinstance(tool.get("function"), dict)
+               and tool["function"].get("name") == _CLIENT_SEARCH_NAME]
+    return len(visible) == 1 and visible[0] == backend_tool_catalog(matches)[0]
+
+
 def restore_tool_catalog(tools: Any) -> None:
     """Restore exact response identities only from an authenticated checkpoint."""
     kinds = _RESPONSE_TOOL_KINDS.get()

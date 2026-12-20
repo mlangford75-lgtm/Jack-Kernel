@@ -833,3 +833,23 @@ def test_client_search_argument_object_replay_matches_owned_canonical_query():
     finally:
         compat._RESPONSE_TOOL_KINDS.reset(token)
     assert compat.canonical_client_search_arguments("tool_search", raw) == raw
+
+
+def test_native_discovery_hint_requires_exact_backend_projection():
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema}
+    ]})
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        bound = compat.bind_tool_catalog(chat["tools"])
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+    projected = compat.backend_tool_catalog(bound)
+    assert compat.bound_client_search_available(bound, projected=projected)
+    assert not compat.bound_client_search_available(projected, projected=projected)
+    assert not compat.bound_client_search_available(bound, projected=[])
+    assert not compat.bound_client_search_available(bound, projected=projected, choice="required")
+    modified = [{"type": "function", "function": {**projected[0]["function"],
+                 "parameters": {"type": "object"}}}]
+    assert not compat.bound_client_search_available(bound, projected=modified)
