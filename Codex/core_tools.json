@@ -1,11 +1,39 @@
 {
-  "read": [],
-  "write": [],
+  "read": [
+    {
+      "name": "read_text_file",
+      "properties": {
+        "path": "string"
+      }
+    },
+    {
+      "name": "read_file",
+      "properties": {
+        "path": "string"
+      }
+    }
+  ],
+  "write": [
+    {
+      "name": "write_file",
+      "properties": {
+        "path": "string",
+        "content": "string"
+      }
+    }
+  ],
   "edit": [
     {
       "name": "apply_patch",
       "properties": {
         "input": "string"
+      }
+    },
+    {
+      "name": "edit_file",
+      "properties": {
+        "path": "string",
+        "edits": "array"
       }
     }
   ],

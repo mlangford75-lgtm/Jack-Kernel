@@ -81,25 +81,42 @@ def core_tool_candidates(tools: Any) -> Dict[str, List[str]]:
     result: Dict[str, List[str]] = {}
     if not isinstance(tools, list):
         return result
+    from jack_responses_compat import (
+        _TOOL_IDENTITY_FIELD, _NAMESPACE_KIND, _generic_namespace_identity,
+    )
     for tool in tools:
         if not isinstance(tool, dict) or tool.get("type") != "function":
             continue
         fn = tool.get("function")
         if not isinstance(fn, dict):
             continue
+        callable_name = fn.get("name")
+        native_name = callable_name
+        identity = tool.get(_TOOL_IDENTITY_FIELD)
+        if isinstance(identity, str) and identity.startswith(_NAMESPACE_KIND):
+            # Bound namespaced tools use a transport alias. Match a known
+            # native member only after revalidating the exact reversible pair;
+            # recommend its real callable alias, not a guessed bare name.
+            try:
+                namespace, member = json.loads(identity[len(_NAMESPACE_KIND):])
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if _generic_namespace_identity(namespace, member) != (callable_name, identity):
+                continue
+            native_name = member
         params = fn.get("parameters")
         props = params.get("properties") if isinstance(params, dict) else None
         if not isinstance(props, dict):
             continue
         for capability, name, fields in _core_tool_mappings():
-            if fn.get("name") != name or not all(
+            if native_name != name or not all(
                 isinstance(props.get(key), dict) and props[key].get("type") == kind
                 for key, kind in fields
             ):
                 continue
             names = result.setdefault(capability, [])
-            if name not in names:
-                names.append(name)
+            if callable_name not in names:
+                names.append(callable_name)
     return result
 
 
@@ -169,7 +186,6 @@ class ProjectedToolInventory:
             name = fn.get("name") if isinstance(fn, dict) else None
             if isinstance(name, str):
                 source.setdefault(name, []).append(tool)
-        candidates = core_tool_candidates(projected)
         forced = (choice.get("function") or {}).get("name") if (
             isinstance(choice, dict) and isinstance(choice.get("function"), dict)) else None
         discovery = bound_client_search_available(tools, projected=projected, choice=choice)
@@ -180,9 +196,10 @@ class ProjectedToolInventory:
             if not isinstance(name, str) or not name:
                 continue
             matching = source.get(name, [])
-            identity = (matching[0].get(_TOOL_IDENTITY_FIELD)
-                        if len(matching) == 1 and backend_tool_catalog(matching)[0] == tool
-                        else None)
+            verified = len(matching) == 1 and backend_tool_catalog(matching)[0] == tool
+            bound = matching[0] if verified else backend_tool_catalog([tool])[0]
+            identity = bound.get(_TOOL_IDENTITY_FIELD) if verified else None
+            candidates = core_tool_candidates([bound])
             # Fingerprint the actual parameters, never publish defaults/schema
             # bodies or secret values embedded in an arbitrary schema.
             schema = json.dumps(fn.get("parameters"), ensure_ascii=True,

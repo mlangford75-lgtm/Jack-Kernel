@@ -746,6 +746,7 @@ def test_projected_inventory_uses_current_schemas_scope_and_privacy(tmp_path):
     assert record["projected_schema_count"] == 3
     assert record["tools"][1]["core_candidates"] == ["read"]
     assert record["tools"][2]["adapter_identity"].startswith("namespace_function:")
+    assert record["tools"][2]["core_candidates"] == ["read"]
     assert "deferred" not in [item["name"] for item in record["tools"]]
     assert "parameters" not in str(record["tools"])
     stat = first.path.stat()
@@ -787,3 +788,38 @@ def test_acg_discovery_requires_bound_search_and_auto_selection():
     assert not structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned], choice="none")
     assert not structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned], choice="required")
     assert not structured_recovery_advice(_UNSUPPORTED_HEREDOC, [owned, named])
+
+
+def test_namespaced_core_candidates_use_actual_bound_identity_and_schema():
+    from jack_responses_compat import (_chat_body, _RESPONSE_TOOL_KINDS,
+                                       _TOOL_IDENTITY_FIELD, bind_tool_catalog, backend_tool_catalog)
+    from jack_tool_recovery import (core_tool_candidates, structured_recovery_advice,
+                                    _UNSUPPORTED_HEREDOC)
+
+    members = [
+        {"type": "function", "name": name, "parameters": {"type": "object", "properties": props}}
+        for name, props in [
+            ("read_text_file", {"path": {"type": "string"}}),
+            ("write_file", {"path": {"type": "string"}, "content": {"type": "string"}}),
+            ("edit_file", {"path": {"type": "string"}, "edits": {"type": "array"}}),
+            ("read_file", {"path": {"type": "integer"}}),
+        ]
+    ]
+    chat, kinds = _chat_body({"tools": [
+        {"type": "namespace", "name": "user_configured_filesystem", "tools": members},
+        {"type": "tool_search", "execution": "client", "parameters": {"type": "object"}},
+    ]})
+    token = _RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        bound = bind_tool_catalog(chat["tools"])
+    finally:
+        _RESPONSE_TOOL_KINDS.reset(token)
+    aliases = [tool["function"]["name"] for tool in bound]
+    assert core_tool_candidates(bound) == {"read": [aliases[0]], "write": [aliases[1]], "edit": [aliases[2]]}
+    advice = structured_recovery_advice(_UNSUPPORTED_HEREDOC, bound)
+    assert all(alias in advice for alias in aliases[:3])
+    assert aliases[3] not in advice and "client tool_search" not in advice
+    # Do not infer native members from a bare alias or mismatched binding.
+    assert core_tool_candidates(backend_tool_catalog(bound)) == {}
+    forged = {**bound[0], _TOOL_IDENTITY_FIELD: bound[1][_TOOL_IDENTITY_FIELD]}
+    assert core_tool_candidates([forged, bound[3]]) == {}

@@ -50,6 +50,20 @@ interpolating model or workspace values into a batch command. Windows discovery
 also checks the current user's registered OpenAI Codex Appx package when no
 PATH installation is found; ambiguous or inaccessible packages remain undetected.
 
+### Structured file-tool candidates
+
+`core_tools.json` identifies candidates by their actual advertised name and
+parameter signature. Stock Codex provides `apply_patch` and `exec_command`;
+the optional `read_text_file`, `read_file`, `write_file` and `edit_file`
+entries recognize common filesystem MCP definitions **only if an independently
+configured harness actually exposes them**. Namespaced discovery uses the exact
+adapter-bound native identity for matching and the backend callable alias for
+guidance. These entries neither install an MCP server nor grant filesystem or
+execution authority. They do not establish that a stock installation includes
+general Read or Write tools, nor that any MCP executor is equivalent to the
+native sandbox. Continue using existing authority, approval and direct-tool
+fallback contracts; qualify actual execution before claiming equivalence.
+
 The interactive launch clears the selected Jack API token in ordinary native
 shell children using a session-local keyed override; isolated qualification
 retains its explicit exclusion. Neither establishes credential isolation
