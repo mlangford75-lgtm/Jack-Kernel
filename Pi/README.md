@@ -9,6 +9,10 @@ They serve different authority boundaries.
 
 For ordinary current use, install stock Pi and select **4 — Harness Launcher → Pi → workspace**, then **1 — Start Kernel**. Jack launches the normal configured Pi with its user settings, extensions, MCP and persistent sessions. Only Jack's connection configuration is isolated. The separate `start-pi-portable.ps1` remains available for clean tests and controlled workers.
 
+### Harness-specific skill discovery
+
+Keep Pi-specific skills in the selected Pi profile's `skills/` directory (normally `~/.pi/agent/skills/`) or project `.pi/skills/`. Stock Pi also discovers shared `~/.agents/skills/` and ancestor `.agents/skills/` resources, which can contain instructions intended for another harness. For managed Jack sessions, the provider uses Pi 1.7's structured `before_agent_start` skill options to omit only automatically discovered shared resources from the model-facing default. Native Pi skills, package skills, explicitly configured resources and unknown provenance remain available; an exact `+path` in Pi's native `skills` settings or an explicit skill path opts a shared resource back in. Pi's original skill registry, explicit `/skill:name` commands, files, settings, tool authority and sessions are not changed. Other providers are unchanged. Older/custom prompt interfaces lacking the structured catalog retain their normal behavior; no parsing or rewriting of arbitrary system text is attempted. This is presentation scope, not a filesystem or execution security restriction.
+
 A matching installed Jack provider is reused to avoid duplicate registration. If the selected Pi profile contains a stale Jack provider, refresh that extension explicitly; the launcher does not overwrite it.
 
 ## Provider/context synchronization

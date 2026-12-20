@@ -652,6 +652,7 @@ const managedTools = new Map();
 let selectedTools = [...defaultPiTools];
 const metadataName = "mcp__jack_inspector__file_metadata";
 const managedPi = {
+  getSettings: () => piSettings,
   events: {
     on(name, fn) {
       managedBus.on(name, fn);
@@ -674,6 +675,36 @@ const managedPi = {
 const {default: managedInstall} = await import(pathToFileURL(modulePath).href + "?managed-metadata");
 await managedInstall(managedPi);
 const managedCtx = {...outcomeCtx, model: {provider: "jack-kernel", id: "test-model"}};
+// Stock Pi's structured system-prompt options distinguish automatic shared
+// discovery from native, package and explicitly supplied resources.
+const sharedBase = path.join(tempHome, ".agents");
+const projectSharedBase = path.join(tempHome, "project", ".agents");
+const makeSkill = (name, baseDir, scope = "user", source = "auto", origin = "top-level") => {
+  const filePath = path.join(baseDir, "skills", name, "SKILL.md");
+  return {name, filePath, description: "fixture", disableModelInvocation: false,
+    sourceInfo: {path: filePath, baseDir, scope, source, origin}};
+};
+const sharedCanvas = makeSkill("canvas", sharedBase);
+const sharedProject = makeSkill("project-skill", projectSharedBase, "project");
+const nativeSkill = makeSkill("canvas", cfgDir);
+const explicitSkill = makeSkill("explicit-shared", sharedBase, "user", "local");
+const optInSkill = makeSkill("opt-in", sharedBase);
+const packageSkill = makeSkill("package-skill", sharedBase, "user", "package-name", "package");
+const unknownSkill = {...sharedCanvas, name: "unknown", sourceInfo: undefined};
+const originalSkills = [sharedCanvas, sharedProject, nativeSkill, explicitSkill, optInSkill, packageSkill, unknownSkill];
+piSettings = {skills: ["+" + optInSkill.filePath]};
+const startWithSkills = async (ctx, extra = {}) => {
+  // Pi normalizes fresh prompt options for each run, retaining its own skill
+  // registry and explicit /skill commands separately from advertisement.
+  const event = {systemPromptOptions: {skills: [...originalSkills], ...extra}};
+  for (const fn of managedHandlers.get("before_agent_start") || []) await fn(event, ctx);
+  return event.systemPromptOptions.skills;
+};
+assert.deepEqual(await startWithSkills(managedCtx), [nativeSkill, explicitSkill, optInSkill, packageSkill, unknownSkill]);
+assert.deepEqual(await startWithSkills({...managedCtx, model: {provider: "other"}}), originalSkills);
+assert.deepEqual(await startWithSkills(managedCtx, {forceSystemPrompt: "user supplied override"}), originalSkills);
+assert.equal(originalSkills.length, 7, "Pi's original catalog must not be mutated");
+piSettings = {};
 for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
 assert(selectedTools.includes(metadataName));
 assert(["read", "ls", "find", "grep"].every(name => selectedTools.includes(name)));

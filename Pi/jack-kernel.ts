@@ -26,6 +26,57 @@ const COMMAND_DIALECT_BY_TOOL = new Map([
   ["pwsh", "powershell"],
 ]);
 
+// Pi 1.7 exposes an owned, structured skill list in before_agent_start.
+// Keep harness-independent auto-discovery out of the model-facing default
+// without changing files, skill commands, executor access or user settings.
+function scopeSharedSkillAdvertisement(event, pi, ctx) {
+  if (!MANAGED_LOCAL || ctx?.model?.provider !== PROVIDER_NAME) return;
+  const options = event?.systemPromptOptions;
+  if (!Array.isArray(options?.skills) || typeof options.forceSystemPrompt === "string" ||
+      typeof pi.getSettings !== "function") return;
+  let settings;
+  try { settings = pi.getSettings(); } catch { return; }
+  if (!settings || typeof settings !== "object" ||
+      (settings.skills !== undefined && !Array.isArray(settings.skills))) return;
+  const within = (root, target) => {
+    const rel = path.relative(root, target);
+    return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+  };
+  const same = (a, b) => path.relative(a, b) === "";
+  const explicit = (skill, base) => (settings.skills ?? []).some(entry => {
+    if (typeof entry !== "string" || !entry || /^[!-]/.test(entry)) return false;
+    const exact = entry.startsWith("+");
+    const raw = exact ? entry.slice(1) : entry;
+    if (!raw) return false;
+    // Pi's exact inclusion overrides auto-discovery settings. Preserve an
+    // explicitly named directory/file; do not infer intent from skill names.
+    const expanded = /^~[\\/]/.test(raw) ? path.join(os.homedir(), raw.slice(2)) : raw;
+    const selected = path.resolve(base, expanded);
+    return same(selected, skill.filePath) ||
+      (path.basename(skill.filePath) === "SKILL.md" && same(selected, path.dirname(skill.filePath))) ||
+      (!exact && within(selected, skill.filePath));
+  });
+  const next = options.skills.filter(skill => {
+    const info = skill?.sourceInfo;
+    if (info?.source !== "auto" || info.origin !== "top-level" ||
+        !["user", "project"].includes(info.scope) ||
+        typeof info.baseDir !== "string" || !path.isAbsolute(info.baseDir) ||
+        typeof info.path !== "string" || !path.isAbsolute(info.path) ||
+        typeof skill.filePath !== "string" || !path.isAbsolute(skill.filePath) ||
+        !same(info.path, skill.filePath)) return true;
+    // Confirm Pi's actual .agents discovery provenance, not a filename or
+    // description substring. Harness-native and explicitly supplied skills
+    // (including packages and CLI resources) are not candidates for hiding.
+    const baseName = path.basename(info.baseDir);
+    if ((process.platform === "win32" ? baseName.toLowerCase() : baseName) !== ".agents" ||
+        !within(path.join(info.baseDir, "skills"), skill.filePath)) return true;
+    return explicit(skill, info.baseDir);
+  });
+  // The stock runner renders these options after the hook. Do not rebuild or
+  // edit the opaque system prompt; leave older/custom interfaces untouched.
+  if (next.length !== options.skills.length) options.skills = next;
+}
+
 // Operational preflight is not a security decision. Only positively identified
 // local executor obstacles may withhold a call; missing evidence is neutral.
 function appInstallerPythonRedirector(output) {
@@ -1433,6 +1484,7 @@ export default async function (pi) {
 
   let refreshedThisTurn = false;
   pi.on("before_agent_start", async (event, ctx) => {
+    scopeSharedSkillAdvertisement(event, pi, ctx);
     reconcileEditToolAvailability(ctx);
     const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
     refreshedThisTurn = false;
