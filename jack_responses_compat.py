@@ -234,6 +234,38 @@ def restore_tool_catalog(tools: Any) -> None:
     kinds.update(restored)
 
 
+def _direct_caller_allowed(tool: Dict[str, Any]) -> bool:
+    """The Responses adapter can dispatch only direct calls, not hosted programs."""
+    callers = tool.get("allowed_callers")
+    return callers is None or (isinstance(callers, list) and "direct" in callers)
+
+
+def _restricted_direct_names(value: Any, *, managed_inspector: bool,
+                             allow_generic_namespaces: bool) -> set[str]:
+    """Current explicit restrictions outrank replayed discovery definitions."""
+    restricted: set[str] = set()
+    if not isinstance(value, list):
+        return restricted
+    for tool in value:
+        if not isinstance(tool, dict):
+            continue
+        typ, name = tool.get("type"), tool.get("name")
+        if typ in ("function", "custom") and isinstance(name, str):
+            if not _direct_caller_allowed(tool):
+                restricted.add(name)
+        elif typ == "namespace" and isinstance(tool.get("tools"), list):
+            for member in tool["tools"]:
+                if (not isinstance(member, dict) or member.get("type") != "function"
+                        or (_direct_caller_allowed(tool) and _direct_caller_allowed(member))):
+                    continue
+                identity = _namespace_identity(name, member.get("name"),
+                    managed_inspector=managed_inspector,
+                    allow_generic_namespaces=allow_generic_namespaces)
+                if identity is not None:
+                    restricted.add(identity[0])
+    return restricted
+
+
 def _tools(
     value: Any, *, workspace_locked: bool = False,
     managed_inspector: bool = False, diagnostics: Optional[Dict[str, int]] = None,
@@ -244,9 +276,12 @@ def _tools(
         return [], {}
     out: List[Dict[str, Any]] = []
     kinds: Dict[str, str] = {}
+    restricted = _restricted_direct_names(value, managed_inspector=managed_inspector,
+                                          allow_generic_namespaces=allow_generic_namespaces)
     native_search = allow_client_tool_search and any(
         isinstance(tool, dict) and tool.get("type") == "tool_search"
         and tool.get("execution") == "client" and isinstance(tool.get("parameters"), dict)
+        and _direct_caller_allowed(tool)
         for tool in value)
     for tool in value:
         if not isinstance(tool, dict):
@@ -254,7 +289,7 @@ def _tools(
         typ, name = str(tool.get("type") or ""), str(tool.get("name") or "")
         if typ == "tool_search":
             if (native_search and tool.get("execution") == "client"
-                    and isinstance(tool.get("parameters"), dict)):
+                    and isinstance(tool.get("parameters"), dict) and _direct_caller_allowed(tool)):
                 if _CLIENT_SEARCH_NAME in kinds:
                     raise HTTPException(status_code=400, detail="Ambiguous Responses tool search identity")
                 out.append({"type": "function", "function": {
@@ -266,6 +301,10 @@ def _tools(
                 kinds[_CLIENT_SEARCH_NAME] = _CLIENT_SEARCH_KIND
             elif diagnostics is not None:
                 diagnostics["tool_search_unsupported"] = diagnostics.get("tool_search_unsupported", 0) + 1
+            continue
+        if typ in ("function", "custom") and (name in restricted or not _direct_caller_allowed(tool)):
+            if diagnostics is not None:
+                diagnostics["direct_caller_restricted"] = diagnostics.get("direct_caller_restricted", 0) + 1
             continue
         if native_search and typ in ("function", "custom") and tool.get("defer_loading") is True:
             continue
@@ -287,6 +326,10 @@ def _tools(
                         omitted = True
                         continue
                     alias, kind = identity
+                    if alias in restricted:
+                        if diagnostics is not None:
+                            diagnostics["direct_caller_restricted"] = diagnostics.get("direct_caller_restricted", 0) + 1
+                        continue
                     if alias in kinds:
                         detail = ("Ambiguous Inspector tool identity" if alias.startswith(_INSPECTOR_PREFIX)
                                   else "Ambiguous Responses namespace tool identity")
@@ -418,7 +461,8 @@ def _search_result_definitions(content: Any) -> list:
 
 def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list,
                            *, managed_inspector: bool = False,
-                           allow_generic_namespaces: bool = True) -> None:
+                           allow_generic_namespaces: bool = True,
+                           restricted: Optional[set[str]] = None) -> None:
     """Load only explicit client-returned callable definitions, never a new grant.
 
     A returned defer_loading flag marks the origin, not a request to defer again.
@@ -426,14 +470,13 @@ def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list
     The ordinary stage and path authority checks still govern every invocation.
     """
     def direct_function(tool):
-        callers = tool.get("allowed_callers")
         return (tool.get("type") == "function"
                 and isinstance(tool.get("name"), str) and bool(tool["name"])
                 and isinstance(tool.get("parameters"), dict)
-                and (callers is None or (isinstance(callers, list) and "direct" in callers)))
+                and _direct_caller_allowed(tool))
 
     for raw in definitions:
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or not _direct_caller_allowed(raw):
             continue
         if raw.get("type") == "namespace":
             members = raw.get("tools")
@@ -454,7 +497,7 @@ def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list
                 allow_generic_namespaces=allow_generic_namespaces, allow_client_tool_search=False)
             for tool in projected:
                 name = tool["function"]["name"]
-                if name in kinds or name == _CLIENT_SEARCH_NAME:
+                if name in kinds or name == _CLIENT_SEARCH_NAME or (restricted and name in restricted):
                     continue
                 tools.append(tool)
                 kinds[name] = identities[name]
@@ -741,7 +784,10 @@ def _chat_body(
     if kinds.get(_CLIENT_SEARCH_NAME) == _CLIENT_SEARCH_KIND:
         _load_discovered_tools(tools, kinds, _replayed_search_definitions(body),
                                managed_inspector=managed_inspector,
-                               allow_generic_namespaces=allow_generic_namespaces)
+                               allow_generic_namespaces=allow_generic_namespaces,
+                               restricted=_restricted_direct_names(body.get("tools"),
+                                   managed_inspector=managed_inspector,
+                                   allow_generic_namespaces=allow_generic_namespaces))
     if managed_inspector and diagnostics is not None:
         if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
             diagnostics["inspector_catalog_missing"] = 1

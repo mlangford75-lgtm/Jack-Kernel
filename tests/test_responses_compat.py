@@ -895,3 +895,72 @@ def test_search_result_model_projection_names_exact_callable_without_losing_evid
         assert compat.project_search_results_for_backend(chat["messages"], bound, surface) == chat["messages"]
     assert compat.project_search_results_for_backend(chat["messages"], wire, {"tools": wire}) == chat["messages"]
     assert compat.project_search_results_for_backend(chat["messages"][-1:], bound, {"tools": wire}) == chat["messages"][-1:]
+
+
+def test_direct_caller_restrictions_preserve_authorized_siblings_and_exact_identity():
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    direct = {"type": "function", "name": "query", "parameters": schema}
+    program_only = {"type": "function", "name": "run_program", "parameters": schema,
+                    "allowed_callers": ["code_mode"]}
+    member = {"type": "function", "name": "query", "parameters": schema}
+    definitions = [
+        direct, program_only,
+        {"type": "custom", "name": "program_patch", "allowed_callers": []},
+        {"type": "namespace", "name": "program_only", "tools": [
+            {**member, "allowed_callers": ["code_mode"]}]},
+        {"type": "namespace", "name": "direct_service", "tools": [
+            {**member, "allowed_callers": ["direct", "code_mode"]}]},
+        {"type": "namespace", "name": "program_namespace", "allowed_callers": ["code_mode"],
+         "tools": [member]},
+    ]
+    diagnostics = {}
+    chat, kinds = compat._chat_body({"tools": definitions}, diagnostics=diagnostics)
+    alias, identity = compat._generic_namespace_identity("direct_service", "query")
+    assert [x["function"]["name"] for x in chat["tools"]] == ["query", alias]
+    assert kinds == {"query": "function", alias: identity}
+    assert diagnostics["direct_caller_restricted"] == 4
+    assert chat["tools"][1]["function"]["parameters"] == schema
+    item = compat._tool_item({"id": "owned", "function": {"name": alias, "arguments": "{}"}}, kinds)
+    assert item["namespace"] == "direct_service" and item["name"] == "query"
+    with pytest.raises(HTTPException):
+        compat._chat_body({"tools": definitions,
+                           "tool_choice": {"type": "function", "name": "run_program"}})
+
+
+def test_current_direct_restriction_outranks_replayed_discovery():
+    schema = {"type": "object"}
+    previous = {"type": "function", "name": "lookup", "parameters": schema,
+                "defer_loading": True, "allowed_callers": ["direct"]}
+    member = {"type": "function", "name": "lookup", "parameters": schema,
+              "allowed_callers": ["direct"]}
+    service = {"type": "namespace", "name": "service", "tools": [member]}
+    other = {"type": "namespace", "name": "other", "tools": [member]}
+    call = {"type": "tool_search_call", "execution": "client", "call_id": "old",
+            "arguments": {"query": "lookup"}}
+    result = {"type": "tool_search_output", "execution": "client", "status": "completed",
+              "call_id": "old", "tools": [previous, service, other]}
+    body = {"input": [call, result, {"role": "user", "content": "New task"}], "tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema},
+        {**previous, "allowed_callers": ["code_mode"]},
+        {**service, "tools": [{**member, "allowed_callers": ["code_mode"]}]},
+    ]}
+    chat, kinds = compat._chat_body(body)
+    other_alias, other_identity = compat._generic_namespace_identity("other", "lookup")
+    assert [x["function"]["name"] for x in chat["tools"]] == ["tool_search", other_alias]
+    assert kinds == {"tool_search": compat._CLIENT_SEARCH_KIND, other_alias: other_identity}
+    # Historical evidence remains exact and unmodified; only exposure is restricted.
+    assert json.loads(chat["messages"][1]["content"])["tools"] == result["tools"]
+
+
+def test_restricted_search_does_not_activate_deferral_of_direct_tools():
+    schema = {"type": "object"}
+    diagnostics = {}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema,
+         "allowed_callers": ["code_mode"]},
+        {"type": "function", "name": "lookup", "parameters": schema,
+         "allowed_callers": ["direct"], "defer_loading": True},
+    ]}, diagnostics=diagnostics)
+    assert [x["function"]["name"] for x in chat["tools"]] == ["lookup"]
+    assert kinds == {"lookup": "function"}
+    assert diagnostics["tool_search_unsupported"] == 1
