@@ -282,6 +282,10 @@ UATE is a mandatory extension of Universal Compatibility (U1, U2, U4, U5, U7; R0
 
 **Core principle: expose the ordinary working capabilities by default; make the remaining authorized capabilities discoverable and invocable as needed; never confuse reduced exposure with revoked authority.** Discovery is an optimization and an accessibility contract, not a new security boundary.
 
+**Owner note — cognitive capability preservation (December 20, 2026).** Jack should preserve and, wherever possible, enhance a model's demonstrated task capability when connecting it to an agentic execution environment. The purpose of an agent connection is to expand what the model can accomplish, not erode capabilities it already possesses through disproportionate cognitive or execution demands. Dynamic Reasoning, UATE and ACG are complementary: manage cognitive capacity, reduce unnecessary tool/skill/instruction and execution-format burdens, and guide recovery from actual operational obstacles. Prefer native structured operations and supported representations when they reduce friction; retain legitimate shell, connector and other capabilities, applicable instructions, real executor authority and model independence.
+
+Judge the result by the user's completed work: functional correctness, usefulness and artifact quality as well as efficiency. When investigating degraded outcomes, compare equivalent tasks against the same model's direct-backend baseline with effective inference settings controlled or explicitly accounted for; inspect actual model-visible context and tool execution to distinguish harness overhead, Jack mediation and ordinary stochastic model errors. Reduced context, successful tool calls, syntax checks and deterministic regressions are useful evidence, not substitutes for completed-task quality. This is an acceptance and engineering note within the existing approved program, not a guarantee of improvement on every inference or authorization for automatic supervisory inference, forced verification, arbitrary prompt stripping, new protocols or broader features. Record evidence separately from the governing document.
+
 ### 19.2 UATE-01 — Harness-specific core tool mappings
 
 Maintain a small, version-controlled tool-name/capability mapping for each supported harness, using actual native names and qualified schema/dispatch contracts rather than a global assumption about names. Prefer declarative mapping files in or adjacent to existing harness adapters; reuse existing mapping infrastructure wherever sufficient. A harness may have multiple qualified equivalents, variants or version-dependent mappings. Do not require a new module per mapping if existing code suffices.
@@ -372,6 +376,48 @@ Qualify actual stock harness behavior with ordinary user configuration, extensio
 | Efficiency | Compare eager versus adaptive actual inference with equivalent representative tasks and same model/configuration. Establish a material reduction in unnecessary initial schema occupancy and operational friction without an unjustified loss of task correctness, legitimate access, cache reuse or end-to-end efficiency. Include complex tasks genuinely needing extra tools and concurrent sessions. Report measured costs and limitations; no arbitrary numerical targets. |
 
 Use existing deterministic, security and live qualification mechanisms. Start with a targeted ordinary interactive Codex reproduction and verify why existing client-search advertisement does or does not produce actual deferral; reuse any functioning bridge before adding infrastructure. Verify Pi's existing four-tool contract remains intact. Then close demonstrated missing core capability, catalog, discovery and ACG gaps through the narrowest shared production changes. Integrate independent harness qualifications with existing package 2; do not block independent safe Dynamic Reasoning or other approved work unnecessarily. Package 6 must include UATE dispositions. A passing unit test, catalog export, model-card flag or reduced schema count alone is not closure. All mandatory applicable UATE-01 through UATE-10 requirements require qualified implementation or a defensible external-limit disposition with the existing required owner approval. Record evidence, exact candidates, live results and limitations outside this whitepaper. No new release or promotion authority is granted.
+
+## 20. Final bounded completion directive — December 20, 2026
+
+**Owner directive: finish Jack. Protect the stable, nearly completed architecture.** The permanent Jack Building Philosophy governs every decision. Complete the existing approved program; do not turn investigation of agent-connected model quality into a new architecture, a Codex-specific kernel design, or an indefinite optimization campaign. This directive clarifies the scope and sequence of the remaining cognitive-capability and harness-friction work within the approved packages in section 5. It neither reopens completed work nor waives unfinished P0 obligations, UATE-01 through UATE-10, independent qualification, the existing deferred dispositions or final release gates.
+
+### 20.1 Bounded production scope
+
+| Work | Required disposition |
+| --- | --- |
+| Experimental Codex launch and effective context corrections | Establish the exact candidate and qualify ordinary interactive, local stock-harness behavior, effective catalog and model metadata. Preserve normal user configuration and legitimate tool access; correct only evidenced integration defects. |
+| Complete UATE | Finish the existing requirements in section 19, including runtime-scoped catalogs, verified core-first exposure, reliable discovery/retention, ACG and honest direct fallback. Qualify genuine structured Read/Write/Edit through the stock executor where possible; retain authorized shell/native routes and explicitly disposition external limitations under existing rules. |
+| Shared prompt efficiency | Remove demonstrably redundant inventory/description repetition at the existing model-facing request boundary where actual schemas remain accessible. Keep applicable instructions, role/authority guidance, exact tool selection, required continuation and discoverability; retain stable useful hints. Do not strip unfamiliar caller content or change canonical history. |
+| Effective inference comparison | Use existing passive backend-bound diagnostics and actual available measurements to distinguish Jack mediation, harness additions, tool serialization, owner-selected settings and stochastic variation. Compare raw direct inference, Jack Native without a harness, and Jack with Pi/Codex using equivalent prompts, model, settings and reasoning controls, or explicitly account for differences. Do not silently alter approved sampler values or X-High. |
+| Focused quality and regression qualification | Compare functional correctness, usefulness, artifact quality, actual native effects and end-to-end efficiency with equivalent direct inference; include representative local and stronger models, genuine tool discovery and existing specialized stage behavior. The analog-clock example is a diagnostic, not a special case, new benchmark program or mandatory per-task verification stage. |
+
+The work is universal by design: fix common root causes in shared existing mediation and guidance, use narrow verified adapters only where interfaces differ, and apply exposure/presentation changes subject to each actual stage's existing authority and cognitive contract. A universal improvement need not force identical behavior for dissimilar stages or unsupported interfaces.
+
+### 20.2 Conditional work — no speculative expansion
+
+- **Tool identifiers:** retain stable collision-resistant identity and continuation binding. Consider shorter model-facing identifiers only after UATE qualification demonstrates material residual overhead and a lossless, collision-safe representation is qualified. No name-based authority or speculative rework.
+- **Artifact representation:** retain the existing reversible JSON compatibility path. Use genuinely supported native free-form/structured representations only where observed friction and actual receiving interface capability justify a qualified lossless adaptation. No artifact-extraction wrapper replacing native tool execution, invented transport, or bypass.
+- **Skill and prompt loading:** prefer supported harness-native discovery or scoped configuration where it reliably reduces unused instructions. Never strip arbitrary caller instructions, replace role isolation, remove legitimate capabilities or require upstream harness modifications.
+- **Ancillary harness inference:** investigate supported opt-out/configuration or explicitly authenticated request-purpose controls only if materially beneficial. Do not guess a request's purpose from prompt text, intercept legitimate user tasks, force reasoning-off, or establish a separate auxiliary inference subsystem.
+- **Native parameters:** preserve section 18: the operator selects Native settings through Jack; Jack owns enforcement of selected controls, budgets and security. Do not delegate arbitrary per-request parameter override to a harness, change defaults, add a sampling mode or change specialized agent profiles without explicit owner authorization.
+
+These possibilities are conditional, not outstanding mandatory feature implementations. Dispose of them with evidence or defer them; do not make them new release gates absent an actual existing requirement or a demonstrated material defect.
+
+### 20.3 Protected working behavior
+
+Preserve Dynamic Reasoning (including approved X-High), Preserve Thinking and ordinary Native cognition; existing Stages 1/2, turn-local Agentic Memory and frozen A1; Coder Architect/Coder role isolation, Inspector and other dedicated stage authority; context retirement, protected anchoring, cache continuity, authenticated recovery and model-independent task/evidence continuity; ACG, useful completed work, accepted effects and real native execution/security. Preserve attributed caller context and the qualified single-system projection where required. No forced verification loop, additional mandatory supervisor, arbitrary schema/token cap, blanket skill stripping, false security restriction, or modification of a stable contract based on an isolated poor answer. Only targeted, evidence-backed corrections to those mechanisms under their governing contracts are in scope.
+
+### 20.4 Build order and closure
+
+Within the existing section 5 package sequence (P0 remains first; independent qualified work may proceed in parallel):
+
+1. Establish and qualify the current experimental baseline, including the actual receiving behavior of local Codex and Pi.
+2. Close the existing UATE requirements through the narrowest complete shared production changes and qualified adapters.
+3. Correct demonstrated redundant model-facing context or execution-format friction only where the receiving interface supports the change and existing protections survive.
+4. Perform representative, security-equivalent task-quality and capability qualification with the applicable existing regression/negative controls. Use meaningful cases, not new test-count targets or repeated broad campaigns for their own sake.
+5. Resolve material defects and outstanding mandatory obligations, record exact evidence and remaining external-limit dispositions separately, and stop expanding scope. Close the approved build and follow existing owner-authorized promotion and release gates.
+
+**Acceptance is preserved capability and useful completed work, not merely smaller prompts, successful tool calls, a passing fixture or reduced inference time.** No automatic claim that every stochastic run improves, no new feature program, and no release approval is implied.
 
 
 ---
