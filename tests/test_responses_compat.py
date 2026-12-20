@@ -1088,3 +1088,40 @@ def test_overlapping_search_replay_does_not_select_conflicting_schema_by_arrival
     assert diagnostics["ambiguous_discovery_definition"] == 1
     assert chat["tools"][-1]["function"]["name"] == "other"
     assert json.loads(chat["messages"][1]["content"])["tools"] == results[0]["tools"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parallel_accepted_search_reconciles_new_definitions_without_replacing_owned(reverse):
+    from types import SimpleNamespace
+    schema = {"type": "object"}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema},
+        {"type": "function", "name": "owned", "parameters": schema}]})
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        original = compat.bind_tool_catalog(chat["tools"])
+        old = {"type": "function", "name": "lookup", "parameters": schema}
+        new = {**old, "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}
+        denied = {**old, "name": "restricted", "allowed_callers": ["code_mode"]}
+        allowed = {**old, "name": "restricted"}
+        sibling = {**old, "name": "other"}
+        replaced = {**new, "name": "owned"}
+        calls = [{"id": cid, "function": {"name": "tool_search", "arguments": "{}"}}
+                 for cid in ("first", "second")]
+        accepted = [{"tool_call_id": cid, "content": compat._search_result_content({
+            "type": "tool_search_output", "execution": "client", "status": "completed",
+            "tools": defs})} for cid, defs in
+            (("first", [old, denied, replaced]), ("second", [new, allowed, sibling]))]
+        if reverse:
+            accepted.reverse()
+        state = SimpleNamespace(tools=original, tool_choice="auto",
+            expected_tool_call_ids=("first", "second"), history=[{"tool_calls": calls}],
+            accepted_tool_results=tuple(accepted))
+        frozen = json.dumps(original)
+        expanded = compat.resumed_tool_catalog(state)
+        assert expanded[:2] == original
+        assert [t["function"]["name"] for t in expanded] == ["tool_search", "owned", "other"]
+        assert set(kinds) == {"tool_search", "owned", "other"}
+        assert json.dumps(state.tools) == frozen
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)

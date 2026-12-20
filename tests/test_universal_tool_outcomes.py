@@ -823,3 +823,21 @@ def test_namespaced_core_candidates_use_actual_bound_identity_and_schema():
     assert core_tool_candidates(backend_tool_catalog(bound)) == {}
     forged = {**bound[0], _TOOL_IDENTITY_FIELD: bound[1][_TOOL_IDENTITY_FIELD]}
     assert core_tool_candidates([forged, bound[3]]) == {}
+
+
+def test_native_patch_creation_advice_requires_bound_custom_contract():
+    import jack_responses_compat as compat
+    from jack_tool_recovery import structured_recovery_advice, _UNSUPPORTED_HEREDOC
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "custom", "name": "apply_patch", "description": "Native patch"}]})
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        bound = compat.bind_tool_catalog(chat["tools"])
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+    assert "Add File" in chat["tools"][0]["function"]["description"]
+    advice = structured_recovery_advice(_UNSUPPORTED_HEREDOC, bound)
+    assert "native apply_patch Add File" in advice
+    assert "Write:" not in advice
+    assert "Add File" not in structured_recovery_advice(_UNSUPPORTED_HEREDOC, chat["tools"])
+    assert not structured_recovery_advice("unrelated failure", bound)

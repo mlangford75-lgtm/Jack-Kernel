@@ -369,7 +369,9 @@ def _tools(
             )
         elif native_patch:
             description += (
-                "\nJack operational assistance: if the native patch reports a context mismatch, "
+                "\nJack operational assistance: for new text files, prefer the native Add File "
+                "operation when its patch semantics fit, rather than shell redirection. "
+                "If the native patch reports a context mismatch, "
                 "inspect the current target region and correct the context without regenerating "
                 "unrelated content. After two consecutive similar failures, reconsider the "
                 "method; use a corrected patch or another advertised authorized editing method "
@@ -643,10 +645,10 @@ def _replayed_search_batches(body: Dict[str, Any]):
         yield definitions
 
 
-def _replayed_search_projections(batches, *, managed_inspector=False,
+def _reconcile_search_projections(batches, *, managed_inspector=False,
                                  allow_generic_namespaces=True, diagnostics=None,
                                  current_definitions=None):
-    """Reconcile only fresh-request exposure, never an authenticated checkpoint.
+    """Reconcile search observations, without modifying an owned catalog.
 
     Keep the first insertion order of aliases for cache stability. Later
     successful discovery may refresh the same identity; conflicting versions
@@ -711,18 +713,22 @@ def resumed_tool_catalog(state: Any, *, managed_inspector: bool = False) -> Any:
              and isinstance(tool.get("function"), dict)
              and isinstance(tool["function"].get("name"), str)}
     tools = list(original)
+    definitions = []
     for result in accepted:
         if (not isinstance(result, dict) or result.get("tool_call_id") not in search_ids
                 or result.get("_jack_internal_tool_failed") is True
                 or result.get("_jack_tool_outcome") == TOOL_FAILED):
             continue
-        before = len(tools)
-        _load_discovered_tools(tools, kinds, _search_result_definitions(result.get("content")),
-                               managed_inspector=managed_inspector)
-        # Seal only the new adapter-owned identities; never rewrite the predecessor.
-        for index in range(before, len(tools)):
-            tool = tools[index]
-            tools[index] = {**tool, _TOOL_IDENTITY_FIELD: kinds[tool["function"]["name"]]}
+        definitions.extend(_search_result_definitions(result.get("content")))
+    # Search siblings belong to one admitted inference. Do not pick a new
+    # callable version based on their transport arrival order. The predecessor
+    # retains its exact bindings and previously admitted effects.
+    _admit_discovered_projections(
+        tools, kinds, _reconcile_search_projections(
+            [definitions], managed_inspector=managed_inspector))
+    for index in range(len(original), len(tools)):
+        tool = tools[index]
+        tools[index] = {**tool, _TOOL_IDENTITY_FIELD: kinds[tool["function"]["name"]]}
     if len(tools) == len(original):
         return original
     restore_tool_catalog(tools)
@@ -866,7 +872,7 @@ def _chat_body(
                     body.get("tools") or [], managed_inspector=managed_inspector,
                     allow_generic_namespaces=allow_generic_namespaces, include_custom=True):
                 current_definitions.setdefault(tool["function"]["name"], []).append((tool, identity))
-            projections = _replayed_search_projections(
+            projections = _reconcile_search_projections(
                 replayed, managed_inspector=managed_inspector,
                 allow_generic_namespaces=allow_generic_namespaces, diagnostics=diagnostics,
                 current_definitions=current_definitions)

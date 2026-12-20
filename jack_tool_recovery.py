@@ -125,7 +125,7 @@ def structured_recovery_advice(error: str, tools: Any, *, choice: Any = None) ->
     if error not in (_UNSUPPORTED_HEREDOC, _UNTERMINATED_QUOTE,
                      _INCOMPATIBLE_PARAMETER, _UNSUPPORTED_SEPARATOR):
         return ""
-    from jack_responses_compat import bound_client_search_available
+    from jack_responses_compat import _TOOL_IDENTITY_FIELD, bound_client_search_available
     candidates = core_tool_candidates(tools)
     parts = [capability.capitalize() + ": " + ", ".join(candidates[capability])
              for capability in ("read", "write", "edit") if candidates.get(capability)]
@@ -136,6 +136,15 @@ def structured_recovery_advice(error: str, tools: Any, *, choice: Any = None) ->
             "catalog contains structured candidates (" + "; ".join(parts) + "). "
             "Prefer an appropriate one only if its actual schema and existing authority "
             "satisfy the task. Do not repeat a completed write or bypass a denied target."
+        )
+    if (not candidates.get("write") and "apply_patch" in candidates.get("edit", [])
+            and any(isinstance(tool, dict) and tool.get(_TOOL_IDENTITY_FIELD) == "custom"
+                    and isinstance(tool.get("function"), dict)
+                    and tool["function"].get("name") == "apply_patch"
+                    for tool in tools)):
+        advice += (
+            " For a new text file, the advertised native apply_patch Add File operation "
+            "may avoid shell quoting or redirection when its patch semantics fit."
         )
     if (any(not candidates.get(capability) for capability in ("read", "write", "edit"))
             and bound_client_search_available(tools, choice=choice)):

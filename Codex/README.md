@@ -61,8 +61,14 @@ adapter-bound native identity for matching and the backend callable alias for
 guidance. These entries neither install an MCP server nor grant filesystem or
 execution authority. They do not establish that a stock installation includes
 general Read or Write tools, nor that any MCP executor is equivalent to the
-native sandbox. Continue using existing authority, approval and direct-tool
-fallback contracts; qualify actual execution before claiming equivalence.
+native sandbox. The native patch tool can also create new text files using
+its Add File operation when the patch semantics fit. Jack advises that route
+instead of unnecessary shell redirection, including after reported quoting
+or heredoc failures when the actual native custom tool is bound. This is not
+a general Write equivalent (arbitrary bytes, replacement and read semantics
+are not established by Add File). Continue using existing authority, approval
+and direct-tool fallback contracts; qualify actual execution before claiming
+equivalence.
 
 The interactive launch clears the selected Jack API token in ordinary native
 shell children using a session-local keyed override; isolated qualification
