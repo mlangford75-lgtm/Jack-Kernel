@@ -18239,8 +18239,8 @@ class JackQwenKernel:
                 for item in tool_messages
             )
             from jack_responses_compat import resumed_tool_catalog
-        recovery_tools = resumed_tool_catalog(state, managed_inspector=_inspector_local_mcp_enabled())
-        recovery_choice = state.tool_choice
+            recovery_tools = resumed_tool_catalog(state, managed_inspector=_inspector_local_mcp_enabled())
+            recovery_choice = state.tool_choice
             is_planner = AGENTIC_CODER_MODE and state.stage_key == "coder_planner"
             if is_planner:
                 recovery_tools = (_coder_planner_tools_for_attempt(history, state.tools)

@@ -13,7 +13,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from jack_tool_outcomes import reported_tool_outcome, UNKNOWN as TOOL_UNKNOWN
+from jack_tool_outcomes import reported_tool_outcome, UNKNOWN as TOOL_UNKNOWN, FAILED as TOOL_FAILED
 from jack_evidence_guard import (
     public_security_failure, resolve_tool_fragment_index, native_reasoning_delta,
     merge_tool_argument_fragment, tool_argument_text,
