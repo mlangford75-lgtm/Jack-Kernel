@@ -23,8 +23,12 @@ starting Codex. It pins the selected virtual model and actual local listener
 using Codex's documented custom Responses provider configuration and CLI
 overrides. It uses HTTP SSE, not WebSockets. The interactive launch preserves
 web and plugin settings; provider-hosted features still depend on actual local
-Responses compatibility. The reported context window is passed when known; this is
-not dynamic context synchronization. No automatic cloud/provider fallback is
+Responses compatibility. If the newly started Jack has not resolved its backend
+context yet, the connector obtains it using the existing authenticated health
+endpoint before preparing model metadata (no inference required). It verifies
+the effective local catalog with the installed Codex, not just the bundled
+catalog. The reported context window is passed when known; this is not dynamic
+context synchronization. No automatic cloud/provider fallback is
 configured. The Jack-launched CLI also sets the session-only
 `features.tui_multi_backend=false` override: Codex versions that remember a
 preferred conversation host must not replace the selected local Jack connection

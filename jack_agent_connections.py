@@ -7,7 +7,7 @@ remain independently installed; no package or global settings are changed.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import http.client
 import json
 import os
@@ -471,6 +471,42 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
     return None
 
 
+def _codex_discover_runtime_context(runtime: LocalRuntime, token: str) -> LocalRuntime:
+    """Resolve cold-start metadata before choosing the installed tool profile.
+
+    Runtime identity deliberately does not resolve the backend. The existing
+    authenticated health endpoint does, without an inference or tool call.
+    Leave an unavailable context honestly unknown; never guess a capacity.
+    """
+    if type(runtime.context_window) is int and runtime.context_window > 0:
+        return runtime
+    host, port = _local_endpoint({"endpoint": {
+        "actual_host": runtime.host, "actual_port": runtime.port}})
+
+    def matches(payload):
+        return (payload.get("name") == "Jack Kernel"
+                and payload.get("runtime_id") == runtime.runtime_id
+                and payload.get("lane_id") == runtime.lane_id
+                and payload.get("virtual_model") == runtime.model)
+
+    try:
+        public = _identity_request(host, port, "/")
+    except (OSError, ValueError):
+        return runtime
+    if not matches(public):
+        raise ValueError("Jack runtime changed before Codex metadata discovery.")
+    try:
+        health = _identity_request(host, port, "/health", token)
+    except (OSError, ValueError):
+        return runtime
+    if not matches(health):
+        raise ValueError("Authenticated Jack runtime changed during Codex metadata discovery.")
+    context = health.get("context_length")
+    if type(context) is int and context > 0:
+        return replace(runtime, context_window=context)
+    return runtime
+
+
 def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
                              provider: str, token: str, home: Path,
                              *, isolated: bool = True) -> list[str]:
@@ -480,6 +516,7 @@ def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
     not refresh a remote catalog. Unsupported clients keep inference using
     their native fallback metadata; do not invent a compatible tool profile.
     """
+    runtime = _codex_discover_runtime_context(runtime, token)
     overrides = _codex_overrides(runtime, provider, token, isolated=isolated)
     if type(runtime.context_window) is not int or runtime.context_window <= 0:
         print("Codex tool catalog unavailable: Jack context window is not known; "
@@ -510,19 +547,28 @@ def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
         print("Codex local catalog could not be prepared; using native fallback metadata.",
               flush=True)
         return overrides
-    # Use the same installed CLI to verify schema acceptance, not a remote
-    # model listing or a catalog from a different release.
+    # --bundled deliberately ignores config and the generated file. Inspect
+    # the effective catalog instead. The explicit local catalog uses Codex's
+    # static model manager in the credential-free diagnostic home.
     catalog_arg = "model_catalog_json=" + json.dumps(str(path), ensure_ascii=False)
     try:
         check = subprocess.run(
-            command + ["-c", catalog_arg, "debug", "models", "--bundled"],
+            command + ["-c", catalog_arg, "debug", "models"],
             cwd=home, env=_codex_environment("", home), stdin=subprocess.DEVNULL,
             capture_output=True, timeout=15, check=False)
-        if check.returncode != 0:
+        effective = json.loads(check.stdout) if check.returncode == 0 else {}
+        models = effective.get("models", []) if isinstance(effective, dict) else []
+        expected = catalog["models"][0]
+        # Verify actual selection and discovery support, not only exit status.
+        if (not isinstance(models, list) or len(models) != 1
+                or not isinstance(models[0], dict)
+                or any(models[0].get(key) != expected.get(key) for key in (
+                    "slug", "context_window", "max_context_window", "supports_search_tool",
+                    "shell_type", "apply_patch_tool_type", "use_responses_lite", "tool_mode"))):
             print("Codex rejected the local catalog settings; using native fallback metadata.",
                   flush=True)
             return overrides
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         print("Codex catalog compatibility check unavailable; using native fallback metadata.",
               flush=True)
         return overrides

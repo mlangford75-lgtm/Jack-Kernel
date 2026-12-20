@@ -615,6 +615,53 @@ def test_codex_catalog_probe_isolated_and_falls_back(monkeypatch, tmp_path):
     assert (tmp_path / "jack-model-catalog.json").is_file()
 
 
+@pytest.mark.parametrize("effective_catalog", [True, False])
+def test_cold_codex_runtime_discovers_context_before_catalog(monkeypatch, tmp_path, effective_catalog):
+    import json
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack",
+                                       responses_client_tool_search=True)
+    marker = {"name": "Jack Kernel", "runtime_id": "r", "lane_id": "l", "virtual_model": "jack"}
+    requests = []
+
+    def request(host, port, path, token=""):
+        requests.append((path, token))
+        assert (host, port) == (runtime.host, runtime.port)
+        return marker if path == "/" else {**marker, "context_length": 131072}
+
+    template = {"slug": "bundled-legacy", "shell_type": "unified_exec",
+                "apply_patch_tool_type": "freeform", "tool_mode": "direct",
+                "supports_search_tool": True,
+                "truncation_policy": {"mode": "tokens", "limit": 1000}}
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        assert "JACK_CODEX_API_TOKEN" not in kwargs["env"]
+        if args[-1] == "--bundled" or not effective_catalog:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"models": [template]}))
+        assert args[-2:] == ["debug", "models"]
+        return SimpleNamespace(returncode=0, stdout=(tmp_path / "jack-model-catalog.json").read_text())
+
+    monkeypatch.setattr(connections, "_identity_request", request)
+    monkeypatch.setattr(connections.subprocess, "run", run)
+    args = connections._codex_session_overrides(["codex"], runtime, "jack_test", "token", tmp_path)
+    assert requests == [("/", ""), ("/health", "token")]
+    assert len(calls) == 2
+    assert "model_context_window=131072" in args
+    assert any(arg.startswith("model_catalog_json=") for arg in args) is effective_catalog
+    entry = json.loads((tmp_path / "jack-model-catalog.json").read_text())["models"][0]
+    assert entry["slug"] == "jack" and entry["supports_search_tool"] is True
+
+
+def test_cold_codex_discovery_never_uses_another_runtime(monkeypatch):
+    runtime = connections.LocalRuntime("r", "l", "127.0.0.1", 8001, "jack")
+    marker = {"name": "Jack Kernel", "runtime_id": "r", "lane_id": "l", "virtual_model": "jack"}
+    monkeypatch.setattr(connections, "_identity_request", lambda h, p, path, token="":
+                        marker if path == "/" else {**marker, "lane_id": "other", "context_length": 65536})
+    with pytest.raises(ValueError, match="Authenticated Jack runtime changed"):
+        connections._codex_discover_runtime_context(runtime, "token")
+
+
 
 def _codex_shell_hook(**overrides):
     event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
