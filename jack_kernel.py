@@ -8503,6 +8503,19 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         lines.append("Tools: none available in this request.")
         if role == "debugger":
             lines.append("Audit only supplied evidence. External files and runtime behavior are unverified; do not claim independent inspection or invent findings.")
+    # A managed harness starts in a verified selected workspace. Its scratch
+    # convention is path guidance only, never an execution or mutation grant.
+    # Do not expose this instruction to dedicated read-only or memory stages.
+    managed_runtime = re.fullmatch(r"jack-harness-([0-9a-f]{32})", RUNTIME_ID)
+    if (names and not inspector and (ordinary_native or role in {"agentic", "coder", "synthesis", "one_shot"})
+            and managed_runtime):
+        scratch = ".jack-tmp/" + managed_runtime.group(1)
+        lines.append(
+            f"Agent scratch directory (relative to the selected workspace): {scratch}. "
+            "If authorized temporary files are needed, create this directory using the available tools. "
+            "Use consistent workspace-relative or native absolute paths across shells and runtimes, "
+            "not /tmp or system TEMP. Do not create scratch files unnecessarily."
+        )
     if ordinary_native:
         lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation. Preserve useful work.")
     else:

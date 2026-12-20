@@ -360,6 +360,8 @@ def test_inspector_mode_directive_on_shared_request_builder(monkeypatch, tmp_pat
     ("x-high", "balanced", "thesis", "Native answer", "Read files or other supported objects"),
 ])
 def test_universal_kernel_message_actual_catalog(monkeypatch, tmp_path, reasoning_level, profile, stage, expected, read_hint):
+    runtime = "jack-harness-" + "a" * 32
+    monkeypatch.setenv("JACK_RUNTIME_ID", runtime)
     k = load(monkeypatch, tmp_path, profile=profile, reasoning_level=reasoning_level)
     k._bind_runtime_path_policy()
     backend = k.OpenAICompatibleBackend(k.CFG)
@@ -394,6 +396,14 @@ def test_universal_kernel_message_actual_catalog(monkeypatch, tmp_path, reasonin
         assert a["tools"] == b["tools"]
         restricted = stage == "coder_planner" or reasoning_level == "inspector"
         assert a["tools"] == ([READ] if restricted else [READ, unknown])
+        scratch = ".jack-tmp/" + "a" * 32
+        assert (scratch in prefix) is (not restricted)
+        assert not (tmp_path / ".jack-tmp").exists()
+        with monkeypatch.context() as unmanaged:
+            unmanaged.setattr(k, "RUNTIME_ID", "jack-unmanaged")
+            direct, _ = backend._build_stage_request(model="test", messages=history,
+                secondary_system="", profile=current, tools=offered, tool_choice="auto", streamed=False)
+            assert "Agent scratch directory" not in direct["messages"][0]["content"]
         # No redundant listing of unannotated names, even when their full
         # original schemas remain available in the actual wire catalog.
         assert "mcp__other__custom" not in prefix
@@ -405,6 +415,7 @@ def test_universal_kernel_message_actual_catalog(monkeypatch, tmp_path, reasonin
                 secondary_system="", profile=current, tools=offered, tool_choice="none", streamed=False)
             assert "Tools: none available in this request." in off["messages"][0]["content"]
             assert "read —" not in off["messages"][0]["content"]
+            assert "Agent scratch directory" not in off["messages"][0]["content"]
     finally:
         asyncio.run(backend._client.aclose())
 

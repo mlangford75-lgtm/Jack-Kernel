@@ -86,6 +86,8 @@ Coder has Flash, Balanced and Thorough Architect profiles. Architect specifies a
 
 Select **4 — Harness Launcher**, choose Pi or Codex CLI, then an existing workspace. Select **1 — Start Kernel**. Windows launches the harness in a separate PowerShell console. Choose None for server-only mode. Pi and Codex must be installed independently. On the experimental candidate, interactive launching preserves normal harness configuration, extensions/plugins, MCP and session history; only the selected Jack connection is session-local. Isolated test/worker profiles remain separate. For Codex, read the [integration guide](../Codex/README.md): native execution remains harness-owned; mandatory Jack native admission and Desktop are unqualified.
 
+**Agent scratch files.** Managed Pi and Codex sessions use the workspace-relative convention `.jack-tmp/<session-id>`. Execution-capable stages are told to create it only when authorized temporary work requires it. Use the same workspace-relative or native absolute path for writing and checking files; do not mix shell-global `/tmp` with Windows-native runtimes. Jack does not pre-create the folder, redirect OS/harness temporary directories, automatically delete scratch data, or grant new filesystem authority. Read-only and tools-off stages retain their existing restrictions. Direct API clients without a managed workspace retain their existing behavior.
+
 On the experimental candidate, Inspector and One-Shot Max are additional cognitive programs. See [Inspector](../Agents/Inspector/README.md) and [Dynamic Reasoning](DYNAMIC_REASONING.md); these are not qualified Main features.
 
 ## 4. Optional Pi provider/context synchronization
