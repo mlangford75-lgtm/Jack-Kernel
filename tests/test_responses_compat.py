@@ -964,3 +964,70 @@ def test_restricted_search_does_not_activate_deferral_of_direct_tools():
     assert [x["function"]["name"] for x in chat["tools"]] == ["lookup"]
     assert kinds == {"lookup": "function"}
     assert diagnostics["tool_search_unsupported"] == 1
+
+
+@pytest.mark.parametrize("namespaced", [False, True])
+def test_current_deferred_schema_change_requires_matching_search_evidence(namespaced):
+    previous_schema = {"type": "object", "properties": {"old": {"type": "string"}}}
+    current_schema = {"type": "object", "properties": {"new": {"type": "string"}}}
+    member = {"type": "function", "name": "lookup", "parameters": previous_schema,
+              "defer_loading": True}
+    updated = {**member, "parameters": current_schema}
+    if namespaced:
+        previous = {"type": "namespace", "name": "service", "tools": [member]}
+        current = {**previous, "tools": [updated]}
+        alias, identity = compat._generic_namespace_identity("service", "lookup")
+    else:
+        previous, current = member, updated
+        alias, identity = "lookup", "function"
+    sibling = {"type": "function", "name": "other", "parameters": {"type": "object"}}
+
+    def exchange(call_id, definitions):
+        return [{"type": "tool_search_call", "execution": "client", "call_id": call_id,
+                 "arguments": {"query": "lookup"}},
+                {"type": "tool_search_output", "execution": "client", "status": "completed",
+                 "call_id": call_id, "tools": definitions}]
+
+    history = exchange("old", [previous, sibling])
+    search = {"type": "tool_search", "execution": "client", "parameters": {"type": "object"}}
+    body = {"tools": [search, current], "input": history + [{"role": "user", "content": "New task"}]}
+    diagnostics = {}
+    chat, kinds = compat._chat_body(body, diagnostics=diagnostics)
+    assert [t["function"]["name"] for t in chat["tools"]] == ["tool_search", "other"]
+    assert alias not in kinds
+    assert diagnostics["stale_discovery_definition"] == 1
+    assert json.loads(chat["messages"][1]["content"])["tools"] == [previous, sibling]
+
+    # Matching new discovery can be retained; neither the stale nor the new
+    # historical response is rewritten.
+    fresh = {**body, "input": history + exchange("new", [current]) + body["input"][-1:]}
+    chat, kinds = compat._chat_body(fresh)
+    assert kinds[alias] == identity
+    assert chat["tools"][-1]["function"]["parameters"] == current_schema
+    assert json.loads(chat["messages"][1]["content"])["tools"] == [previous, sibling]
+    assert json.loads(chat["messages"][3]["content"])["tools"] == [current]
+
+    # Unchanged definitions and a non-enumerating native search remain usable.
+    for catalog in ([search, previous], [search]):
+        chat, kinds = compat._chat_body({**body, "tools": catalog})
+        assert kinds[alias] == identity
+        assert chat["tools"][1]["function"]["parameters"] == previous_schema
+
+
+def test_current_deferred_custom_identity_does_not_reactivate_old_function():
+    previous = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    body = {"tools": [
+        {"type": "tool_search", "execution": "client", "parameters": {"type": "object"}},
+        {"type": "custom", "name": "lookup", "defer_loading": True},
+    ], "input": [
+        {"type": "tool_search_call", "execution": "client", "call_id": "old",
+         "arguments": {"query": "lookup"}},
+        {"type": "tool_search_output", "execution": "client", "status": "completed",
+         "call_id": "old", "tools": [previous]},
+    ]}
+    diagnostics = {}
+    chat, kinds = compat._chat_body(body, diagnostics=diagnostics)
+    assert "lookup" not in kinds
+    assert [t["function"]["name"] for t in chat["tools"]] == ["tool_search"]
+    assert diagnostics["stale_discovery_definition"] == 1
+    assert json.loads(chat["messages"][1]["content"])["tools"] == [previous]

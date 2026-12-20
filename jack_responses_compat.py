@@ -459,16 +459,10 @@ def _search_result_definitions(content: Any) -> list:
     return item["tools"]
 
 
-def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list,
-                           *, managed_inspector: bool = False,
-                           allow_generic_namespaces: bool = True,
-                           restricted: Optional[set[str]] = None) -> None:
-    """Load only explicit client-returned callable definitions, never a new grant.
-
-    A returned defer_loading flag marks the origin, not a request to defer again.
-    Keep already owned identities and schemas immutable, including collisions.
-    The ordinary stage and path authority checks still govern every invocation.
-    """
+def _discovered_tool_projections(definitions: list, *, managed_inspector: bool = False,
+                                 allow_generic_namespaces: bool = True,
+                                 include_custom: bool = False):
+    """Normalize explicit callable definitions using the same discovery contract."""
     def direct_function(tool):
         return (tool.get("type") == "function"
                 and isinstance(tool.get("name"), str) and bool(tool["name"])
@@ -487,7 +481,8 @@ def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list
             candidates = [{**raw, "defer_loading": False,
                            "tools": [{**member, "defer_loading": False}]}
                           for member in members if isinstance(member, dict) and direct_function(member)]
-        elif direct_function(raw):
+        elif direct_function(raw) or (include_custom and raw.get("type") == "custom"
+                                     and isinstance(raw.get("name"), str) and raw["name"]):
             candidates = [{**raw, "defer_loading": False}]
         else:
             continue
@@ -496,11 +491,38 @@ def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list
                 [candidate], managed_inspector=managed_inspector,
                 allow_generic_namespaces=allow_generic_namespaces, allow_client_tool_search=False)
             for tool in projected:
-                name = tool["function"]["name"]
-                if name in kinds or name == _CLIENT_SEARCH_NAME or (restricted and name in restricted):
-                    continue
-                tools.append(tool)
-                kinds[name] = identities[name]
+                yield tool, identities[tool["function"]["name"]]
+
+
+def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list,
+                           *, managed_inspector: bool = False,
+                           allow_generic_namespaces: bool = True,
+                           restricted: Optional[set[str]] = None,
+                           current_definitions: Optional[Dict[str, list]] = None,
+                           diagnostics: Optional[Dict[str, int]] = None) -> None:
+    """Load only explicit client-returned callable definitions, never a new grant.
+
+    A returned defer_loading flag marks the origin, not a request to defer again.
+    Keep already owned identities and schemas immutable, including collisions.
+    Current explicit definitions on a fresh request outrank stale replay.
+    The ordinary stage and path authority checks still govern every invocation.
+    """
+    for tool, identity in _discovered_tool_projections(
+            definitions, managed_inspector=managed_inspector,
+            allow_generic_namespaces=allow_generic_namespaces):
+        name = tool["function"]["name"]
+        if name in kinds or name == _CLIENT_SEARCH_NAME or (restricted and name in restricted):
+            continue
+        current = (current_definitions or {}).get(name, [])
+        if current and any((tool, identity) != definition for definition in current):
+            # Do not activate a historical version against a changed or
+            # ambiguous current declaration. Native search stays available;
+            # never substitute a never-discovered schema or rewrite evidence.
+            if diagnostics is not None:
+                diagnostics["stale_discovery_definition"] = diagnostics.get("stale_discovery_definition", 0) + 1
+            continue
+        tools.append(tool)
+        kinds[name] = identity
 
 
 def project_search_results_for_backend(messages: list, tools: Any, surface: dict) -> list:
@@ -782,12 +804,23 @@ def _chat_body(
                           allow_generic_namespaces=allow_generic_namespaces,
                           allow_client_tool_search=allow_client_tool_search)
     if kinds.get(_CLIENT_SEARCH_NAME) == _CLIENT_SEARCH_KIND:
-        _load_discovered_tools(tools, kinds, _replayed_search_definitions(body),
-                               managed_inspector=managed_inspector,
-                               allow_generic_namespaces=allow_generic_namespaces,
-                               restricted=_restricted_direct_names(body.get("tools"),
+        replayed = _replayed_search_definitions(body)
+        if replayed:
+            # Only compare complete, explicitly advertised callable definitions.
+            # A client-owned opaque deferred index does not establish removal.
+            current_definitions = {}
+            for tool, identity in _discovered_tool_projections(
+                    body.get("tools") or [], managed_inspector=managed_inspector,
+                    allow_generic_namespaces=allow_generic_namespaces, include_custom=True):
+                current_definitions.setdefault(tool["function"]["name"], []).append((tool, identity))
+            _load_discovered_tools(tools, kinds, replayed,
                                    managed_inspector=managed_inspector,
-                                   allow_generic_namespaces=allow_generic_namespaces))
+                                   allow_generic_namespaces=allow_generic_namespaces,
+                                   restricted=_restricted_direct_names(body.get("tools"),
+                                       managed_inspector=managed_inspector,
+                                       allow_generic_namespaces=allow_generic_namespaces),
+                                   current_definitions=current_definitions,
+                                   diagnostics=diagnostics)
     if managed_inspector and diagnostics is not None:
         if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
             diagnostics["inspector_catalog_missing"] = 1
