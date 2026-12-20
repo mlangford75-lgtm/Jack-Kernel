@@ -18255,6 +18255,12 @@ class JackQwenKernel:
                 if new_failure and tracker.same_operation_failures in (1, 2) else ""
             )
             recovery_advice = filesystem_advice or tracker.advice() if new_failure else ""
+            if (recovery_advice and not tracker.last_policy_denial
+                    and not filesystem_advice):
+                from jack_tool_recovery import structured_recovery_advice
+                recovery_advice += structured_recovery_advice(
+                    tracker.last_error,
+                    _recovery_catalog(recovery_tools, recovery_choice, state.stage_key))
             if (recovery_advice == PROCESS_LAUNCH_REJECTION_ADVICE
                     and _stage_recovery_notice_seen(
                         history, state.stage_key, "_jack_internal_process_launch_advisory")):

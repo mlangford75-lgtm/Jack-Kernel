@@ -1,0 +1,44 @@
+{
+  "read": [
+    {
+      "name": "read",
+      "properties": {
+        "path": "string"
+      }
+    }
+  ],
+  "write": [
+    {
+      "name": "write",
+      "properties": {
+        "path": "string",
+        "content": "string"
+      }
+    }
+  ],
+  "edit": [
+    {
+      "name": "edit",
+      "properties": {
+        "path": "string",
+        "oldText": "string",
+        "newText": "string"
+      }
+    },
+    {
+      "name": "edit",
+      "properties": {
+        "path": "string",
+        "edits": "array"
+      }
+    }
+  ],
+  "bash": [
+    {
+      "name": "bash",
+      "properties": {
+        "command": "string"
+      }
+    }
+  ]
+}

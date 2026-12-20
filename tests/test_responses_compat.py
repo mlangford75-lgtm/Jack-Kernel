@@ -446,7 +446,7 @@ def test_native_operational_assistance_is_descriptive_and_contract_scoped(locked
     first, second, third = [item["function"] for item in chat["tools"]]
     assert first["parameters"] == shell["parameters"]
     assert first["description"].startswith(shell["description"])
-    assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in first["description"]
+    assert "Prefer advertised structured Read, Write and Edit tools for ordinary file operations" in first["description"]
     assert "Use Bash exclusively" not in first["description"]
     assert "Set login to false." not in first["description"]
     assert second["description"].startswith(patch["description"])
@@ -484,7 +484,7 @@ def test_shell_guidance_does_not_invent_login_parameter():
     chat, _ = compat._chat_body({"tools": [shell]})
     function = chat["tools"][0]["function"]
     assert function["parameters"] == shell["parameters"]
-    assert "Use Bash for general coding operations. Powershell is prone to failure and should only be used when required." in function["description"]
+    assert "Prefer advertised structured Read, Write and Edit tools for ordinary file operations" in function["description"]
     assert "Set login to false." not in function["description"]
 
 

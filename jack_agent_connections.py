@@ -418,7 +418,7 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
         and item.get("supports_search_tool") is True))
     for item in candidates:
         if (not isinstance(item, dict)
-                or item.get("tool_mode") is not None
+                or item.get("tool_mode") not in (None, "direct")
                 or item.get("shell_type") != "unified_exec"
                 or item.get("apply_patch_tool_type") != "freeform"
                 or item.get("use_responses_lite", False) is not False):
@@ -451,6 +451,10 @@ def _codex_local_catalog(bundled: Any, runtime: LocalRuntime) -> dict | None:
             "max_context_window": runtime.context_window,
             "use_responses_lite": False,
         }
+        # Preserve explicit direct mode from newer installed catalogs; older
+        # catalogs omit it. Do not import Code Mode.
+        if item.get("tool_mode") == "direct":
+            entry["tool_mode"] = "direct"
         # Retain the installed harness's instructions for its direct tools,
         # not instructions copied from an unrelated cloud model externally.
         if isinstance(item.get("base_instructions"), str):
@@ -518,8 +522,10 @@ def _codex_session_overrides(command: list[str], runtime: LocalRuntime,
         print("Codex catalog compatibility check unavailable; using native fallback metadata.",
               flush=True)
         return overrides
-    print("Codex local direct-tool catalog configured (native execution remains Codex-owned).",
-          flush=True)
+    search = catalog["models"][0]["supports_search_tool"]
+    print("Codex local direct-tool catalog configured "
+          f"(client search advertised: {'yes' if search else 'no'}; "
+          "native execution remains Codex-owned).", flush=True)
     return overrides + ["-c", catalog_arg]
 
 

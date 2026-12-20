@@ -1,0 +1,22 @@
+{
+  "read": [],
+  "write": [],
+  "edit": [
+    {
+      "name": "apply_patch",
+      "properties": {
+        "input": "string"
+      }
+    }
+  ],
+  "bash": [
+    {
+      "name": "exec_command",
+      "properties": {
+        "cmd": "string",
+        "shell": "string",
+        "workdir": "string"
+      }
+    }
+  ]
+}

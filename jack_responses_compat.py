@@ -294,8 +294,11 @@ def _tools(
         native_patch = typ == "custom" and name == "apply_patch"
         if native_shell:
             description += (
-                "\nJack operational assistance: Use Bash for general coding operations. "
-                "Powershell is prone to failure and should only be used when required."
+                "\nJack operational assistance: Prefer advertised structured Read, Write "
+                "and Edit tools for ordinary file operations when they actually satisfy "
+                "the task. Use command execution for builds, tests and other operations "
+                "that need it. Use the actual executor's supported shell syntax; "
+                "do not assume Bash or PowerShell is available."
             )
         elif native_patch:
             description += (

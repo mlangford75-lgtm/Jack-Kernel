@@ -658,3 +658,55 @@ def test_reported_executor_environment_diagnostics_are_advisory_only():
     assert not _reported_command_diagnostic("exec_command", "Access is denied.")
     assert not _reported_command_diagnostic("exec_command", "Documentation: " + denied.splitlines()[-1])
     assert not _reported_command_diagnostic("exec_command", "Documentation: " + alias)
+
+
+def test_core_mapping_and_reported_file_operation_friction():
+    from jack_tool_recovery import (
+        ToolRecoveryState, core_tool_candidates, structured_recovery_advice,
+    )
+
+    def tool(name, fields):
+        return {"type": "function", "function": {
+            "name": name, "parameters": {"type": "object", "properties": {
+                key: {"type": value} for key, value in fields.items()}}}}
+
+    tools = [
+        tool("read", {"path": "string"}),
+        tool("write", {"path": "string", "content": "string"}),
+        tool("edit", {"path": "string", "edits": "array"}),
+        tool("apply_patch", {"input": "string"}),
+        tool("exec_command", {"cmd": "string", "shell": "string", "workdir": "string"}),
+        tool("unrelated", {"path": "string", "content": "string"}),
+    ]
+    assert core_tool_candidates(tools) == {
+        "read": ["read"], "write": ["write"], "edit": ["edit", "apply_patch"],
+        "bash": ["exec_command"],
+    }
+    assert core_tool_candidates([tool("write", {"path": "string", "content": "array"})]) == {}
+    assert core_tool_candidates([tool("apply_patch", {"input": "array"})]) == {}
+    heredoc = ("Missing file specification after redirection operator.\r\n"
+               "The '<' operator is reserved for future use.\r\n"
+               "    + FullyQualifiedErrorId : MissingFileSpecification\r\n")
+    param = ("Get-ChildItem : A parameter cannot be found that matches parameter name 'la'.\r\n"
+             "    + FullyQualifiedErrorId : NamedParameterNotFound,Microsoft.PowerShell.Commands.GetChildItemCommand\r\n")
+    for raw, expected in ((heredoc, "heredoc syntax"), (param, "earlier write failed")):
+        tracker = ToolRecoveryState()
+        tracker.fail("exec_command:command:example", "x" * 600 + "\n" + raw, call_id="one")
+        assert expected in tracker.advice()
+        assert tracker.consecutive_failures == 1
+        assert "Write: write" in structured_recovery_advice(tracker.last_error, tools)
+        assert "Edit: edit, apply_patch" in structured_recovery_advice(tracker.last_error, tools)
+        assert not structured_recovery_advice(tracker.last_error, [])
+        assert "Write:" not in structured_recovery_advice(tracker.last_error, tools[-2:])
+        tracker = ToolRecoveryState()
+        tracker.fail("read", raw, call_id="not-shell")
+        assert expected not in tracker.advice()
+        tracker = ToolRecoveryState()
+        tracker.fail("exec_command", raw, call_id="denied",
+                     policy_denial=True, policy_key="restricted")
+        assert "denied this operation" in tracker.advice()
+        assert expected not in tracker.advice()
+    tracker = ToolRecoveryState()
+    tracker.fail("exec_command", "Missing file specification after redirection operator.",
+                 call_id="incomplete")
+    assert "heredoc syntax" not in tracker.advice()

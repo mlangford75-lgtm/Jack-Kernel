@@ -578,6 +578,12 @@ def test_codex_catalog_derives_local_identity_and_direct_tools():
     capable = replace(runtime, responses_client_tool_search=True)
     deferred = connections._codex_local_catalog({"models": [template]}, capable)
     assert deferred["models"][0]["supports_search_tool"] is True
+    explicit = connections._codex_local_catalog(
+        {"models": [dict(template, tool_mode="direct")]}, capable)
+    assert explicit["models"][0]["tool_mode"] == "direct"
+    assert explicit["models"][0]["supports_search_tool"] is True
+    assert connections._codex_local_catalog(
+        {"models": [dict(template, tool_mode="code_mode")]}, capable) is None
     direct_only = connections._codex_local_catalog(
         {"models": [dict(template, supports_search_tool=False)]}, capable)
     assert direct_only["models"][0]["supports_search_tool"] is False

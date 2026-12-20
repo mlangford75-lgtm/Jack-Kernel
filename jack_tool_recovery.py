@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SOFT_ATTEMPTS = 5
@@ -25,9 +27,96 @@ _COMMAND_TOOLS = frozenset({
 })
 _UNSUPPORTED_SEPARATOR = "Executor reported an unsupported command separator (&&)."
 _UNTERMINATED_QUOTE = "Executor reported an unterminated command string."
+_UNSUPPORTED_HEREDOC = "Executor reported unsupported shell input-redirection syntax."
+_INCOMPATIBLE_PARAMETER = "Executor reported an unsupported named command parameter."
 _NULL_DEVICE_PATH = "Executor reported an incompatible null-device output path."
 _SUBSYSTEM_LAUNCH_DENIED = "Executor reported access denied during subsystem instance creation."
 _PYTHON_INSTALL_ALIAS = "Executor reported a Python installation alias instead of an interpreter."
+
+
+@lru_cache(maxsize=1)
+def _core_tool_mappings():
+    """Installed harness mappings are descriptive; never a grant or filter.
+
+    Read only packaged mapping files, not a model-provided path. A missing or
+    incompatible mapping simply leaves that candidate unrecognized. No raw
+    mapping text or arbitrary descriptions enter model guidance.
+    """
+    out = []
+    for harness in ("Pi", "Codex"):
+        try:
+            mapping = json.loads((Path(__file__).resolve().parent / harness /
+                                  "core_tools.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if not isinstance(mapping, dict):
+            continue
+        for capability in ("read", "write", "edit", "bash"):
+            entries = mapping.get(capability)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                name, properties = entry.get("name"), entry.get("properties")
+                if (not isinstance(name, str)
+                        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name)
+                        or not isinstance(properties, dict) or not properties
+                        or any(not isinstance(key, str)
+                               or value not in ("string", "array")
+                               for key, value in properties.items())):
+                    continue
+                out.append((capability, name, tuple(properties.items())))
+    return tuple(out)
+
+
+def core_tool_candidates(tools: Any) -> Dict[str, List[str]]:
+    """Recognize matching actually projected native schemas for advice.
+
+    Names/signatures identify candidates only, not proven semantics,
+    executor binding, read-only authority, or permission to invoke.
+    """
+    result: Dict[str, List[str]] = {}
+    if not isinstance(tools, list):
+        return result
+    for tool in tools:
+        if not isinstance(tool, dict) or tool.get("type") != "function":
+            continue
+        fn = tool.get("function")
+        if not isinstance(fn, dict):
+            continue
+        params = fn.get("parameters")
+        props = params.get("properties") if isinstance(params, dict) else None
+        if not isinstance(props, dict):
+            continue
+        for capability, name, fields in _core_tool_mappings():
+            if fn.get("name") != name or not all(
+                isinstance(props.get(key), dict) and props[key].get("type") == kind
+                for key, kind in fields
+            ):
+                continue
+            names = result.setdefault(capability, [])
+            if name not in names:
+                names.append(name)
+    return result
+
+
+def structured_recovery_advice(error: str, tools: Any) -> str:
+    """Catalog-aware addition to shared recovery, never a new failure gate."""
+    if error not in (_UNSUPPORTED_HEREDOC, _UNTERMINATED_QUOTE,
+                     _INCOMPATIBLE_PARAMETER, _UNSUPPORTED_SEPARATOR):
+        return ""
+    candidates = core_tool_candidates(tools)
+    parts = [capability.capitalize() + ": " + ", ".join(candidates[capability])
+             for capability in ("read", "write", "edit") if candidates.get(capability)]
+    if not parts:
+        return ""
+    return (
+        " If the intended operation is ordinary file work, the current projected "
+        "catalog contains structured candidates (" + "; ".join(parts) + "). "
+        "Prefer an appropriate one only if its actual schema and existing authority "
+        "satisfy the task. Do not repeat a completed write or bypass a denied target."
+    )
 
 
 def _reported_command_syntax_diagnostic(name: str, error: str) -> str:
@@ -38,6 +127,15 @@ def _reported_command_syntax_diagnostic(name: str, error: str) -> str:
         return _UNSUPPORTED_SEPARATOR
     if re.search(r"""(?m)^The string is missing the terminator: ['"]\.\r?$""", error):
         return _UNTERMINATED_QUOTE
+    # Require the concrete executor diagnostics, not arbitrary source text
+    # containing a redirection token or the word "error".
+    if (re.search(r"(?m)^Missing file specification after redirection operator\.\r?$", error)
+            and re.search(r"(?m)^The '<' operator is reserved for future use\.\r?$", error)
+            and re.search(r"(?m)^\s*\+ FullyQualifiedErrorId : MissingFileSpecification\r?$", error)):
+        return _UNSUPPORTED_HEREDOC
+    if (re.search(r"(?m)^[^\r\n:]+ : A parameter cannot be found that matches parameter name '[^'\r\n]+'\.\r?$", error)
+            and re.search(r"(?m)^\s*\+ FullyQualifiedErrorId : NamedParameterNotFound,Microsoft\.PowerShell\.Commands\.[A-Za-z]+Command\r?$", error)):
+        return _INCOMPATIBLE_PARAMETER
     return ""
 
 def _reported_command_diagnostic(name: str, error: str) -> str:
@@ -378,6 +476,22 @@ class ToolRecoveryState:
                         "authorized calls where they satisfy the task. Do not repeat "
                         "the malformed command unchanged or bypass a denied operation. "
                         "Preserve completed work."
+                    )
+                if error == _UNSUPPORTED_HEREDOC:
+                    return (
+                        "The executor rejected input redirection/heredoc syntax. "
+                        "Use a structured file operation if genuinely available, or "
+                        "the actual interpreter's supported literal input syntax. "
+                        "Do not repeat the malformed command unchanged. Preserve completed "
+                        "work and do not bypass a denied operation."
+                    )
+                if error == _INCOMPATIBLE_PARAMETER:
+                    return (
+                        "The executor reported an unsupported command parameter. "
+                        "Check the actual interpreter and command/alias contract. "
+                        "A failed verification command does not prove an earlier "
+                        "write failed. Inspect the current result before retrying "
+                        "any write; preserve completed work and do not bypass a denial."
                     )
                 if error == _NULL_DEVICE_PATH:
                     return (
