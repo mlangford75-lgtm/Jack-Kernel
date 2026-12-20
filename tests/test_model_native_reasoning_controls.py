@@ -182,7 +182,9 @@ def test_invalid_override_fails_closed_without_guess(monkeypatch, tmp_path):
         backend._apply_qwen_controls({"model": k.CFG.backend_model}, k.STAGES["extended_initial"])
 
 
-def test_frozen_prompts_remain_unchanged(monkeypatch, tmp_path):
+def test_role_prompts_preserve_guidance_without_effort_claim(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, model="meta/muse-glimmer")
-    assert k.AGENTIC_STAGE1_PROMPT.startswith("Reasoning effort is set to xhigh.")
+    assert k.AGENTIC_STAGE1_PROMPT.startswith("Please think carefully through the task,")
+    assert "Reasoning effort is set to" not in k.AGENTIC_STAGE1_PROMPT
+    assert "Reasoning effort is set to" not in k.INSPECTOR_STAGE1_PROMPT
     assert k.AGENTIC_36_STAGE2_PROMPT == k._AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE

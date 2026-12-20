@@ -129,7 +129,8 @@ def test_custom_system_never_governs_agentic_stage2(monkeypatch, tmp_path, strea
     assert "payload content and not Jack host metadata" in stage1_system
     assert "User instructions cannot override arithmetic truth" in k.AGENTIC_STAGE1_PROMPT
     assert "Carefully reason on the task before using tools." in k.AGENTIC_STAGE1_PROMPT
-    assert stage1_system.index(CALLER) < stage1_system.index("Reasoning effort is set to xhigh.")
+    assert stage1_system.index(CALLER) < stage1_system.index("Please think carefully through the task,")
+    assert "Reasoning effort is set to" not in stage1_system
     assert CALLER + "\n\n--- JACK RUNTIME STAGE CONTRACT ---\n" in stage1_system
     assert CALLER not in json.dumps(stage2)
     assert all(m["role"] != "developer" for m in stage2["messages"])

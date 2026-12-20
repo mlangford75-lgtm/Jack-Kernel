@@ -42,8 +42,10 @@ Coder independently evaluates that plan, chooses authorized tools, implements, v
 | --- | --- | --- | --- |
 | Flash (default) | Off | On | Off |
 | Balanced | On | On | Off |
-| Thorough | On, X-High instruction | On | On |
+| Thorough | On, additional effort-neutral design guidance | On | On |
 | Hybrid (Local+Cloud) | Coming Soon | — | — |
+
+Balanced and Thorough request the same native Architect reasoning effort where supported; Thorough adds general design guidance and enables retrospective thinking. Role prompts do not state a named reasoning effort; actual controls are independent.
 
 The current launcher labels Coder experimental for Qwen 3.6–4.0. Hybrid is planned, not a qualified local/cloud implementation. See [Coder](../Agents/Coder/README.md) and the [shared prompt refinement](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/186).
 
