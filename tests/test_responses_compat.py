@@ -1003,7 +1003,8 @@ def test_current_deferred_schema_change_requires_matching_search_evidence(namesp
     fresh = {**body, "input": history + exchange("new", [current]) + body["input"][-1:]}
     chat, kinds = compat._chat_body(fresh)
     assert kinds[alias] == identity
-    assert chat["tools"][-1]["function"]["parameters"] == current_schema
+    assert [t["function"]["name"] for t in chat["tools"]] == ["tool_search", alias, "other"]
+    assert chat["tools"][1]["function"]["parameters"] == current_schema
     assert json.loads(chat["messages"][1]["content"])["tools"] == [previous, sibling]
     assert json.loads(chat["messages"][3]["content"])["tools"] == [current]
 
@@ -1031,3 +1032,59 @@ def test_current_deferred_custom_identity_does_not_reactivate_old_function():
     assert [t["function"]["name"] for t in chat["tools"]] == ["tool_search"]
     assert diagnostics["stale_discovery_definition"] == 1
     assert json.loads(chat["messages"][1]["content"])["tools"] == [previous]
+
+
+def test_opaque_search_replay_refreshes_sequential_schema_without_losing_siblings():
+    lookup = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    updated = {**lookup, "parameters": {"type": "object", "required": ["id"],
+                                       "properties": {"id": {"type": "string"}}}}
+    sibling = {**lookup, "name": "other"}
+    search = {"type": "tool_search", "execution": "client", "parameters": {"type": "object"}}
+
+    def call(call_id):
+        return {"type": "tool_search_call", "execution": "client", "call_id": call_id,
+                "arguments": {"query": "lookup"}}
+
+    def result(call_id, definitions, status="completed"):
+        return {"type": "tool_search_output", "execution": "client", "call_id": call_id,
+                "status": status, "tools": definitions}
+
+    history = [call("first"), result("first", [lookup, sibling]),
+               call("second"), result("second", [updated]),
+               call("failed"), result("failed", [lookup], status="failed"),
+               call("empty"), result("empty", [])]
+    chat, kinds = compat._chat_body({"tools": [search], "input": history})
+    assert [x["function"]["name"] for x in chat["tools"]] == ["tool_search", "lookup", "other"]
+    assert chat["tools"][1]["function"]["parameters"] == updated["parameters"]
+    assert json.loads(chat["messages"][1]["content"])["tools"] == [lookup, sibling]
+    assert json.loads(chat["messages"][3]["content"])["tools"] == [updated]
+
+    denied = {**updated, "allowed_callers": ["code_mode"]}
+    history += [call("restricted"), result("restricted", [denied])]
+    chat, kinds = compat._chat_body({"tools": [search], "input": history})
+    assert set(kinds) == {"tool_search", "other"}
+    history += [call("restored"), result("restored", [updated])]
+    chat, kinds = compat._chat_body({"tools": [search], "input": history})
+    assert chat["tools"][1]["function"]["parameters"] == updated["parameters"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_overlapping_search_replay_does_not_select_conflicting_schema_by_arrival(reverse):
+    old = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    new = {**old, "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}
+    sibling = {**old, "name": "other"}
+    calls = [{"type": "tool_search_call", "execution": "client", "call_id": cid,
+              "arguments": {"query": "lookup"}} for cid in ("first", "second")]
+    results = [{"type": "tool_search_output", "execution": "client", "status": "completed",
+                "call_id": cid, "tools": defs} for cid, defs in
+               (("first", [old, sibling]), ("second", [new]))]
+    if reverse:
+        results.reverse()
+    body = {"tools": [{"type": "tool_search", "execution": "client", "parameters": {"type": "object"}}],
+            "input": calls + results}
+    diagnostics = {}
+    chat, kinds = compat._chat_body(body, diagnostics=diagnostics)
+    assert set(kinds) == {"tool_search", "other"}
+    assert diagnostics["ambiguous_discovery_definition"] == 1
+    assert chat["tools"][-1]["function"]["name"] == "other"
+    assert json.loads(chat["messages"][1]["content"])["tools"] == results[0]["tools"]

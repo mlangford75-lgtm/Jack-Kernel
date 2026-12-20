@@ -507,9 +507,16 @@ def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list
     Current explicit definitions on a fresh request outrank stale replay.
     The ordinary stage and path authority checks still govern every invocation.
     """
-    for tool, identity in _discovered_tool_projections(
+    _admit_discovered_projections(
+        tools, kinds, _discovered_tool_projections(
             definitions, managed_inspector=managed_inspector,
-            allow_generic_namespaces=allow_generic_namespaces):
+            allow_generic_namespaces=allow_generic_namespaces),
+        restricted=restricted, current_definitions=current_definitions, diagnostics=diagnostics)
+
+
+def _admit_discovered_projections(tools, kinds, projections, *, restricted=None,
+                                 current_definitions=None, diagnostics=None):
+    for tool, identity in projections:
         name = tool["function"]["name"]
         if name in kinds or name == _CLIENT_SEARCH_NAME or (restricted and name in restricted):
             continue
@@ -607,12 +614,11 @@ def project_search_results_for_backend(messages: list, tools: Any, surface: dict
     return out
 
 
-def _replayed_search_definitions(body: Dict[str, Any]) -> list:
-    """Explicit client declaration of loaded tools for a fresh request.
+def _replayed_search_batches(body: Dict[str, Any]):
+    """Correlate client search evidence, grouping overlapping searches.
 
-    A search result must follow its matching client search call. Historical
-    replay is not accepted continuation authority; the kernel independently
-    owns any active checkpoint and ignores a replacement caller catalog.
+    The order of overlapping responses does not establish schema freshness.
+    Only a later independent search can supersede an earlier observation.
     """
     definitions = []
     pending = set()
@@ -628,7 +634,54 @@ def _replayed_search_definitions(body: Dict[str, Any]) -> list:
         elif item.get("type") == "tool_search_output" and call_id in pending:
             pending.remove(call_id)
             definitions.extend(_search_result_definitions(_search_result_content(item)))
-    return definitions
+            if not pending:
+                if definitions:
+                    yield definitions
+                definitions = []
+    if definitions:
+        # Completed siblings remain evidence even if another search is pending.
+        yield definitions
+
+
+def _replayed_search_projections(batches, *, managed_inspector=False,
+                                 allow_generic_namespaces=True, diagnostics=None,
+                                 current_definitions=None):
+    """Reconcile only fresh-request exposure, never an authenticated checkpoint.
+
+    Keep the first insertion order of aliases for cache stability. Later
+    successful discovery may refresh the same identity; conflicting versions
+    observed together, explicit denial, and unsupported kinds are not callable.
+    An empty search or failed search does not revoke other discoveries.
+    """
+    latest = {}
+    identities = {}
+    for definitions in batches:
+        observed = {}
+        for tool, identity in _discovered_tool_projections(
+                definitions, managed_inspector=managed_inspector,
+                allow_generic_namespaces=allow_generic_namespaces, include_custom=True):
+            name = tool["function"]["name"]
+            observed.setdefault(name, []).append((tool, identity))
+        for name, entries in observed.items():
+            candidate = entries[0]
+            identities.setdefault(name, set()).update(entry[1] for entry in entries)
+            current = (current_definitions or {}).get(name, [])
+            if (any(entry != candidate for entry in entries)
+                    or (len(identities[name]) > 1
+                        and not (current and all(entry == candidate for entry in current)))):
+                latest[name] = None
+                if diagnostics is not None:
+                    diagnostics["ambiguous_discovery_definition"] = diagnostics.get("ambiguous_discovery_definition", 0) + 1
+            elif candidate[1] == "custom":
+                # Custom definitions are not currently supported by discovery.
+                latest[name] = None
+            else:
+                latest[name] = candidate
+        for name in _restricted_direct_names(
+                definitions, managed_inspector=managed_inspector,
+                allow_generic_namespaces=allow_generic_namespaces):
+            latest[name] = None
+    return (entry for entry in latest.values() if entry is not None)
 
 
 def resumed_tool_catalog(state: Any, *, managed_inspector: bool = False) -> Any:
@@ -804,7 +857,7 @@ def _chat_body(
                           allow_generic_namespaces=allow_generic_namespaces,
                           allow_client_tool_search=allow_client_tool_search)
     if kinds.get(_CLIENT_SEARCH_NAME) == _CLIENT_SEARCH_KIND:
-        replayed = _replayed_search_definitions(body)
+        replayed = list(_replayed_search_batches(body))
         if replayed:
             # Only compare complete, explicitly advertised callable definitions.
             # A client-owned opaque deferred index does not establish removal.
@@ -813,14 +866,16 @@ def _chat_body(
                     body.get("tools") or [], managed_inspector=managed_inspector,
                     allow_generic_namespaces=allow_generic_namespaces, include_custom=True):
                 current_definitions.setdefault(tool["function"]["name"], []).append((tool, identity))
-            _load_discovered_tools(tools, kinds, replayed,
-                                   managed_inspector=managed_inspector,
-                                   allow_generic_namespaces=allow_generic_namespaces,
-                                   restricted=_restricted_direct_names(body.get("tools"),
-                                       managed_inspector=managed_inspector,
-                                       allow_generic_namespaces=allow_generic_namespaces),
-                                   current_definitions=current_definitions,
-                                   diagnostics=diagnostics)
+            projections = _replayed_search_projections(
+                replayed, managed_inspector=managed_inspector,
+                allow_generic_namespaces=allow_generic_namespaces, diagnostics=diagnostics,
+                current_definitions=current_definitions)
+            _admit_discovered_projections(
+                tools, kinds, projections,
+                restricted=_restricted_direct_names(body.get("tools"),
+                    managed_inspector=managed_inspector,
+                    allow_generic_namespaces=allow_generic_namespaces),
+                current_definitions=current_definitions, diagnostics=diagnostics)
     if managed_inspector and diagnostics is not None:
         if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):
             diagnostics["inspector_catalog_missing"] = 1
