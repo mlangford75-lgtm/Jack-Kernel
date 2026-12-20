@@ -1,6 +1,8 @@
 # Jack Building Philosophy
 
-**Permanent engineering charter | Version 1.0 | December 13, 2026**
+**Permanent engineering charter | Version 1.1 | December 20, 2026**
+
+Owner-approved amendment: make proportional prevention and cognitive non-interference an explicit universal principle, without changing Jack's authority, cognitive roles or existing architecture.
 
 **Programmable Cognition, Deterministic Control.**
 
@@ -43,6 +45,14 @@ The harness owns native execution; the model owns probabilistic cognition; Jack 
 Probabilistic cognition may propose; deterministic software must dispose at the boundaries it actually owns. Jack should provide useful instructions, verified observations, available capabilities and timely corrective guidance. It must not grade arbitrary thought processes, enforce preferred reasoning styles, manufacture requirements or reject an unusual but valid solution.
 
 Architect designs and inspects within its role. Coder independently evaluates, implements, verifies and answers. Inspector restricts local mutation without handicapping legitimate research. Memory stages preserve working knowledge under their own contracts and never gain answer or tool authority. Do not collapse intentional stage separation or add supervisory inference merely to enforce a deterministic fact.
+
+### 6.1 Proportional prevention and cognitive non-interference
+
+Jack should preferentially help models anticipate foreseeable deficiencies before committing to consequential work, rather than depend on subsequent correction. Provide concise, relevant, proportionate cognitive guidance at appropriate verified generation boundaries. Support productive native cognition and independent judgment; do not interfere merely because intervention is possible. Let valid work proceed and let models recover independently where they are succeeding.
+
+This is a universal principle across all supported agents, stages, models, reasoning settings (including thinking off), harnesses, tasks and operating systems. A shared semantic objective is not an identical prompt or action obligation for every role. Respect each existing role, source capsule, stage contract, tool availability, task authority and reasoning setting. Memory stages must remain source-only; read-only and report-only roles must remain such. No model-specific thinking markers, token-weight modifications, compulsory plan, minimum reasoning, mandatory verification loop, subjective reasoning gate, extra inference or new authority is required. Guidance is advisory, never a substitute for actual security.
+
+Use existing guidance, mediation and recovery mechanisms. Prefer prevention where a demonstrable benefit exists; use evidence-driven corrective guidance when warranted. Preserve useful work and existing successful behavior. Judge improvements by correct, complete, useful work and end-to-end efficiency, not additional thinking tokens or the number of interventions. Retain established behavior where benefit or compatibility is unproven.
 
 ## 7. Preserve the user's task and applicable instructions
 
@@ -90,6 +100,7 @@ Before accepting a change, ask:
 - Does it preserve useful work and recoverable progress instead of imposing dogmatic restrictions?
 - Does it improve or preserve capability across supported agents, models, harnesses and environments?
 - Does it maintain correct authority, task identity, cognitive contracts and truthful backend behavior?
+- Does it prevent real, foreseeable difficulties proportionately without interfering with successful native cognition, independent judgment or established stages?
 - Is it the simplest justified change, with a safe fallback and no unnecessary performance cost?
 - Has the actual relevant behavior been independently verified, with uncertainty and limitations disclosed?
 

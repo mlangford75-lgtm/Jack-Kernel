@@ -31,6 +31,12 @@ For required downstream memory transfers, adaptive remaining reasoning is min(B_
 
 Jack Defaults uses conventional inference below 32,000 loaded tokens for Agentic, Inspector, memory-bearing Coder and Debugger. Native and One-Shot Max have no additional minimum. Custom smaller-context experiments do not bypass qualification. 64K is a recommended test capacity, not a second threshold.
 
+## Cognitive capacity and preventative guidance
+
+The owner-approved [Omni §20.5 refinement](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md#205-owner-authorized-upgrade--stage-aware-cognitive-reinforcement-at-generation-boundaries) distinguishes available cognitive capacity from how a model applies it and where concise task guidance is presented. Dynamic Reasoning manages capacity and approved limits; existing role-aware cognitive guidance may help direct that capacity toward anticipating foreseeable problems before consequential work. ACG remains evidence-driven operational recovery.
+
+This is a universal semantic principle, not a new reasoning mode, a minimum token budget, a model-specific template/weight adjustment, a compulsory reasoning or verification stage, or a reason to override selected controls. Thinking off remains off, memory remains source-only, and existing specialized roles, output budgets, backend qualification, rolling/anchoring and accounting contracts remain unchanged. Guidance must not interrupt productive native cognition or increase context burden without justified benefit. Compare first-attempt correctness, useful work and end-to-end efficiency with matched controls in the existing §20 qualification; no implementation or cross-model benefit is claimed by this document amendment.
+
 ## One-Shot Max
 
 One-Shot Max is a Coder profile with both Architect and Coder reasoning enabled, read-only planning followed by independent implementation and verification, and no retrospective memory inference. Same-task authenticated tool continuation remains intact. A genuine new task starts fresh; successful completion retires model-facing memory, not artifacts or canonical forensic records. Failure or cancellation must not report success.

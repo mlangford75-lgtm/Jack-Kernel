@@ -19,6 +19,12 @@ Staged Reasoning organizes cognition. Dynamic Reasoning manages computational op
 
 The combination of deterministic control and probabilistic judgment is the design advantage. ACG can help a model with thinking disabled as well as one with native reasoning enabled. Its contract is shared across applicable agents and transports; backend and harness differences still require actual supported adapters and qualification. It does not increase the model's intrinsic intelligence, guarantee compliance, or imply that every error requires a message.
 
+## Prevention and native recovery
+
+The permanent [Building Philosophy §6.1](../JACK_BUILDING_PHILOSOPHY.md#61-proportional-prevention-and-cognitive-non-interference) and [Omni §20.5 refinement](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md#205-owner-authorized-upgrade--stage-aware-cognitive-reinforcement-at-generation-boundaries) emphasize proportional prevention before consequential work, with existing host-owned, role-appropriate guidance. The shared objective is universal across models, agents, reasoning modes, harnesses, tasks and operating systems; it does not require identical prompts, model-specific reasoning markers, extra inference or a new subsystem.
+
+ACG remains corrective and evidence-driven. A successful native recovery or ordinary productive continuation does not, by itself, warrant another intervention. No generic post-tool reminder is compulsory. Do not interrupt productive cognition, suppress useful evidence, discourage authorized verification or weaken real security to reduce repair counts. Preventative guidance is advisory and does not add authority or change ACG triggers, recovery ceilings, authenticated effects, independent valid siblings or stage contracts. Where existing guidance already meets the objective or benefit is unproven, preserve it. Qualify prevention by first-attempt correctness and avoidable repair alongside useful completion, genuine recovery and end-to-end efficiency. This amendment is a governing direction, not evidence that the new guidance has been implemented or universally qualified.
+
 ## The control loop
 
 1. **Proactive:** the Universal Jack Kernel Message identifies the actual host-selected mode, stage, authority and projected tool catalog. Tools-off stages receive no action guidance.
