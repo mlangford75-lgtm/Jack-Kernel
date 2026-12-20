@@ -817,3 +817,19 @@ def test_client_search_resume_uses_only_owned_accepted_results_and_keeps_predece
         assert compat.resumed_tool_catalog(state) is original
     finally:
         compat._RESPONSE_TOOL_KINDS.reset(token)
+
+
+def test_client_search_argument_object_replay_matches_owned_canonical_query():
+    raw = '{ "query" : "calendar list", "limit" : 2 }'
+    token = compat._RESPONSE_TOOL_KINDS.set({"tool_search": compat._CLIENT_SEARCH_KIND})
+    try:
+        owned = compat.canonical_client_search_arguments("tool_search", raw)
+        assert owned == '{"limit":2,"query":"calendar list"}'
+        call = {"id": "bound", "function": {"name": "tool_search", "arguments": owned}}
+        wire = compat._tool_item(call, {"tool_search": compat._CLIENT_SEARCH_KIND})
+        replay = compat._messages({"input": [wire]})
+        assert replay[0]["tool_calls"][0]["function"] == call["function"]
+        assert compat.canonical_client_search_arguments("exec_command", raw) == raw
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+    assert compat.canonical_client_search_arguments("tool_search", raw) == raw

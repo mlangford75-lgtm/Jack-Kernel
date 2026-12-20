@@ -8063,6 +8063,7 @@ def normalize_tool_calls_for_distribution(calls: Any) -> Any:
     """Normalize transport representation, never rewrite executable command text."""
     if not isinstance(calls, list):
         return calls
+    from jack_responses_compat import canonical_client_search_arguments
     out = copy.deepcopy(calls)
     # This seam processes newly generated backend calls only, never historical
     # tool results. Establish an ID before schema validation and transaction ownership.
@@ -8089,6 +8090,9 @@ def normalize_tool_calls_for_distribution(calls: Any) -> Any:
             # Serialize the provider's complete object once. All existing
             # schema, transaction and security checks still inspect the call.
             function["arguments"] = tool_argument_text(raw_args)
+        if "arguments" in function:
+            function["arguments"] = canonical_client_search_arguments(
+                function.get("name"), function["arguments"])
         # Shell commands belong to the executor. Host PATH cannot establish
         # which interpreter exists there, or whether a token is executable.
         # Keep quotes, heredocs, pinned versions and command text intact.

@@ -350,6 +350,25 @@ def _tools(
     return out, kinds
 
 
+def canonical_client_search_arguments(name: Any, raw: Any) -> Any:
+    """The native search wire uses a JSON object, not argument source text.
+
+    Canonicalize only this explicitly bound non-executing discovery contract
+    before checkpointing so a client replay can corroborate the same query
+    across interruption/restart. Ordinary executable arguments stay verbatim.
+    """
+    kinds = _RESPONSE_TOOL_KINDS.get()
+    if name != _CLIENT_SEARCH_NAME or not kinds or kinds.get(name) != _CLIENT_SEARCH_KIND:
+        return raw
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(parsed, dict):
+            return json.dumps(parsed, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    except (ValueError, TypeError, RecursionError):
+        pass
+    return raw
+
+
 def _search_result_content(item: Dict[str, Any]) -> str:
     # Preserve the client's exact returned definitions in accepted tool evidence.
     return json.dumps({key: item.get(key) for key in ("type", "execution", "status", "tools")},
@@ -529,7 +548,7 @@ def _messages(
             if isinstance(call_id, str) and call_id and isinstance(args, dict):
                 pending.append({"id": call_id, "type": "function", "function": {
                     "name": _CLIENT_SEARCH_NAME,
-                    "arguments": json.dumps(args, ensure_ascii=False, separators=(",", ":"))}})
+                    "arguments": json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(",", ":"))}})
             else:
                 note("unsupported_history_item")
         elif typ == "tool_search_output" and item.get("execution") == "client":
