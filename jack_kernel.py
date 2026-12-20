@@ -13632,9 +13632,10 @@ class OpenAICompatibleBackend:
         # it offers no executable authority and invites model protocol echoes.
         if not reasoning_primary:
             kernel_message = _jack_kernel_message(profile, tool_surface)
-            from jack_responses_compat import bound_client_search_available
+            from jack_responses_compat import bound_client_search_available, project_search_results_for_backend
             if bound_client_search_available(tools, projected=tool_surface.get("tools", []),
                                              choice=tool_surface.get("tool_choice")):
+                stage_messages = project_search_results_for_backend(stage_messages, tools, tool_surface)
                 kernel_message += (
                     "\nAdditional client tools: use the advertised tool_search contract "
                     "when a needed capability is not exposed; use returned schemas only "

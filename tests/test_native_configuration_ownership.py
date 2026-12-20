@@ -111,6 +111,38 @@ def test_native_auto_catalog_does_not_expand_system_prefix(monkeypatch, tmp_path
         asyncio.run(backend.close())
 
 
+def test_native_discovery_projection_reaches_both_backend_transports(monkeypatch, tmp_path):
+    import jack_responses_compat as compat
+    k = load(monkeypatch, tmp_path, reasoning_level="x-high")
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    chat, kinds = compat._chat_body({"tools": [
+        {"type": "tool_search", "execution": "client", "parameters": schema}],
+        "input": [{"role": "user", "content": "Find the calendar"},
+                  {"type": "tool_search_call", "execution": "client", "call_id": "lookup",
+                   "arguments": {"query": "calendar"}},
+                  {"type": "tool_search_output", "execution": "client", "call_id": "lookup",
+                   "status": "completed", "tools": [{"type": "namespace", "name": "calendar",
+                       "tools": [{"type": "function", "name": "list", "parameters": schema}]}]}]})
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        bound = compat.bind_tool_catalog(chat["tools"])
+        history = copy.deepcopy(chat["messages"])
+        alias, _ = compat._generic_namespace_identity("calendar", "list")
+        for streamed in (True, False):
+            payload, _ = backend._build_stage_request(
+                model="test-model", messages=chat["messages"], secondary_system="",
+                profile=k.STAGES["thesis"], tools=bound, tool_choice="auto", streamed=streamed)
+            result = next(m for m in payload["messages"] if m.get("role") == "tool")
+            definition = json.loads(result["content"])["tools"][0]["tools"][0]
+            assert definition["jack_callable_name"] == alias and "parameters" not in definition
+            assert payload["tools"] == compat.backend_tool_catalog(bound)
+            assert chat["messages"] == history
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+        asyncio.run(backend.close())
+
+
 def test_specialized_agent_remains_unchanged(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, profile="coder", planner="balanced")
     backend = k.OpenAICompatibleBackend(k.CFG)

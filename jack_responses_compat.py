@@ -460,6 +460,88 @@ def _load_discovered_tools(tools: list, kinds: Dict[str, str], definitions: list
                 kinds[name] = identities[name]
 
 
+def project_search_results_for_backend(messages: list, tools: Any, surface: dict) -> list:
+    """Describe actual callable aliases and avoid duplicating their wire schemas.
+
+    This is a model-facing view only. Accepted evidence, checkpoints and the
+    caller transcript retain the full result. Unavailable, changed, ambiguous
+    or unsupported definitions keep their original representation.
+    """
+    visible = surface.get("tools")
+    if (not isinstance(visible, list)
+            or not bound_client_search_available(tools, projected=visible, choice=surface.get("tool_choice"))):
+        return messages
+    exposed = {}
+    for tool in visible:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            exposed.setdefault(fn["name"], []).append(tool)
+    owned = {}
+    for tool in tools:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            owned.setdefault(fn["name"], []).append(tool)
+
+    def compact(raw, definition):
+        if "jack_callable_name" in raw or "jack_schema" in raw:
+            return raw
+        candidates, kinds = [], {}
+        _load_discovered_tools(candidates, kinds, [definition])
+        if len(candidates) != 1:
+            return raw
+        candidate = candidates[0]
+        fn = candidate["function"]
+        name = fn["name"]
+        bound = owned.get(name, [])
+        if (len(bound) != 1 or bound[0].get(_TOOL_IDENTITY_FIELD) != kinds[name]
+                or backend_tool_catalog(bound) != [candidate]
+                or exposed.get(name) != [candidate]):
+            return raw
+        view = {**raw, "jack_callable_name": name, "jack_schema": "Use the advertised callable schema."}
+        if raw.get("parameters") == fn.get("parameters"):
+            view.pop("parameters", None)
+        if raw.get("description") == fn.get("description"):
+            view.pop("description", None)
+        return view
+
+    # A search-shaped result from an ordinary tool is not discovery evidence.
+    pending = set()
+    out = []
+    for message in messages:
+        if not isinstance(message, dict):
+            out.append(message)
+            continue
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                fn = call.get("function") if isinstance(call, dict) else None
+                if (isinstance(fn, dict) and fn.get("name") == _CLIENT_SEARCH_NAME
+                        and isinstance(call.get("id"), str) and call["id"]):
+                    pending.add(call["id"])
+        call_id = message.get("tool_call_id")
+        if (message.get("role") == "tool" and isinstance(call_id, str)
+                and call_id in pending):
+            pending.remove(call_id)
+            original = _search_result_definitions(message.get("content"))
+            if original:
+                definitions = []
+                for raw in original:
+                    if not isinstance(raw, dict):
+                        definitions.append(raw)
+                    elif raw.get("type") == "namespace" and isinstance(raw.get("tools"), list):
+                        members = [compact(member, {**raw, "tools": [member]})
+                                   if isinstance(member, dict) else member for member in raw["tools"]]
+                        definitions.append({**raw, "tools": members})
+                    else:
+                        definitions.append(compact(raw, raw))
+                if definitions != original:
+                    result = json.loads(message["content"])
+                    result["tools"] = definitions
+                    message = {**message, "content": json.dumps(
+                        result, ensure_ascii=False, sort_keys=True, separators=(",", ":"))}
+        out.append(message)
+    return out
+
+
 def _replayed_search_definitions(body: Dict[str, Any]) -> list:
     """Explicit client declaration of loaded tools for a fresh request.
 

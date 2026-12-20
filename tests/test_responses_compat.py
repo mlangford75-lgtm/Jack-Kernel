@@ -853,3 +853,45 @@ def test_native_discovery_hint_requires_exact_backend_projection():
     modified = [{"type": "function", "function": {**projected[0]["function"],
                  "parameters": {"type": "object"}}}]
     assert not compat.bound_client_search_available(bound, projected=modified)
+
+
+def test_search_result_model_projection_names_exact_callable_without_losing_evidence():
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    function = {"type": "function", "name": "list_events", "description": "List events",
+                "parameters": schema, "defer_loading": True}
+    definition = {"type": "namespace", "name": "mcp__calendar", "description": "Calendar tools",
+                  "tools": [function]}
+    body = {"tools": [{"type": "tool_search", "execution": "client", "parameters": schema}],
+            "input": [{"role": "user", "content": "Task"},
+                      {"type": "tool_search_call", "call_id": "search-1", "execution": "client",
+                       "arguments": {"query": "calendar"}},
+                      {"type": "tool_search_output", "call_id": "search-1", "execution": "client",
+                       "status": "completed", "tools": [definition]}]}
+    chat, kinds = compat._chat_body(body)
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        bound = compat.bind_tool_catalog(chat["tools"])
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+    wire = compat.backend_tool_catalog(bound)
+    alias, _ = compat._generic_namespace_identity("mcp__calendar", "list_events")
+    original = json.dumps(chat["messages"])
+    projected = compat.project_search_results_for_backend(
+        chat["messages"], bound, {"tools": wire, "tool_choice": "auto"})
+    answer = json.loads(projected[-1]["content"])["tools"][0]
+    assert answer["description"] == "Calendar tools"
+    assert answer["tools"][0] == {"type": "function", "name": "list_events", "defer_loading": True,
+                                   "jack_callable_name": alias,
+                                   "jack_schema": "Use the advertised callable schema."}
+    assert projected[:-1] == chat["messages"][:-1]
+    assert projected[-1]["tool_call_id"] == "search-1"
+    assert json.dumps(chat["messages"]) == original
+    assert wire[-1]["function"]["parameters"] == schema
+    # No new binding, even where a native name resembles an available schema.
+    for surface in ({"tools": wire[:1], "tool_choice": "auto"},
+                    {"tools": wire, "tool_choice": "required"},
+                    {"tools": [wire[0], {**wire[1], "function": {**wire[1]["function"],
+                                                               "parameters": {"type": "object"}}}]}):
+        assert compat.project_search_results_for_backend(chat["messages"], bound, surface) == chat["messages"]
+    assert compat.project_search_results_for_backend(chat["messages"], wire, {"tools": wire}) == chat["messages"]
+    assert compat.project_search_results_for_backend(chat["messages"][-1:], bound, {"tools": wire}) == chat["messages"][-1:]
