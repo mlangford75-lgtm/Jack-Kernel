@@ -1743,3 +1743,35 @@ def test_architect_long_reasoning_loop_recovers_without_losing_task(monkeypatch,
         assert len(closed) == 2
         assert calls.count("Agentic native pass 1") == 1
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("reasoning_level,profile,planner,memory,thinking", [
+    ("agentic", "flash", "flash", False, False),
+    ("agentic", "balanced", "flash", True, False),
+    ("agentic", "thorough", "flash", True, True),
+    ("agentic", "translated", "flash", True, True),
+    ("inspector", "flash", "flash", False, False),
+    ("inspector", "balanced", "flash", True, False),
+    ("inspector", "thorough", "flash", True, True),
+    ("agentic", "coder", "flash", True, False),
+    ("agentic", "coder", "balanced", True, False),
+    ("agentic", "coder", "thorough", True, True),
+])
+def test_memory_profiles_retain_reusable_discoveries_without_new_authority(
+        monkeypatch, tmp_path, reasoning_level, profile, planner, memory, thinking):
+    k = load(monkeypatch, tmp_path, profile=profile, planner=planner,
+             reasoning_level=reasoning_level)
+    stage = k.STAGES["extended_reflection"]
+    guidance = "Preserve consequential discoveries about where information was found"
+    assert stage.prompt.count(guidance) == int(memory)
+    assert stage.thinking is thinking
+    assert not stage.allow_tools
+    assert k.AGENTIC_FLASH_MODE is (not memory)
+    assert guidance not in k.STAGES["extended_initial"].prompt
+    assert guidance not in k.STAGES["coder_planner"].prompt
+    if memory:
+        assert "effective tool usage, relevant arguments" in stage.prompt
+        assert "Historical capability observations are not proof of current availability or authority." in stage.prompt
+        assert "Do not independently add discoveries" in stage.prompt
+        assert "Do not issue tool calls" in stage.prompt
+        assert "provided frozen native" in stage.prompt

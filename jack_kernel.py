@@ -1546,7 +1546,11 @@ _AGENTIC_STAGE2_EXHAUSTIVE_PRESERVATION = (
     "constraints, corrections, failed approaches, successful recoveries, "
     "uncertainties, and exact technical details. Do not discard established "
     "information. Remove only redundant deliberation, superseded speculation, "
-    "and information that contributes nothing to understanding the completed work."
+    "and information that contributes nothing to understanding the completed work. "
+    "Preserve consequential discoveries about where information was found and how it was "
+    "obtained, including effective tool usage, relevant arguments, successful methods, "
+    "environmental limitations, and the conditions and evidence needed to reuse them accurately. "
+    "Historical capability observations are not proof of current availability or authority."
 )
 
 _AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE = (
