@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PREFIX = ("Reasoning effort is set to xhigh. Please think carefully through the task, "
+PREFIX = ("Please think carefully through the task, "
           "validate key assumptions, consider plausible alternatives, and prioritize "
           "correctness, consistency, and clarity in the final answer.")
 
@@ -87,6 +87,7 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert [t["function"]["name"] for t in wire["tools"]] == ["read"]
                 assert wire["chat_template_kwargs"]["enable_thinking"] is (selected != "flash")
                 assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
+                assert "Reasoning effort is set to" not in str(wire["messages"])
                 assert "thinking_budget" not in wire["chat_template_kwargs"]
                 if selected != "thorough":
                     assert wire["messages"][0]["content"].startswith(header + "\n\nYou are Architect")
@@ -1401,6 +1402,9 @@ def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, 
     assert all(k.STAGES["extended_initial"].allow_tools for k in (flash, balanced, thorough))
     assert all(not k.STAGES["extended_reflection"].allow_tools for k in (flash, balanced, thorough))
     assert thorough.CODER_EXECUTOR_PROMPT.startswith(PREFIX)
+    for k in (flash, balanced, thorough):
+        for stage in ("coder_planner", "extended_initial", "extended_reflection"):
+            assert "Reasoning effort is set to" not in k.STAGES[stage].prompt
     assert "You have no authority to modify files or execute shell commands." in thorough.CODER_PLANNER_PROMPT
     assert "Verification must address the actual functional requirements" in thorough.CODER_EXECUTOR_PROMPT
     assert "Never allow an anticipated or desired conclusion to override what the evidence supports." in thorough.CODER_EXECUTOR_PROMPT
