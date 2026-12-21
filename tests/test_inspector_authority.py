@@ -381,7 +381,10 @@ def test_universal_kernel_message_actual_catalog(monkeypatch, tmp_path, reasonin
             secondary_system="", profile=current, tools=offered, tool_choice="auto", streamed=False)
         prefix = a["messages"][0]["content"]
         assert prefix == b["messages"][0]["content"]
-        assert prefix.startswith("Jack Kernel Message:")
+        if stage == "coder_planner":
+            assert prefix.startswith("Role: Investigate dependencies and design an actionable plan.\n")
+        else:
+            assert prefix.startswith("Jack Kernel Message:")
         assert expected in prefix
         if k.NATIVE_MODE:
             # Native leaves enumeration to the actual wire schemas, without

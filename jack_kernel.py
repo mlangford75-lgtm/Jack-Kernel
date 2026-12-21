@@ -5174,7 +5174,7 @@ _CODER_ARCHITECT_TASK_SOURCE_HEADER = (
     "requested deliverable, not to Architect's own generation.\n"
     "BEGIN USER TASK SOURCE\n"
 )
-_CODER_ARCHITECT_TASK_SOURCE_FOOTER = "\n\nTask: RETURN AN ARCHITECTURAL PLAN"
+_CODER_ARCHITECT_TASK_SOURCE_FOOTER = "\n\nEND USER TASK SOURCE"
 
 
 def _coder_architect_task_source(content: Any, *, footer: str = _CODER_ARCHITECT_TASK_SOURCE_FOOTER) -> Any:
@@ -8318,7 +8318,7 @@ _KERNEL_TOOL_HINTS = {
 _KERNEL_ROLE_PURPOSES = {
     "agentic": "Investigate, carry out authorized work and verify outcomes",
     "inspector": "Gather and explain evidence without local mutation",
-    "architect": "Investigate dependencies and design an actionable plan for Coder",
+    "architect": "Investigate dependencies and design an actionable plan",
     "coder": "Implement the request, test behavior and verify functional correctness",
     "one_shot": "Complete and verify the single task before the session resets",
     "debugger": "Isolate one credible defect, substantiate it and report repair guidance",
@@ -8446,7 +8446,7 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
              else profile.name)
     heading = ("Jack Kernel Message: Read-Only Mode Enabled"
                if inspector and profile.allow_tools else "Jack Kernel Message:")
-    lines = [heading, "Mode: " + mode + " | Stage: " + stage]
+    lines = [] if planner and profile.allow_tools else [heading, "Mode: " + mode + " | Stage: " + stage]
     # Memory/review and other tools-off stages retain their existing cognitive
     # contract. Do not give a memory-only stage user-answer instructions.
     if not profile.allow_tools:
@@ -8469,7 +8469,7 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         lines.append("Authority: Report-only; do not mutate project files. Any available command tools are for non-mutating diagnostics only.")
     else:
         lines.append("Authority: Use tools within existing Jack and harness permissions.")
-    if _RUNTIME_PATH_POLICY is not None:
+    if _RUNTIME_PATH_POLICY is not None and not planner:
         policy = _runtime_path_policy()
         lines.append("Filesystem: " + policy.filesystem_protection.value + "; Workspace Lock " +
                      ("enabled" if policy.workspace_enabled else "off") +
@@ -8503,6 +8503,8 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         else:
             lines.append("Available tools (see caller-provided schemas): " + ", ".join(display(name) for name in sorted(names)))
     elif names:
+        if planner:
+            lines.extend(("", ""))
         lines.append("Tools (use actual schemas; names are catalog data):")
         other = []
         for name in sorted(names):
@@ -8533,7 +8535,9 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
             "Use consistent workspace-relative or native absolute paths across shells and runtimes, "
             "not /tmp or system TEMP. Do not create scratch files unnecessarily."
         )
-    if ordinary_native:
+    if planner:
+        lines.extend(("", "Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer."))
+    elif ordinary_native:
         lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation. Preserve useful work.")
     else:
         lines.append("Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer. Preserve useful work.")

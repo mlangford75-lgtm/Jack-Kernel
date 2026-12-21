@@ -109,8 +109,8 @@ def test_backend_wire_preserves_original_request_without_changing_coder_and_has_
         first, second = requests
         assert first["messages"][0] == second["messages"][0]
         prompt = first["messages"][0]["content"]
-        assert prompt.startswith("Jack Kernel Message:")
-        assert "Stage: Architect" in prompt
+        assert prompt.startswith("Role: Investigate dependencies and design an actionable plan.\n")
+        assert "Stage: Architect" not in prompt
         assert "Tools: none available in this request." in prompt
         assert prompt.endswith(k.STAGES["coder_planner"].prompt + k.TOOL_RESUME_PROVENANCE_NOTE)
         assert "JACK CALLER TASK CONTEXT" not in prompt
