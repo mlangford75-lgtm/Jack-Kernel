@@ -267,7 +267,8 @@ def test_k8_existing_archive_binds_exact_recovery_at_completed_turn(monkeypatch,
         k._k8_recover_committed_archive([user, closing], "archive-read", result_hash)
 
 
-def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch, tmp_path):
+@pytest.mark.parametrize("narration", ["", "Directory is empty, so no overwrite risk. Writing the summary now:"])
+def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch, tmp_path, narration):
     k = load(monkeypatch)
     monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
     from test_tool_history_retirement import exchange, replay
@@ -283,6 +284,8 @@ def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch,
     ]:
         group = exchange(ident, content, args=args, effect=effect, status=outcome)
         group[0]["tool_calls"][0]["function"]["name"] = name
+        if ident == "write":
+            group[0]["content"] = narration
         current.extend(group)
     history = [{"role": "user", "content": "Create and inspect a Bitcoin summary."}]
     k._agentic_begin_turn(history, fresh=True)
@@ -303,6 +306,20 @@ def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch,
     assert [m["tool_call_id"] for m in projected if m.get("role") == "tool"] == ["external", "failed"]
     assert any("Jack Tool History - Host-Recorded Receipt" in m.get("content", "") for m in projected)
     assert not any("Jack host-recorded historical tool evidence" in m.get("content", "") for m in projected)
+    separate = [m for m in projected if m.get("content", "").startswith(
+        "[Jack historical tool-associated assistant content")]
+    if narration:
+        assert len(separate) == 1
+        assert separate[0]["role"] == "assistant" and not separate[0].get("tool_calls")
+        assert json.loads(separate[0]["content"].splitlines()[1]) == narration
+        assert not any(m.get("tool_calls") and any(c["id"] == "write" for c in m["tool_calls"])
+                       for m in projected)
+        tampered = copy.deepcopy(incoming)
+        tampered[3]["content"] += " changed"
+        assert any(m.get("tool_calls") and any(c["id"] == "write" for c in m["tool_calls"])
+                   for m in k.compact_incoming_history(tampered))
+    else:
+        assert not separate
     changed = copy.deepcopy(incoming)
     changed[2]["content"] = "changed replay"
     assert any(m.get("role") == "tool" and m.get("tool_call_id") == "list"

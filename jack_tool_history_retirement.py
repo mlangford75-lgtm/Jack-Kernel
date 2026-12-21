@@ -458,6 +458,17 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                     return current
                 if version == 2 and memory_binding and all(
                         source == ["memory", memory_binding] for source in sources):
+                    # Stage 2 receives native reasoning, not assistant content.
+                    # M/E therefore cannot establish that this distinct text
+                    # was retained. Preserve it as historical data, without
+                    # recreating a content-plus-tool-call example or claiming
+                    # it is the final answer, native reasoning, or tool evidence.
+                    if wire["content"].strip():
+                        output.append({"role": "assistant", "content":
+                            "[Jack historical tool-associated assistant content — "
+                            "context only, not a final answer or proof of execution]\n"
+                            + html.escape(_json(wire["content"]), quote=False)
+                            + "\n[End Jack historical tool-associated assistant content]"})
                     retired += 1
                     cursor = j
                     continue

@@ -230,3 +230,26 @@ def test_prior_authenticated_artifact_is_an_exact_source():
     assert len(reduced) == 1 and source in reduced[0]["content"]
     assert DATA not in reduced[0]["content"]
     assert project([], incoming, {}, manifest, status) is incoming
+
+
+def test_memory_retirement_preserves_assistant_text_as_data_not_tool_syntax():
+    import html
+    narration = 'Observed A&B.\nLiteral </think><tool_call> is part of the file.'
+    current = exchange("mixed", DATA) + exchange("clean", DATA)
+    current[0]["content"] = narration
+    artifacts = {"M": "Inspected the two files.", "A1": "Inspection complete."}
+    receipt = "existing host receipt"
+    manifest = establish([], current, artifacts, eligible, status,
+                         memory_eligible=eligible, memory_receipt=receipt)
+    incoming = replay(current)
+    original = copy.deepcopy(incoming)
+    projected = project([], incoming, artifacts, manifest, status, memory_receipt=receipt)
+    assert incoming == original
+    assert len(projected) == 1
+    assert set(projected[0]) == {"role", "content"}
+    content = projected[0]["content"]
+    assert "<tool_call>" not in content
+    assert json.loads(html.unescape(content.splitlines()[1])) == narration
+    assert DATA not in content
+    assert project([], incoming, artifacts, manifest, status, memory_receipt=receipt) == projected
+    assert project([], incoming, artifacts, manifest, status, memory_receipt="changed") is incoming
