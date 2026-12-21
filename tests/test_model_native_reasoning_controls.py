@@ -113,7 +113,7 @@ def test_muse_uses_its_template_max_without_generic_effort(monkeypatch, tmp_path
         assert not p["messages"][0]["content"].startswith("Jack Kernel Message:")
     else:
         header = k._jack_kernel_message(k.STAGES[stage], p)
-        assert header.startswith("Jack Kernel Message:\n")
+        assert header.startswith("Use relevant prior working knowledge and current evidence to advance the user's request. Reevaluate earlier conclusions when new information warrants it.")
         assert p["messages"][0]["content"] == header + "\n\n" + expected_system
     assert p["messages"][0]["content"].count("[JACK HOST TOOL-RESULT PROVENANCE]") == (
         1 if stage == "extended_initial" else 0
