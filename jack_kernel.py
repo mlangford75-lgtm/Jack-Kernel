@@ -8427,8 +8427,66 @@ def _kernel_message_tool_hint(name: str, role: str) -> Optional[str]:
     return _KERNEL_ROLE_TOOL_OVERRIDES.get(hint_role, {}).get(group, base)
 
 
+def _kernel_scratch_guidance(role: str, ordinary_native: bool, inspector: bool, has_tools: bool) -> str:
+    # A managed harness starts in a verified selected workspace. Its scratch
+    # convention is path guidance only, never an execution or mutation grant.
+    # Do not expose this instruction to dedicated read-only or memory stages.
+    managed_runtime = re.fullmatch(r"jack-harness-([0-9a-f]{32})", RUNTIME_ID)
+    if (has_tools and not inspector and (ordinary_native or role in {"agentic", "coder", "synthesis", "one_shot"})
+            and managed_runtime):
+        scratch = ".jack-tmp/" + managed_runtime.group(1)
+        return (
+            f"Agent scratch directory (relative to the selected workspace): {scratch}. "
+            "If authorized temporary files are needed, create this directory using the available tools. "
+            "Use consistent workspace-relative or native absolute paths across shells and runtimes, "
+            "not /tmp or system TEMP. Do not create scratch files unnecessarily."
+        )
+    return ""
+
+
 def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
     """Stable host mode/tool synopsis of the actual backend request, not authority."""
+    role = _kernel_message_role(profile)
+    ordinary_native = NATIVE_MODE and profile.name == "Native answer"
+    alignment = {
+        "architect": "Interpret the user's request, investigate relevant dependencies and design an actionable plan. Match the depth of investigation and design to the actual task. For simple requests, provide a concise handoff without unnecessary investigation. You have read-only authority; Coder owns implementation and the final answer.",
+        "coder": "Evaluate the architectural plan against the user's request. Implement evaluated work and correct deficiencies in the plan. Verify that the result satisfies the user's requirements.",
+        "agentic": "Use relevant prior working knowledge and current evidence to advance the user's request. Reevaluate earlier conclusions when new information warrants it.",
+        "inspector": "Local filesystem mutation and general-purpose command execution are unavailable; continue all other authorized investigation relevant to the request.",
+        "debugger": "Remain report-only; do not modify project files.",
+    }
+    if ordinary_native or (profile.allow_tools and role in alignment):
+        lines = [] if ordinary_native else [alignment[role]]
+        has_tools = profile.allow_tools and bool(surface.get("tools")) and surface.get("tool_choice") != "none"
+        if _RUNTIME_PATH_POLICY is not None and has_tools:
+            policy = _runtime_path_policy()
+            if policy.workspace_enabled:
+                lines.append("Operate within the authorized workspace. Respect restricted paths.")
+            elif policy.user_never_roots:
+                lines.append("Respect restricted paths.")
+        # Retain the actual caller's explicit tool-selection cue, not an inventory.
+        choice = surface.get("tool_choice")
+        if has_tools and choice not in (None, "auto"):
+            forced = choice.get("function", {}).get("name") if isinstance(choice, dict) and isinstance(choice.get("function"), dict) else None
+            names = {
+                tool["function"]["name"] for tool in surface["tools"]
+                if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
+                and isinstance(tool["function"].get("name"), str)
+                and (forced is None or tool["function"]["name"] == forced)
+            }
+            if names:
+                lines.append("Available tools (see caller-provided schemas): " + ", ".join(
+                    name if re.fullmatch(r"[A-Za-z0-9_.:-]+", name) else json.dumps(name, ensure_ascii=True)
+                    for name in sorted(names)))
+        if not ordinary_native and not has_tools:
+            lines.append("Tools: none available in this request.")
+            if role == "debugger":
+                lines.append("Audit only supplied evidence. External files and runtime behavior are unverified; do not claim independent inspection or invent findings.")
+        scratch = _kernel_scratch_guidance(role, ordinary_native, _inspector_enabled(), has_tools)
+        if scratch:
+            lines.append(scratch)
+        return "\n".join(lines)
+
     inspector = _inspector_enabled()
     planner = AGENTIC_CODER_MODE and profile.name == "Agentic Coder Planner"
     if inspector:
@@ -8522,19 +8580,9 @@ def _jack_kernel_message(profile: StageProfile, surface: Dict[str, Any]) -> str:
         lines.append("Tools: none available in this request.")
         if role == "debugger":
             lines.append("Audit only supplied evidence. External files and runtime behavior are unverified; do not claim independent inspection or invent findings.")
-    # A managed harness starts in a verified selected workspace. Its scratch
-    # convention is path guidance only, never an execution or mutation grant.
-    # Do not expose this instruction to dedicated read-only or memory stages.
-    managed_runtime = re.fullmatch(r"jack-harness-([0-9a-f]{32})", RUNTIME_ID)
-    if (names and not inspector and (ordinary_native or role in {"agentic", "coder", "synthesis", "one_shot"})
-            and managed_runtime):
-        scratch = ".jack-tmp/" + managed_runtime.group(1)
-        lines.append(
-            f"Agent scratch directory (relative to the selected workspace): {scratch}. "
-            "If authorized temporary files are needed, create this directory using the available tools. "
-            "Use consistent workspace-relative or native absolute paths across shells and runtimes, "
-            "not /tmp or system TEMP. Do not create scratch files unnecessarily."
-        )
+    scratch = _kernel_scratch_guidance(role, ordinary_native, inspector, bool(names))
+    if scratch:
+        lines.append(scratch)
     if planner:
         lines.extend(("", "Use only advertised capabilities. If an operation is unavailable, explain the limitation and provide useful work within your role, including a textual deliverable where appropriate. Do not substitute unrelated tool calls for a final answer."))
     elif ordinary_native:
@@ -13673,8 +13721,10 @@ class OpenAICompatibleBackend:
                 )
             if _SEQUENTIAL_TOOL_CALLS.get() and tool_surface.get("tools") and tool_surface.get("tool_choice") != "none":
                 kernel_message += "\nCaller tool scheduling: propose at most one tool call per generation; wait for its result before another."
-            stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
-            stage_system = kernel_message + ("\n\n" + stage_system if stage_system else "")
+            kernel_message = kernel_message.strip("\n")
+            if kernel_message:
+                stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
+                stage_system = kernel_message + ("\n\n" + stage_system if stage_system else "")
 
         cache_probe_regions = ()
         if AGENTIC_MODE:

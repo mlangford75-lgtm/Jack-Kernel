@@ -231,7 +231,7 @@ def test_omni_debugger_without_inspection_tools_retains_report_only_contract():
     assert kept == [read]
     assert choice == "auto"
     synopsis = k._jack_kernel_message(k.STAGES["debug_pass_1"], {})
-    assert "Report-only" in synopsis
+    assert synopsis.startswith("Remain report-only; do not modify project files.")
     assert "External files and runtime behavior are unverified" in synopsis
 
 

@@ -76,7 +76,7 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 wire = payloads[0]
                 assert wire["messages"][0]["role"] == "system"
                 header = k._jack_kernel_message(k.STAGES["coder_planner"], wire)
-                assert header.startswith("Role: Investigate dependencies and design an actionable plan.\n")
+                assert header.startswith("Interpret the user's request, investigate relevant dependencies and design an actionable plan. Match the depth of investigation and design to the actual task. For simple requests, provide a concise handoff without unnecessary investigation. You have read-only authority; Coder owns implementation and the final answer.")
                 assert "Mode:" not in header and "Filesystem:" not in header
                 assert wire["messages"][0]["content"] == (
                     header + "\n\n" + k.STAGES["coder_planner"].prompt + k.TOOL_RESUME_PROVENANCE_NOTE)
@@ -931,7 +931,7 @@ def test_backend_planner_read_tools_executor_full_tools(monkeypatch, tmp_path):
             assert set(x["function"]["name"] for x in second["tools"]) == {"read", "bash", "write"}
             assert [m["role"] for m in first["messages"]] == ["system", "user"]
             header = k._jack_kernel_message(k.STAGES["coder_planner"], first)
-            assert header.startswith("Role: Investigate dependencies and design an actionable plan.\n")
+            assert header.startswith("Interpret the user's request, investigate relevant dependencies and design an actionable plan. Match the depth of investigation and design to the actual task. For simple requests, provide a concise handoff without unnecessary investigation. You have read-only authority; Coder owns implementation and the final answer.")
             assert "Mode:" not in header and "Filesystem:" not in header
             assert first["messages"][0]["content"].startswith(header + "\n\n" + k.CODER_PLANNER_PROMPT)
             assert "You have read-only inspection authority" in first["messages"][0]["content"]

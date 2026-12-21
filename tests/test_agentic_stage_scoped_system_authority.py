@@ -239,7 +239,7 @@ def test_same_turn_review_control_is_system_owned(monkeypatch, tmp_path, stream)
     wire = received[0]["messages"]
     assert [m["role"] for m in wire] == ["system", "user"]
     header = k._jack_kernel_message(k.STAGES["extended_initial"], {})
-    assert header.startswith("Jack Kernel Message:\n")
+    assert header.startswith("Use relevant prior working knowledge and current evidence to advance the user's request. Reevaluate earlier conclusions when new information warrants it.")
     assert wire[0]["content"] == header + "\n\n" + k.AGENTIC_FINAL_REVIEW_PROMPT
     assert CALLER not in json.dumps(wire)
     assert wire[1]["content"] == (

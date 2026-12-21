@@ -167,7 +167,7 @@ def test_actual_backend_payload_preserves_single_caller_prefix(monkeypatch):
     assert outbound[0]["role"] == "system"
     # Restore the pre-existing caller-first wire contract, not a new prompt.
     header = mod._jack_kernel_message(profile, client.payloads[0])
-    assert header.startswith("Jack Kernel Message:\n")
+    assert header.startswith("Use relevant prior working knowledge and current evidence to advance the user's request. Reevaluate earlier conclusions when new information warrants it.")
     system = outbound[0]["content"]
     assert system == (header + "\n\n" + CALLER + DELIMITER + original_stage
                       + mod.TOOL_RESUME_PROVENANCE_NOTE)

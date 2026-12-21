@@ -30,7 +30,7 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
         prompt = payload["messages"][0]["content"]
         assert system in prompt
         assert k.TOOL_RESUME_PROVENANCE_NOTE in prompt
-        assert "Tools: use the advertised caller-provided schemas." in prompt
+        assert "Jack Kernel Message:" not in prompt
         assert "Role:" not in prompt
         assert "read — Read files" not in prompt
         assert payload["messages"][1:] == history
@@ -149,7 +149,7 @@ def test_specialized_agent_remains_unchanged(monkeypatch, tmp_path):
     try:
         profile = k.STAGES["extended_initial"]
         assert "temperature" in backend._sampling_for_profile(profile)
-        assert "Role:" in k._jack_kernel_message(profile, {})
+        assert k._jack_kernel_message(profile, {}).startswith("Evaluate the architectural plan against the user's request. Implement evaluated work and correct deficiencies in the plan. Verify that the result satisfies the user's requirements.")
         assert k._stage_requires_user_continuation(profile)
         assert "stop" not in k.sanitize_agent_request({
             "messages": [{"role": "user", "content": "Task"}], "stop": "END"})
