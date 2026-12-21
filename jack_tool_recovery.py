@@ -34,6 +34,9 @@ _INCOMPATIBLE_PARAMETER = "Executor reported an unsupported named command parame
 _NULL_DEVICE_PATH = "Executor reported an incompatible null-device output path."
 _SUBSYSTEM_LAUNCH_DENIED = "Executor reported access denied during subsystem instance creation."
 _PYTHON_INSTALL_ALIAS = "Executor reported a Python installation alias instead of an interpreter."
+_JUSTIFICATION_REQUIRES_PERMISSIONS = (
+    "Executor rejected `justification` without explicit `sandbox_permissions`."
+)
 
 
 @lru_cache(maxsize=1)
@@ -300,6 +303,9 @@ def _reported_command_diagnostic(name: str, error: str) -> str:
             r"or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases\.\r?$",
             error):
         return _PYTHON_INSTALL_ALIAS
+    from jack_tool_outcomes import reported_parameter_rejection
+    if reported_parameter_rejection(name, error):
+        return _JUSTIFICATION_REQUIRES_PERMISSIONS
     return ""
 
 
@@ -661,6 +667,15 @@ class ToolRecoveryState:
                         "Do not invoke the store shortcut without arguments, install software "
                         "or change global aliases merely to recover this invocation. "
                         "If the required interpreter is unavailable, report the prerequisite."
+                    )
+                if error == _JUSTIFICATION_REQUIRES_PERMISSIONS:
+                    return (
+                        "The executor rejected the tool call because `justification` was "
+                        "supplied without explicit `sandbox_permissions`. For ordinary "
+                        "sandboxed commands, omit `justification` and retry the command. "
+                        "Do not request unsandboxed or escalated permissions merely to "
+                        "satisfy `justification`. Only supply `sandbox_permissions` if the "
+                        "task genuinely requires elevated access within existing authority."
                     )
                 if launcher_error.search(error):
                     return (

@@ -69,6 +69,19 @@ def reported_process_launch_rejection(tool_name: Any, content: Any) -> bool:
     ) is not None
 
 
+# Exact pre-execution parameter-validation rejection reported by Codex before
+# launching a process. Never match arbitrary stdout or fabricate an exit code.
+def reported_parameter_rejection(tool_name: Any, content: Any) -> bool:
+    if tool_name != "exec_command" or not isinstance(content, str):
+        return False
+    return re.fullmatch(
+        r'`justification` requires an explicit `sandbox_permissions`;\s+'
+        r'use `sandbox_permissions: "require_escalated"` for unsandboxed execution,\s+'
+        r"or omit `justification`\.",
+        content.strip(),
+    ) is not None
+
+
 def _completed_command_header(tool_name: Any, content: Any):
     """Recognize only the observed completed-command executor envelope."""
     if tool_name != "exec_command" or not isinstance(content, str):
@@ -85,11 +98,13 @@ def _completed_command_header(tool_name: Any, content: Any):
 
 
 def reported_completed_command_outcome(tool_name: Any, content: Any) -> str:
-    """Reported process exit status, not task success or proof of effects.
+    """Reported process exit status or exact pre-execution parameter rejection.
 
     Call only after binding the actual released tool identity. Structured
     executor outcomes retain precedence; unrecognized returns stay UNKNOWN.
     """
+    if reported_parameter_rejection(tool_name, content):
+        return FAILED
     header = _completed_command_header(tool_name, content)
     if header is None:
         return UNKNOWN

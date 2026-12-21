@@ -4592,6 +4592,19 @@ def _stage_recovery_notice_seen(history: List[Dict[str, Any]], stage_key: str, m
                for item in history[start:])
 
 
+def _stage_recovery_content_seen(history: List[Dict[str, Any]], stage_key: str, content: str) -> bool:
+    """Check identical host-created recovery notice text only within the active stage/turn."""
+    target = active_response_target(history)
+    start = int(target["history_index"]) + 1 if target is not None else 0
+    return any(
+        isinstance(item, dict)
+        and item.get("_jack_internal_tool_validation_rejection") is True
+        and item.get("_jack_internal_acg_notice_stage") == stage_key
+        and item.get("content") == content
+        for item in history[start:]
+    )
+
+
 def _coder_planner_repeated_inspection_pending(history: List[Dict[str, Any]]) -> bool:
     target = active_response_target(history)
     return bool(target is not None and any(
@@ -18296,21 +18309,29 @@ class JackQwenKernel:
         if process_advice_due:
             operation_advice = " ".join(filter(None, (operation_advice, PROCESS_LAUNCH_REJECTION_ADVICE)))
         if operation_advice:
-            notice = {
-                "role": "user",
-                "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
-                           + _stage_recovery_advice(operation_advice, state.stage_key),
-                **({"_jack_internal_process_launch_advisory": state.stage_key}
-                   if process_advice_due else {}),
-                "_jack_internal_tool_validation_rejection": True,
-                **({"_jack_internal_failed_effect_advisory": state.stage_key}
-                   if effect_advice_due else {}),
-                **({"_jack_internal_debugger_effect_advisory": state.stage_key}
-                   if debugger_advice_due else {}),
-            }
-            if AGENTIC_CODER_MODE and state.stage_key == "coder_planner":
-                notice["_jack_internal_coder_planner_advisory"] = True
-            history.append(notice)
+            notice_content = (
+                "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n"
+                + _stage_recovery_advice(operation_advice, state.stage_key)
+            )
+            has_specialized_marker = bool(
+                process_advice_due or effect_advice_due or debugger_advice_due
+            )
+            if has_specialized_marker or not _stage_recovery_content_seen(history, state.stage_key, notice_content):
+                notice = {
+                    "role": "user",
+                    "content": notice_content,
+                    "_jack_internal_acg_notice_stage": state.stage_key,
+                    **({"_jack_internal_process_launch_advisory": state.stage_key}
+                       if process_advice_due else {}),
+                    "_jack_internal_tool_validation_rejection": True,
+                    **({"_jack_internal_failed_effect_advisory": state.stage_key}
+                       if effect_advice_due else {}),
+                    **({"_jack_internal_debugger_effect_advisory": state.stage_key}
+                       if debugger_advice_due else {}),
+                }
+                if AGENTIC_CODER_MODE and state.stage_key == "coder_planner":
+                    notice["_jack_internal_coder_planner_advisory"] = True
+                history.append(notice)
         if tracker.consecutive_failures and not state.deferred_tool_rejection_errors:
             # Only a newly returned failure can trigger a new advisory. An
             # UNKNOWN return must not replay stale failure guidance.
@@ -18347,14 +18368,17 @@ class JackQwenKernel:
                 recovery_advice = ""
             advisory = _stage_recovery_advice(recovery_advice, state.stage_key)
             if advisory:
-                notice = {
-                    "role": "user",
-                    "content": "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n" + advisory,
-                    "_jack_internal_tool_validation_rejection": True,
-                }
-                if is_planner:
-                    notice["_jack_internal_coder_planner_advisory"] = True
-                history.append(notice)
+                notice_content = "[JACK INTERNAL TOOL RECOVERY — NOT A NEW USER REQUEST]\n" + advisory
+                if not _stage_recovery_content_seen(history, state.stage_key, notice_content):
+                    notice = {
+                        "role": "user",
+                        "content": notice_content,
+                        "_jack_internal_acg_notice_stage": state.stage_key,
+                        "_jack_internal_tool_validation_rejection": True,
+                    }
+                    if is_planner:
+                        notice["_jack_internal_coder_planner_advisory"] = True
+                    history.append(notice)
         return history
 
     async def _retire_pending_tool_resume(
