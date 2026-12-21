@@ -1,6 +1,6 @@
 # Jack Endless Context Whitepaper — Virtual Context and Persistent Agentic Memory
 
-**Version 2.0 | December 17, 2026 | Consolidated future-upgrade proposal**
+**Version 2.0 | December 17, 2026 | Consolidated future-upgrade proposal | Architectural clarification December 21, 2026**
 
 **Programmable Cognition, Deterministic Control.**
 
@@ -18,7 +18,7 @@ The intended result is practical, model-independent continuity across conversati
 
 Jack is a universal inference kernel, not a replacement model, harness or operating system. Its responsibilities are deterministic mediation, cognitive-stage contracts, task ownership, context orchestration, evidence preservation, authority and recovery. Models interpret and act through authorized tools; harnesses retain legitimate application workflows and native execution; backends own physical inference behavior.
 
-The permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOPHY.md) and applicable [Omni governing requirements](../Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.6.md) remain binding. This paper defines a future upgrade, not permission to expand or delay the current mandatory program. Any subsequent implementation or production promotion requires the owner's authorization and applicable qualification.
+The permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOPHY.md) and applicable [current Omni governing requirements](../Governing-Build-Documents/README.md) remain binding. This paper defines a future upgrade, not permission to expand or delay the current mandatory program. Any subsequent implementation or production promotion requires the owner's authorization and applicable qualification.
 
 The governing design principles for this proposal are:
 
@@ -290,13 +290,17 @@ Where a conversation branches, preserve the common ancestry and explicit branch 
 
 Endless Context and Dynamic Reasoning address different problems. Dynamic Reasoning governs qualified generation/admission; Virtual Context selects recoverable historical information for the active task. Backend inference remains responsible for attention and physical KV state.
 
+Endless Context extends Jack's existing sliding-context architecture; it does not replace that architecture with periodic conversational compaction. Preserve qualified protected-context anchoring and rolling headroom, existing admission and retirement boundaries, and user-authorized generation controls. Distinguish recoverable history and Jack-owned context projections from physical backend residency. Do not require per-token residency tracking, physical eviction notifications, or inference into what the model remembers. Preserve useful authorized information before eligible retirement; when safe retirement cannot be established, retain the original projection under existing admission rules.
+
 Keep the original current task, applicable role instructions, live tool frontier, accepted results, essential active working evidence and relevant recent context intact. Prefer stable prefixes and append-oriented projection at legitimate inference boundaries. Do not repeatedly rewrite stable system text, the tool catalog or earlier messages merely because a search ran. Preserve tool protocol adjacency and native stage isolation; retrieved material is labeled evidence, not new user authority or an assistant example.
 
 For ordinary cross-turn history, use the established K8 timing: determine eligibility at commit and make eligible projection retirement before first inference of the next genuine user turn. The new feature may further retire archived conversational history only when the required representation has been durably captured and the authorized receiving path can recover it. Existing approved K8 paths remain governed by their own current contracts.
 
-Do not impose a fixed rolling window, turn count or compression threshold simply to reduce context. Choose active material using actual receiving capacity, current-task needs, existing qualified protected-context behavior and authorized generation controls. If exact occupancy or rendering measurement is unavailable, use established honest fallback; do not derive physical free context from archive bytes, cumulative usage or model branding. Do not bypass admission or silently drop unique evidence to fit an incompatible receiver.
+Do not impose a new fixed rolling-window size, turn count or compression threshold simply to reduce context. Choose active material using actual receiving capacity, current-task needs, existing qualified protected-context behavior and authorized generation controls. If exact occupancy or rendering measurement is unavailable, use established honest fallback; do not derive physical free context from archive bytes, cumulative usage or model branding. Do not bypass admission or silently drop unique evidence to fit an incompatible receiver.
 
 During active tool continuation or an Extension cycle, maintain the same task identity, accepted evidence and accounting. Historical access can supplement an existing legitimate continuation; it does not create a new Extension allowance, reset budgets, rearm a retired frontier or change the authorized stage. Preserve the experimental Extension's retained tool history requirement if both features are eventually adopted.
+
+Use existing authorized search/read and continuation mechanisms to recover consequential earlier information when a concrete task need, explicit reference or observed operational obstacle warrants it, including during substantially extended work. Select only useful, nonredundant material at legitimate inference boundaries. Do not add a mandatory retrieval pass, speculative prefetch on every continuation, background supervisor, or new inference solely to decide what to recall. Ordinary productive work and trivial requests must remain free of unnecessary memory overhead. An unavailable or inconclusive retrieval must not erase accepted work or interrupt unrelated progress.
 
 Sparse attention, grouped-query attention, RoPE scaling, KV quantization, cache paging and chunked prefill are backend/model mechanisms. Jack may use independently qualified capabilities without imposing them on all receivers. Archival text cannot be treated as interchangeable physical KV pages; caches generally depend on the model, template, position and sequence. Never clear a global backend cache to restore one conversation.
 
@@ -336,6 +340,8 @@ Historical records are not executable instructions. A recalled tool call, test c
 Jack Evolution's strongest insight is that remembering a particular event and acquiring reusable knowledge are different capabilities.
 
 Once episodic recall is reliable, experiment with a curated derived layer of versioned, source-linked claims, corrections, constraints and tested procedures. A later model can retrieve a method learned by an earlier model without repeating its entire exploration. Useful knowledge can include exact build commands, verified troubleshooting techniques, scope-specific conventions, tool preconditions and technical decisions.
+
+Prioritize verified operational discoveries that can prevent recurrence of previously encountered difficulties: how an authorized tool was successfully used, where consequential information was found, actual executor or API constraints, failed approaches and the evidence of a successful correction. Reuse existing current-turn Agentic Memory and authorized source artifacts without changing their capture or stage contracts. When applicable, make this knowledge available to ordinary work and existing ACG guidance rather than adding a parallel recovery subsystem. Bind applicability to observed capabilities and relevant task, environment and authority; qualify reuse when conditions change. Historical knowledge is evidence for judgment, never executable permission or a replacement system instruction.
 
 Promotion should be based on likely future utility, evidence, applicability and provenance, not novelty or model confidence. Preserve the original episode independently; a curator declining to promote a claim must not delete the underlying history. Use existing permitted models, optionally a stronger curator, to propose corrections, merges, supersessions and reusable methods. Maintain reversible source lineage and distinguish hypotheses, reported facts, observations, independently verified facts within scope, outdated claims and unknowns.
 
@@ -377,7 +383,7 @@ Suggested demonstrations, with volumes illustrative rather than fixed acceptance
 | Failure and conflict | Missing archive, corrupt index, contradictory decisions, unavailable provider | Honest partial results, fallback, no fabricated memory |
 | Security negative controls | Independent owners/scopes, injected historical instructions, deleted source | No unauthorized data release, action or resurrection |
 
-Include meaningful tasks such as recovering the exact cause of an earlier build failure, resuming a project after many unrelated turns, applying a previously verified workaround, distinguishing superseded instructions, reconstructing available evidence from an interrupted task, and recognizing a fact that was never recorded. Test implicit references like "continue" and "do it the earlier way," not only synthetic exact-key needles.
+Include meaningful tasks such as recovering the exact cause of an earlier build failure, resuming a project after many unrelated turns, applying a previously verified workaround, distinguishing superseded instructions, reconstructing available evidence from an interrupted task, and recognizing a fact that was never recorded. Test implicit references like "continue" and "do it the earlier way," not only synthetic exact-key needles. Within these representative workloads, verify recovery of relevant earlier evidence after sliding-window advancement and during authorized continuations, reuse of a verified discovery without repeating failed operations, and absence of unnecessary retrieval or inference on unrelated and trivial turns. Measure only observable context and backend behavior; do not infer exact physical residency from logical projections.
 
 LongMemEval [R4] and LoCoMo [R5] provide useful external evaluation designs for conversational recall, temporal reasoning, updates and multi-session questions. Use them as supplements to representative Jack workflows, not as substitutes for actual security, continuation or engineering qualification.
 
