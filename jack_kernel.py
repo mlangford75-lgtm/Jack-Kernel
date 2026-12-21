@@ -4140,16 +4140,21 @@ def _coder_registered_inspection_contract(name: Any) -> Any:
 
 
 def _coder_planner_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Expose existing Pi inspection or exact operator-registered inspection tools."""
+    """Expose authorized inspections and authentic client catalog discovery."""
     if not isinstance(tools, list):
         return []
+    from jack_responses_compat import bound_client_search_available
+    # Discovery only returns schemas. All discovered operations still pass
+    # this same read-only projection and the planner's admission checks.
+    discovery = bound_client_search_available(tools)
     return [
         t for t in tools
         if isinstance(t, dict)
         and t.get("type") == "function"
         and isinstance(t.get("function"), dict)
         and isinstance(t["function"].get("name"), str)
-        and (_read_only_capability(t["function"].get("name")) == "native_inspect"
+        and ((discovery and t["function"].get("name") == "tool_search")
+             or _read_only_capability(t["function"].get("name")) == "native_inspect"
              or (_read_only_capability(t["function"].get("name")) == "registered_inspect"
                  and _registered_read_only_schema_matches(t)))
     ]
@@ -4936,14 +4941,18 @@ def _coder_planner_safe_inspection_command(command: Any) -> bool:
     return True
 
 
-def _coder_planner_tool_errors(calls: Any) -> List[str]:
+def _coder_planner_tool_errors(calls: Any, tools: Any = None) -> List[str]:
     """Validate inspection authority and registered argument contracts before release."""
+    from jack_responses_compat import bound_client_search_available
+    discovery = bound_client_search_available(tools)
     errors: List[str] = []
     if not isinstance(calls, list):
         return ["Planner tool-call batch is invalid"]
     for index, call in enumerate(calls):
         function = (call.get("function") or {}) if isinstance(call, dict) else {}
         name = function.get("name") if isinstance(function, dict) else None
+        if discovery and name == "tool_search":
+            continue
         capability = _read_only_capability(name)
         if capability == "native_inspect":
             continue
@@ -5273,7 +5282,7 @@ def _coder_isolate_planner_request(stage_messages, profile, tools=None, source_h
                         function = call.get("function") or {}
                         if (isinstance(function, dict)
                                 and (function.get("name") in _CODER_PLANNER_READ_TOOLS
-                                     or not _coder_planner_tool_errors([call]))
+                                     or not _coder_planner_tool_errors([call], tools))
                                 and isinstance(call.get("id"), str)):
                             trusted_calls.add(call["id"])
                 elif original.get("role") == "tool":
@@ -15455,14 +15464,14 @@ class JackQwenKernel:
             if incomplete_tool_generation:
                 validation_errors.insert(0, "Backend terminated before completing the tool proposal; no proposed call was executed. Recover the interrupted generation.")
             if AGENTIC_CODER_MODE and stage_key == "coder_planner":
-                validation_errors += _coder_planner_tool_errors(msg["tool_calls"])
+                validation_errors += _coder_planner_tool_errors(msg["tool_calls"], effective_tools)
             if validation_errors and not incomplete_tool_generation:
                 schema_siblings = _recoverable_schema_siblings(
                     msg["tool_calls"], effective_tools,
                 )
                 if AGENTIC_CODER_MODE and stage_key == "coder_planner":
                     schema_siblings = [call for call in schema_siblings
-                                       if not _coder_planner_tool_errors([call])]
+                                       if not _coder_planner_tool_errors([call], effective_tools)]
                 if schema_siblings:
                     schema_rejection_errors = list(validation_errors)
                     LOG.info("%s withholding %d malformed tool call(s); validating remaining siblings",
@@ -16421,14 +16430,14 @@ class JackQwenKernel:
             if incomplete_tool_generation:
                 validation_errors.insert(0, "Backend terminated before completing the tool proposal; no proposed call was executed. Recover the interrupted generation.")
             if AGENTIC_CODER_MODE and stage_key == "coder_planner":
-                validation_errors += _coder_planner_tool_errors(message["tool_calls"])
+                validation_errors += _coder_planner_tool_errors(message["tool_calls"], effective_tools)
             if validation_errors and not incomplete_tool_generation:
                 schema_siblings = _recoverable_schema_siblings(
                     message["tool_calls"], effective_tools,
                 )
                 if AGENTIC_CODER_MODE and stage_key == "coder_planner":
                     schema_siblings = [call for call in schema_siblings
-                                       if not _coder_planner_tool_errors([call])]
+                                       if not _coder_planner_tool_errors([call], effective_tools)]
                 if schema_siblings:
                     schema_rejection_errors = list(validation_errors)
                     LOG.info("%s withholding %d malformed tool call(s); validating remaining siblings",
@@ -17428,7 +17437,7 @@ class JackQwenKernel:
             if _tool_call_validation_errors(calls, projected):
                 raise HTTPException(status_code=500, detail="Inspector attempted to checkpoint a call outside its read-only authority")
         if AGENTIC_CODER_MODE and stage_key == "coder_planner":
-            errors = _coder_planner_tool_errors(calls) + _tool_call_validation_errors(calls, _coder_planner_tools(tools))
+            errors = _coder_planner_tool_errors(calls, tools) + _tool_call_validation_errors(calls, _coder_planner_tools(tools))
             if errors or tool_choice == "none":
                 raise HTTPException(status_code=500, detail="Architect attempted to checkpoint a call outside its read-only tool authority")
 
@@ -23169,10 +23178,11 @@ def completion_envelope(result: KernelResult) -> Dict[str, Any]:
 
 
 def _responses_client_tool_search_supported() -> bool:
-    # Client-side discovery uses the ordinary pending-tool successor path.
-    # Keep dedicated managed-inspection and distinct report/research flows on
-    # their existing direct contract until native discovery is qualified there.
-    return bool((NATIVE_MODE or AGENTIC_MODE) and not _managed_inspection_mode()
+    # Coder uses the ordinary pending-tool successor path, including its
+    # read-only planner projection. Managed inspection is not itself a reason
+    # to force eager schemas on the implementation stage. Inspector and the
+    # distinct report/research flows retain their existing direct contract.
+    return bool((NATIVE_MODE or AGENTIC_MODE) and not _inspector_enabled()
                 and not CODE_DEBUGGING_MODE and not DEEP_REASONING_MODE and not ULTRA_MODE)
 
 

@@ -1777,3 +1777,203 @@ def test_memory_profiles_retain_reusable_discoveries_without_new_authority(
         assert "Do not independently add discoveries" in stage.prompt
         assert "Do not issue tool calls" in stage.prompt
         assert "provided frozen native" in stage.prompt
+
+
+@pytest.mark.parametrize("reasoning_level,profile,expected", [
+    ("off", "balanced", True),
+    ("x-high", "balanced", True),
+    ("Local Agentic (Preserve Thinking)", "balanced", True),
+    ("Local Agentic (Preserve Thinking)", "coder", True),
+    ("inspector", "balanced", False),
+    ("code-debugging", "balanced", False),
+])
+def test_client_discovery_negotiation_preserves_mode_authority(monkeypatch, tmp_path, reasoning_level, profile, expected):
+    k = load(monkeypatch, tmp_path, profile=profile, reasoning_level=reasoning_level)
+    assert k._responses_client_tool_search_supported() is expected
+    assert k._runtime_identity_details()["responses_client_tool_search"] is expected
+
+
+@pytest.mark.parametrize("planner", ["flash", "balanced", "thorough"])
+def test_coder_discovery_defers_connector_catalog_and_preserves_read_only_projection(monkeypatch, tmp_path, planner):
+    import jack_responses_compat as compat
+    from types import SimpleNamespace
+    k = load(monkeypatch, tmp_path, planner=planner)
+    schema = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
+    read = {"type": "function", "name": "read", "parameters": {"type": "object"}}
+    write = {"type": "function", "name": "write", "parameters": {"type": "object"}}
+    search = {"type": "tool_search", "execution": "client", "parameters": schema}
+    extras = [{"type": "function", "name": f"connector_{i}", "parameters": schema,
+               "defer_loading": True} for i in range(204)]
+    # No authentic client-search offer: retain the established direct path.
+    direct, _ = compat._chat_body({"input": "hi", "tools": [read, write, *extras]},
+                                 allow_client_tool_search=k._responses_client_tool_search_supported())
+    assert len(direct["tools"]) == 206
+    chat, kinds = compat._chat_body({"input": "hi", "tools": [read, write, search, *extras]},
+                                   allow_client_tool_search=k._responses_client_tool_search_supported())
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    try:
+        catalog = compat.bind_tool_catalog(chat["tools"])
+        names = lambda tools: [t["function"]["name"] for t in tools]
+        assert names(catalog) == ["read", "write", "tool_search"]
+        assert names(k._coder_planner_tools(catalog)) == ["read", "tool_search"]
+        assert names(k._coder_planner_tools(compat.backend_tool_catalog(catalog))) == ["read"]
+        call = {"id": "lookup", "function": {"name": "tool_search", "arguments": '{"query":"connector"}'}}
+        assert not k._coder_planner_tool_errors([call], catalog)
+        assert k._coder_planner_tool_errors([call], compat.backend_tool_catalog(catalog))
+        assert k._coder_planner_tool_errors([{"function": {"name": "write", "arguments": "{}"}}], catalog)
+        found = {"tool_call_id": "lookup", "content": compat._search_result_content({
+            "type": "tool_search_output", "execution": "client", "status": "completed",
+            "tools": [extras[0]]})}
+        state = SimpleNamespace(tools=catalog, tool_choice="auto", expected_tool_call_ids=("lookup",),
+                                history=[{"tool_calls": [call]}], accepted_tool_results=(found,))
+        expanded = compat.resumed_tool_catalog(state)
+        assert names(expanded) == ["read", "write", "tool_search", "connector_0"]
+        assert names(k._coder_planner_tools(expanded)) == ["read", "tool_search"]
+        assert k._coder_planner_tool_errors([{"function": {"name": "connector_0", "arguments": "{}"}}], expanded)
+        for streamed in (False, True):
+            history = [{"role": "user", "content": "hi"}]
+            k._coder_append_plan(history, response("Respond conversationally."))
+            payload, _ = backend._build_stage_request(model="test-model", messages=history,
+                secondary_system="", profile=k.STAGES["extended_initial"], tools=expanded,
+                tool_choice="auto", streamed=streamed)
+            assert names(payload["tools"]) == names(expanded)
+            assert "Additional client tools:" in payload["messages"][0]["content"]
+        assert not k.STAGES["extended_reflection"].allow_tools
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+        asyncio.run(backend.close())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_coder_client_discovery_crosses_owned_stage_boundaries(monkeypatch, tmp_path, stream):
+    import jack_responses_compat as compat
+    from cryptography.fernet import Fernet
+
+    async def exercise():
+        k = load(monkeypatch, tmp_path, planner="balanced")
+        schema = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
+        read = {"type": "function", "name": "read", "parameters": {
+            "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}, "defer_loading": True}
+        write = {"type": "function", "name": "write", "parameters": {"type": "object"}, "defer_loading": True}
+        offered = [{"type": "tool_search", "execution": "client", "parameters": schema}, read, write]
+        user = {"role": "user", "content": "Inspect and update the clock."}
+        calls = []
+        def proposal(name, ident, args):
+            return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": ident, "type": "function", "function": {"name": name, "arguments": args}}]},
+                "finish_reason": "tool_calls"}], "usage": {}}
+
+        class Backend:
+            async def chat(self, *, messages, secondary_system, profile, tools=None, tool_choice=None):
+                names = [t["function"]["name"] for t in tools or []]
+                calls.append((profile.name, names))
+                if len(calls) == 1:
+                    assert names == ["tool_search"]
+                    return proposal("tool_search", "discover-read", '{"query":"read file"}')
+                if len(calls) == 2:
+                    assert names == ["tool_search", "read"]
+                    return proposal("read", "inspect-clock", '{"path":"clock.html"}')
+                if len(calls) == 3:
+                    assert names == ["tool_search", "read"]
+                    return response("Use the verified clock structure and update the file.")
+                if len(calls) == 4:
+                    assert names == ["tool_search", "read", "write"]
+                    return proposal("write", "modify-clock", '{}')
+                if len(calls) == 5:
+                    assert names == ["tool_search", "read", "write"]
+                    return response("Updated the clock.")
+                assert profile.name == "Agentic native pass 2" and not names
+                return response("Clock structure inspected and updated.")
+
+            async def chat_stream(self, **kwargs):
+                result = await self.chat(**kwargs)
+                choice = result["choices"][0]
+                message = choice["message"]
+                delta = {"content": message.get("content", "")}
+                if message.get("tool_calls"):
+                    delta["tool_calls"] = [dict(c, index=i) for i, c in enumerate(message["tool_calls"])]
+                yield {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+                yield {"choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}],
+                       "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}}
+
+        kernel = k.JackQwenKernel(Backend(), k.CFG)
+        kernel._pending_authority._durable = k.DurablePendingStore(
+            tmp_path / "discovery-pending.sqlite3", Fernet.generate_key().decode("ascii"),
+            b"coder-discovery", lambda _: True)
+        items = [user]
+
+        async def request(expected):
+            body, kinds = compat._chat_body({"input": items, "tools": offered, "stream": stream},
+                                allow_client_tool_search=k._responses_client_tool_search_supported())
+            token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+            try:
+                if stream:
+                    output = "".join([b.decode() async for b in kernel.stream(body)])
+                    assert expected in output
+                else:
+                    result = await kernel.run(body)
+                    if result.tool_calls:
+                        assert result.tool_calls[0]["id"] == expected
+                    else:
+                        assert expected in str(result.content)
+            finally:
+                compat._RESPONSE_TOOL_KINDS.reset(token)
+
+        await request("discover-read")
+        items.extend([{"type": "tool_search_call", "execution": "client", "call_id": "discover-read",
+                       "arguments": {"query": "read file"}},
+                      {"type": "tool_search_output", "execution": "client", "call_id": "discover-read",
+                       "status": "completed", "tools": [read, write]}])
+        await request("inspect-clock")
+        items.extend([{"type": "function_call", "call_id": "inspect-clock", "name": "read",
+                       "arguments": '{"path":"clock.html"}'},
+                      {"type": "function_call_output", "call_id": "inspect-clock", "output": "Static clock"}])
+        await request("modify-clock")
+        items.extend([{"type": "function_call", "call_id": "modify-clock", "name": "write", "arguments": "{}"},
+                      {"type": "function_call_output", "call_id": "modify-clock", "output": "Updated"}])
+        await request("Updated the clock.")
+        assert [name for name, _ in calls] == [
+            "Agentic Coder Planner", "Agentic Coder Planner", "Agentic Coder Planner",
+            "Agentic native pass 1", "Agentic native pass 1", "Agentic native pass 2"]
+
+    asyncio.run(exercise())
+
+
+def test_managed_architect_can_discover_authentic_inspection_without_granting_mutation(monkeypatch, tmp_path):
+    import jack_responses_compat as compat
+    from types import SimpleNamespace
+    monkeypatch.setenv("JACK_INSPECTOR_LOCAL_WORKSPACE", str(tmp_path.resolve()))
+    k = load(monkeypatch, tmp_path, planner="balanced")
+    monkeypatch.setattr(k, "_secured_serving_ready", lambda: True)
+    k._bind_runtime_path_policy()
+    assert k._inspector_local_mcp_enabled()
+    definitions = k._inspector_local_tool_definitions()
+    namespace = {"type": "namespace", "name": "mcp__jack_inspector", "tools": [
+        {"type": "function", "name": t["name"], "parameters": t["inputSchema"],
+         "description": t["description"]} for t in definitions]}
+    search = {"type": "tool_search", "execution": "client", "parameters": {"type": "object"}}
+    direct, _ = compat._chat_body({"tools": [namespace]}, managed_inspector=True)
+    assert len(k._coder_planner_tools(direct["tools"])) == 5
+    chat, kinds = compat._chat_body({"tools": [search, {**namespace, "defer_loading": True}]},
+        managed_inspector=True, allow_client_tool_search=k._responses_client_tool_search_supported())
+    token = compat._RESPONSE_TOOL_KINDS.set(kinds)
+    try:
+        original = compat.bind_tool_catalog(chat["tools"])
+        assert len(k._coder_planner_tools(original)) == 1
+        call = {"id": "inspect-discovery", "function": {"name": "tool_search", "arguments": "{}"}}
+        mutation = {"type": "function", "name": "write", "parameters": {"type": "object"}}
+        accepted = {"tool_call_id": call["id"], "content": compat._search_result_content({
+            "type": "tool_search_output", "execution": "client", "status": "completed",
+            "tools": [namespace, mutation]})}
+        state = SimpleNamespace(tools=original, tool_choice="auto", expected_tool_call_ids=(call["id"],),
+                                history=[{"tool_calls": [call]}], accepted_tool_results=(accepted,))
+        expanded = compat.resumed_tool_catalog(state, managed_inspector=True)
+        planner = k._coder_planner_tools(expanded)
+        assert len(planner) == 6
+        assert "write" not in [t["function"]["name"] for t in planner]
+        inspection = {"function": {"name": "mcp__jack_inspector__list_directory",
+                                   "arguments": json.dumps({"path": str(tmp_path)})}}
+        assert not k._coder_planner_tool_errors([inspection], expanded)
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
