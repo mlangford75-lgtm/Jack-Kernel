@@ -1606,7 +1606,8 @@ _AGENTIC_STAGE2_BALANCED_EXHAUSTIVE_DIRECTIVE = _AGENTIC_STAGE2_THOROUGH_EXHAUST
 
 _AGENTIC_SOURCE_ONLY_WORKING_STATE_TRIGGER = (
     "Jack internal memory extraction, not a new user request. "
-    "Distill durable working state from the frozen source only. "
+    "Always distill the supplied current-turn native reasoning. "
+    "Output only its distillation, proportionate to the reasoning. "
     "Do not answer, resume reasoning, or describe the original task."
 )
 
