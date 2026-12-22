@@ -51,6 +51,10 @@ Each proposed repair must satisfy the permanent charter: preserve useful work an
 
 Prefer subtraction and reuse when they solve the problem. Do not create an elaborate mechanism to make a small optional improvement possible. If the change cannot justify its cost or complexity, preserve the functioning path.
 
+### 3.1 Correct discovered friction; do not invent friction
+
+The owner-approved [Building Philosophy §9.1](../../JACK_BUILDING_PHILOSOPHY.md#91-evidence-driven-friction-correction) is binding across the remaining work (December 21, 2026). Identify the actual obstacle, establish its root cause and ownership, correct it surgically using existing infrastructure where possible, and verify the affected behavior without disturbing successful paths. Do not add speculative restrictions, protocol machinery, prompts, feature redesigns or arbitrary limits to address unobserved problems. Consider the lesson across all applicable agents, models, harnesses and operating systems, without forcing identical mechanisms. Preserve approved requirements, authentic evidence, cognitive contracts, actual authority, security and established working behavior. No new feature program or release gate is authorized.
+
 ## 4. Finite closure, not perpetual audits
 
 Use the existing register as the single finding/disposition ledger. Do not create another audit register or parallel build program.
