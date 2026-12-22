@@ -22412,6 +22412,29 @@ def _agentic_forensic_journal() -> AgenticForensicJournal:
     return _AGENTIC_FORENSIC_JOURNAL
 
 
+_LEADING_THINK_WRAPPER_RE = re.compile(r"\A<think>.*?</think>", re.DOTALL)
+
+
+def _strip_leading_reasoning_wrapper_candidate(text: str) -> Optional[str]:
+    """Return candidate content after a single leading <think>...</think> wrapper, or None.
+
+    Used only as a fallback candidate for exact forensic journal verification when
+    a harness prepends streamed reasoning to assistant.content. Ambiguous or
+    malformed wrappers return None so original caller content is preserved.
+    """
+    if not isinstance(text, str) or not text.startswith("<think>"):
+        return None
+    match = _LEADING_THINK_WRAPPER_RE.match(text)
+    if match is None:
+        return None
+    if "<think>" in match.group(0)[len("<think>"):]:
+        return None
+    remainder = text[match.end():]
+    if not remainder or "<think>" in remainder or "</think>" in remainder:
+        return None
+    return remainder
+
+
 def _agentic_forensic_project_visible(
     retained: List[Dict[str, Any]], assistant_text: str
 ) -> Optional[List[Dict[str, Any]]]:
@@ -22419,6 +22442,18 @@ def _agentic_forensic_project_visible(
 
     No hidden text is stored; ambiguous duplicate U/M/A records remain opaque.
     """
+    projected = _agentic_forensic_project_visible_exact(retained, assistant_text)
+    if projected is not None:
+        return projected
+    candidate = _strip_leading_reasoning_wrapper_candidate(assistant_text)
+    if candidate is None or _agentic_unwrap_flash_trailing_id(candidate)[0] is None:
+        return None
+    return _agentic_forensic_project_visible_exact(retained, candidate)
+
+
+def _agentic_forensic_project_visible_exact(
+    retained: List[Dict[str, Any]], assistant_text: str
+) -> Optional[List[Dict[str, Any]]]:
     latest_user = next(
         (m for m in reversed(retained) if _jack_is_authentic_user_message(m)), None
     )
