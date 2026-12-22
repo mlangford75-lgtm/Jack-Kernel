@@ -1587,13 +1587,15 @@ _AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE = (
     "Do not execute work, request investigation, continue reasoning, add findings "
     "or recommendations, or reconstruct the original request or completed answer. "
     "Jack stores those separately.\n\n"
-    "Preserve all consequential working knowledge without arbitrary length limits "
-    "or predictions of future usefulness. Remove redundant deliberation, "
-    "superseded speculation and temporary response plans that establish no "
-    "consequential knowledge. Output ONLY the retained working state. "
+    "Always distill the supplied native reasoning, including simple requests "
+    "and turns without tool use. Preserve all consequential working knowledge "
+    "without arbitrary length limits or predictions of future usefulness. Remove "
+    "redundant deliberation and superseded speculation. When the reasoning is "
+    "brief or establishes little working knowledge, produce a proportionately "
+    "brief distillation of the actual reasoning. Do not replace available reasoning "
+    "with an empty-state indication. Output ONLY the distillation. "
     "No task description, introduction, answer, reasoning continuation or "
-    "extraction report. If no consequential working knowledge was established, "
-    "output only None.\n</Prime_Directive>"
+    "extraction report.\n</Prime_Directive>"
 )
 
 _AGENTIC_CODER_STAGE2_DIRECTIVE = _AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE
