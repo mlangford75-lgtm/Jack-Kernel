@@ -13518,6 +13518,7 @@ class OpenAICompatibleBackend:
         tools: Optional[List[Dict[str, Any]]],
         tool_choice: Any,
         streamed: bool,
+        reasoning_loop_retry: bool = False,
     ) -> tuple[Dict[str, Any], CacheDecision]:
         """Build the shared model-facing request; transport owns dispatch and retries."""
         if _inspector_enabled():
@@ -13631,6 +13632,8 @@ class OpenAICompatibleBackend:
             kernel_message = _jack_kernel_message(profile, tool_surface)
             if _SEQUENTIAL_TOOL_CALLS.get() and tool_surface.get("tools") and tool_surface.get("tool_choice") != "none":
                 kernel_message += "\nCaller tool scheduling: propose at most one tool call per generation; wait for its result before another."
+            if reasoning_loop_retry:
+                kernel_message += "\nHalt - The previous reasoning attempt became repetitive. Reassess the available evidence and prioritize completing the user's request."
             kernel_message = kernel_message.strip("\n")
             if kernel_message:
                 stage_messages = _prepend_jack_kernel_message(stage_messages, kernel_message)
@@ -13902,12 +13905,14 @@ class OpenAICompatibleBackend:
         profile: StageProfile,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Any = None,
+        reasoning_loop_retry: bool = False,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Stream one backend stage as normalized OpenAI-style chunks internally."""
         model = await self.resolve_model()
         payload, cache_decision = self._build_stage_request(
             model=model, messages=messages, secondary_system=secondary_system,
             profile=profile, tools=tools, tool_choice=tool_choice, streamed=True,
+            reasoning_loop_retry=reasoning_loop_retry,
         )
         url = f"{cache_decision.base_url}/chat/completions"
         primary_url = f"{cache_decision.primary_base_url}/chat/completions"
@@ -15639,6 +15644,7 @@ class JackQwenKernel:
         same_stage_resume: bool = False,
         tool_validation_repair_depth: int = 0,
         loop_retry_depth: int = 0,
+        reasoning_loop_retry: bool = False,
         empty_stream_retry_depth: int = 0,
         tool_cycle_recovery_depth: int = 0,
         correction_loop_detector: Optional[ReasoningLoopDetector] = None,
@@ -15800,6 +15806,7 @@ class JackQwenKernel:
             profile=profile,
             tools=effective_tools,
             tool_choice=effective_tool_choice,
+            **({"reasoning_loop_retry": True} if reasoning_loop_retry else {}),
         ).__aiter__()
         pending_next: Optional[asyncio.Task] = None
         last_public_activity = time.monotonic()
@@ -16076,6 +16083,7 @@ class JackQwenKernel:
                      (AGENTIC_CODER_MODE and stage_key == "coder_planner")))),
                 tool_validation_repair_depth=tool_validation_repair_depth,
                 loop_retry_depth=1,
+                reasoning_loop_retry=True,
                 empty_stream_retry_depth=empty_stream_retry_depth,
                 tool_cycle_recovery_depth=tool_cycle_recovery_depth,
             ):
