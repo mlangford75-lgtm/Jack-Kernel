@@ -7,4 +7,6 @@ This directory preserves proposed capabilities for engineering investigation and
 | [Jack Native Tools Whitepaper v1.0](Jack_Native_Tools_Whitepaper_v1.0.md) | Proposed experimental architecture; implementation and qualification not established |
 | [Jack Endless Context Whitepaper v2.0 — Virtual Context and Persistent Agentic Memory](Jack_Endless_Context_Whitepaper_v2.0.md) | Consolidated future upgrade; deterministic history and retrieval foundation with optional semantic enrichment and later Kernel Memory |
 
+**Future exploratory experiment:** [Endless Context §17.1 — stable turn identity and retired Agentic Memory retrieval](Jack_Endless_Context_Whitepaper_v2.0.md#171-exploratory-experiment--retrieve-retired-agentic-memory-through-stable-turn-identity). Prefer a Jack-owned deterministic baseline, with optional semantic discovery and AnythingLLM only as a comparison. No current release requirement or dependency is created.
+
 Keep test reports and experimental evidence separate from governing policy. Production adoption requires evidence and explicit owner approval.
