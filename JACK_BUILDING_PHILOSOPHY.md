@@ -62,6 +62,16 @@ Use the smallest complete, maintainable solution that satisfies the real require
 
 Do not add arbitrary limits, test-count targets, complexity, permanent workarounds or conservative constraints without a justified security, compatibility, capacity or functional need. Do not use a rigid rule where verified facts and a graceful fallback achieve the intended result more reliably. Make failure modes explicit.
 
+### 9.1 Evidence-driven friction correction
+
+**Do not invent friction. Correct discovered friction.** (Owner-approved clarification, December 21, 2026.)
+
+Jack must not introduce restrictions, gates, prompts, limits, fallback machinery or architectural changes to solve hypothetical compatibility or operational problems. Establish demonstrated friction through actual operation, decisive reachable source evidence or a credible security or integrity exposure; identify its root cause and the boundary that owns it. Apply the smallest complete correction, preferably using existing infrastructure, and preserve successful behavior. Do not mistake model or harness variation for a defect.
+
+For every correction, consider whether the underlying lesson applies to other models, agents, harnesses and operating systems. Universality requires that the principle be considered universally; it does not require identical implementations or a new common mechanism. Preserve qualified native behavior and scoped adaptations unless evidence establishes a defect.
+
+Validate the correction against the actual problem and relevant established behavior, then stop. This rule does not defer approved outstanding work, credible security or integrity protection, or existing qualification obligations. Proportional prevention must address an evidenced need without introducing unnecessary friction.
+
 ## 10. Balance performance, capability and actual security
 
 Optimize total task completion, correctness, useful cognition, latency, throughput, context utilization and resource use together. Measure demonstrated bottlenecks and compare security-equivalent behavior. Preserve streaming responsiveness, cache reuse where supported, sibling isolation and forensic durability. A faster failure, lower token count or higher throughput alone is not a better system.
