@@ -24236,7 +24236,18 @@ async def chat_completions(request: Request):
 
     # Agent Authority Boundary. Reconstruct from the allowlist before deciding
     # transport behavior; cognition-control fields are ignored, never forwarded.
+    caller_parallel = body.get("parallel_tool_calls") if isinstance(body, dict) else None
     body = sanitize_agent_request(body)
+    # AnythingLLM's Generic OpenAI agent consumes only the first call of a
+    # native batch (tooled.js, verified v1.16.1 and current upstream). Reuse the
+    # existing sequential delivery contract when the caller omitted scheduling.
+    # The product header is only a compatibility hint, never executor authority.
+    # Explicit caller scheduling and every other client's defaults are preserved.
+    headers = getattr(request, "headers", {})
+    if (caller_parallel is None and body.get("tools")
+            and re.fullmatch(r"AnythingLLM/[^\s/]+", headers.get("user-agent", ""),
+                             flags=re.IGNORECASE)):
+        body["parallel_tool_calls"] = False
     # TAS R3 owner is a private per-session bearer capability, not conversation text.
     tas_owner_enforced = (DEEP_REASONING_MODE and
                           os.environ.get("JACK_TAS_R3_OWNER_ENFORCEMENT", "0") == "1")

@@ -1213,3 +1213,103 @@ def test_omni_request_restrictions_across_chat_and_responses(monkeypatch, tmp_pa
     assert chat["response_format"]["json_schema"]["strict"] is True
     assert k.sanitize_agent_request(chat)["response_format"] == chat["response_format"]
     assert k.sanitize_agent_request({**body, "response_format": chat["response_format"]})["response_format"] == chat["response_format"]
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("user_agent,explicit,expected", [
+    ("AnythingLLM/1.16.1", None, 1),
+    ("AnythingLLM/unknown", None, 1),
+    ("AnythingLLM/1.16.1", True, 2),
+    ("Pi/1.7.0", None, 2),
+    ("codex-cli/0.179.0", None, 2),
+    ("ordinary-client", False, 1),
+])
+def test_chat_client_tool_delivery_compatibility(
+        monkeypatch, tmp_path, streamed, user_agent, explicit, expected):
+    """Actual HTTP tool release and authenticated continuation; no live model."""
+    import httpx
+
+    k = load(monkeypatch, tmp_path, mode="off")
+    offered = [{"type": "function", "function": {"name": name,
+                "parameters": {"type": "object", "properties": {},
+                               "additionalProperties": False}}}
+               for name in ("filesystem-list-directory", "document-summarizer")]
+    proposals = [call(1901, "filesystem-list-directory", {}),
+                 call(1902, "document-summarizer", {})]
+    next_proposal = call(1903, "document-summarizer", {})
+    reported_usage = {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
+    observed = []
+
+    class Backend:
+        def message(self, kwargs):
+            observed.append(kwargs)
+            if len(observed) == 1:
+                return {"role": "assistant", "content": "", "tool_calls": proposals}, "tool_calls"
+            if len(observed) == 2 and expected == 1:
+                assert any(m.get("role") == "tool" and m.get("content") == "result-0"
+                           for m in kwargs["messages"])
+                return {"role": "assistant", "content": "", "tool_calls": [next_proposal]}, "tool_calls"
+            return {"role": "assistant", "content": "Finished."}, "stop"
+
+        async def chat(self, **kwargs):
+            msg, finish = self.message(kwargs)
+            return {"choices": [{"message": msg, "finish_reason": finish}],
+                    "usage": dict(reported_usage)}
+
+        async def chat_stream(self, **kwargs):
+            msg, finish = self.message(kwargs)
+            delta = {"tool_calls": [dict(item, index=i)
+                                   for i, item in enumerate(msg["tool_calls"])]} if "tool_calls" in msg else {"content": msg["content"]}
+            yield {"choices": [{"delta": delta, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": finish}]}
+            yield {"choices": [], "usage": dict(reported_usage)}
+
+    k.KERNEL.backend = Backend()
+
+    async def run():
+        messages = [{"role": "user", "content": "List my files and documents."}]
+        body = {"messages": messages, "tools": offered, "stream": streamed}
+        if explicit is not None:
+            body["parallel_tool_calls"] = explicit
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=k.APP),
+                                     base_url="http://test", headers={"User-Agent": user_agent}) as client:
+            async def request():
+                response = await client.post("/v1/chat/completions", json=body)
+                assert response.status_code == 200, response.text
+                if not streamed:
+                    choice = response.json()["choices"][0]
+                    return choice["message"].get("tool_calls", []), choice["finish_reason"]
+                calls = []
+                finish = None
+                for line in response.text.splitlines():
+                    if not line.startswith("data: ") or line == "data: [DONE]":
+                        continue
+                    for choice in json.loads(line[6:]).get("choices", []):
+                        calls.extend(c for c in choice["delta"].get("tool_calls", []) if c.get("id"))
+                        finish = choice.get("finish_reason") or finish
+                return calls, finish
+
+            def report(calls):
+                messages.append({"role": "assistant", "content": "",
+                                 "tool_calls": [{key: value for key, value in c.items()
+                                                 if key != "index"} for c in calls]})
+                messages.extend({"role": "tool", "tool_call_id": c["id"],
+                                 "content": "result-" + str(i)} for i, c in enumerate(calls))
+
+            calls, finish = await request()
+            assert finish == "tool_calls"
+            assert [c["id"] for c in calls] == [c["id"] for c in proposals[:expected]]
+            assert set(k.KERNEL._pending_tool_resumes) == {c["id"] for c in calls}
+            report(calls)
+            calls, finish = await request()
+            if expected == 1:
+                assert finish == "tool_calls"
+                assert [c["id"] for c in calls] == [next_proposal["id"]]
+                report(calls)
+                calls, finish = await request()
+            assert finish == "stop"
+            assert not calls
+            assert not k.KERNEL._pending_tool_resumes
+
+    asyncio.run(run())
