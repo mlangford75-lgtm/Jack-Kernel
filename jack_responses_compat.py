@@ -128,10 +128,31 @@ def _inspector_namespace_alias(namespace: Any, name: Any) -> Optional[str]:
 # is sealed by its existing continuation checkpoints. Never send the private
 # field to the backend or accept it from public Chat Completions input.
 _TOOL_IDENTITY_FIELD = "_jack_responses_tool_identity"
+_SEARCH_RESTRICTIONS_FIELD = "_jack_responses_search_restrictions"
+_PRIVATE_TOOL_FIELDS = frozenset({_TOOL_IDENTITY_FIELD, _SEARCH_RESTRICTIONS_FIELD})
 _RESPONSE_TOOL_KINDS = contextvars.ContextVar("jack_responses_tool_kinds", default=None)
 _NAMESPACE_KIND = "namespace_function:"
 _CLIENT_SEARCH_KIND = "client_tool_search"
 _CLIENT_SEARCH_NAME = "tool_search"
+
+
+class _ResponseToolKinds(dict):
+    """Request-local adapter identities and explicit direct-call restrictions."""
+
+    def __init__(self, kinds, restricted=()):
+        super().__init__(kinds)
+        self.restricted = tuple(sorted(restricted))
+
+
+def _bound_search_restrictions(tools: Any) -> set[str]:
+    # Only a host-bound client-search schema carries the original restriction
+    # snapshot. The authenticated continuation owns this catalog, not replay.
+    return {
+        name for tool in tools or [] if isinstance(tool, dict)
+        and tool.get(_TOOL_IDENTITY_FIELD) == _CLIENT_SEARCH_KIND
+        and isinstance(tool.get(_SEARCH_RESTRICTIONS_FIELD), (list, tuple))
+        for name in tool[_SEARCH_RESTRICTIONS_FIELD] if isinstance(name, str)
+    }
 
 
 def _generic_namespace_identity(namespace: Any, name: Any) -> Optional[Tuple[str, str]]:
@@ -160,18 +181,20 @@ def bind_tool_catalog(tools: Any) -> Any:
     if not isinstance(tools, list):
         return tools
     kinds = _RESPONSE_TOOL_KINDS.get()
-    if kinds is None and not any(isinstance(tool, dict) and _TOOL_IDENTITY_FIELD in tool for tool in tools):
+    if kinds is None and not any(isinstance(tool, dict) and _PRIVATE_TOOL_FIELDS.intersection(tool) for tool in tools):
         return tools
     out = []
     for tool in tools:
         if not isinstance(tool, dict):
             out.append(tool)
             continue
-        clean = {key: value for key, value in tool.items() if key != _TOOL_IDENTITY_FIELD}
+        clean = {key: value for key, value in tool.items() if key not in _PRIVATE_TOOL_FIELDS}
         fn = clean.get("function")
         name = fn.get("name") if isinstance(fn, dict) else None
         if kinds is not None and isinstance(name, str) and name in kinds:
             clean[_TOOL_IDENTITY_FIELD] = kinds[name]
+            if kinds[name] == _CLIENT_SEARCH_KIND and getattr(kinds, "restricted", ()):
+                clean[_SEARCH_RESTRICTIONS_FIELD] = list(kinds.restricted)
         out.append(clean)
     return out
 
@@ -180,9 +203,9 @@ def backend_tool_catalog(tools: Any) -> Any:
     """Remove adapter metadata before inference; schemas remain unchanged."""
     if not isinstance(tools, list):
         return tools
-    if not any(isinstance(tool, dict) and _TOOL_IDENTITY_FIELD in tool for tool in tools):
+    if not any(isinstance(tool, dict) and _PRIVATE_TOOL_FIELDS.intersection(tool) for tool in tools):
         return tools
-    return [{key: value for key, value in tool.items() if key != _TOOL_IDENTITY_FIELD}
+    return [{key: value for key, value in tool.items() if key not in _PRIVATE_TOOL_FIELDS}
             if isinstance(tool, dict) else tool for tool in tools]
 
 
@@ -232,6 +255,8 @@ def restore_tool_catalog(tools: Any) -> None:
             restored[name] = "function"
     kinds.clear()
     kinds.update(restored)
+    if isinstance(kinds, _ResponseToolKinds):
+        kinds.restricted = tuple(sorted(_bound_search_restrictions(tools)))
 
 
 def _direct_caller_allowed(tool: Dict[str, Any]) -> bool:
@@ -725,7 +750,8 @@ def resumed_tool_catalog(state: Any, *, managed_inspector: bool = False) -> Any:
     # retains its exact bindings and previously admitted effects.
     _admit_discovered_projections(
         tools, kinds, _reconcile_search_projections(
-            [definitions], managed_inspector=managed_inspector))
+            [definitions], managed_inspector=managed_inspector),
+        restricted=_bound_search_restrictions(original))
     for index in range(len(original), len(tools)):
         tool = tools[index]
         tools[index] = {**tool, _TOOL_IDENTITY_FIELD: kinds[tool["function"]["name"]]}
@@ -862,7 +888,12 @@ def _chat_body(
                           managed_inspector=managed_inspector, diagnostics=diagnostics,
                           allow_generic_namespaces=allow_generic_namespaces,
                           allow_client_tool_search=allow_client_tool_search)
+    kinds = _ResponseToolKinds(kinds)
     if kinds.get(_CLIENT_SEARCH_NAME) == _CLIENT_SEARCH_KIND:
+        restricted = _restricted_direct_names(body.get("tools"),
+            managed_inspector=managed_inspector,
+            allow_generic_namespaces=allow_generic_namespaces)
+        kinds.restricted = tuple(sorted(restricted))
         replayed = list(_replayed_search_batches(body))
         if replayed:
             # Only compare complete, explicitly advertised callable definitions.
@@ -878,9 +909,7 @@ def _chat_body(
                 current_definitions=current_definitions)
             _admit_discovered_projections(
                 tools, kinds, projections,
-                restricted=_restricted_direct_names(body.get("tools"),
-                    managed_inspector=managed_inspector,
-                    allow_generic_namespaces=allow_generic_namespaces),
+                restricted=restricted,
                 current_definitions=current_definitions, diagnostics=diagnostics)
     if managed_inspector and diagnostics is not None:
         if not any(name.startswith(_INSPECTOR_PREFIX) for name in kinds):

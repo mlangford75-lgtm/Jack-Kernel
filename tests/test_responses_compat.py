@@ -819,6 +819,63 @@ def test_client_search_resume_uses_only_owned_accepted_results_and_keeps_predece
         compat._RESPONSE_TOOL_KINDS.reset(token)
 
 
+
+def test_client_search_resume_preserves_initial_direct_caller_restrictions():
+    from types import SimpleNamespace
+
+    schema = {"type": "object"}
+    search = {"type": "tool_search", "execution": "client", "parameters": schema}
+    denied = {"type": "function", "name": "restricted", "parameters": schema,
+              "allowed_callers": ["code_mode"]}
+    member = {"type": "function", "name": "lookup", "parameters": schema}
+    denied_namespace = {"type": "namespace", "name": "restricted_service",
+                        "allowed_callers": ["code_mode"], "tools": [member]}
+    allowed_namespace = {"type": "namespace", "name": "other_service", "tools": [member]}
+    sibling = {"type": "function", "name": "sibling", "parameters": schema}
+    original_chat, original_kinds = compat._chat_body({"input": "Task",
+        "tools": [search, denied, denied_namespace]})
+    token = compat._RESPONSE_TOOL_KINDS.set(original_kinds)
+    try:
+        owned = compat.bind_tool_catalog(original_chat["tools"])
+        assert compat.backend_tool_catalog(owned) == original_chat["tools"]
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+
+    # Simulate detached serialized checkpoint and a replacement request's
+    # catalog without the old restrictions. Accepted discovery may omit them.
+    owned = json.loads(json.dumps(owned))
+    frozen = json.dumps(owned)
+    call = {"id": "search", "function": {"name": "tool_search", "arguments": "{}"}}
+    result = {"type": "tool_search_output", "execution": "client", "status": "completed",
+              "tools": [{k: v for k, v in denied.items() if k != "allowed_callers"},
+                        {k: v for k, v in denied_namespace.items() if k != "allowed_callers"},
+                        sibling, allowed_namespace]}
+    accepted = {"tool_call_id": "search", "content": compat._search_result_content(result)}
+    state = SimpleNamespace(tools=owned, tool_choice="auto",
+        expected_tool_call_ids=("search",), history=[{"tool_calls": [call]}],
+        accepted_tool_results=(accepted,))
+    _, replacement_kinds = compat._chat_body({"input": "Task continuation"})
+    token = compat._RESPONSE_TOOL_KINDS.set(replacement_kinds)
+    try:
+        compat.restore_tool_catalog(state.tools)
+        expanded = compat.resumed_tool_catalog(state)
+        allowed_alias, _ = compat._generic_namespace_identity("other_service", "lookup")
+        denied_alias, _ = compat._generic_namespace_identity("restricted_service", "lookup")
+        assert [t["function"]["name"] for t in expanded] == ["tool_search", "sibling", allowed_alias]
+        assert "restricted" not in replacement_kinds and denied_alias not in replacement_kinds
+        assert compat.bind_tool_catalog(expanded) == expanded
+        assert compat.resumed_tool_catalog(state) == expanded
+        assert json.dumps(owned) == frozen
+        assert json.loads(accepted["content"])["tools"] == result["tools"]
+        assert all(compat._SEARCH_RESTRICTIONS_FIELD not in t
+                   for t in compat.backend_tool_catalog(expanded))
+    finally:
+        compat._RESPONSE_TOOL_KINDS.reset(token)
+
+    # Public Chat Completions may not manufacture adapter-owned metadata.
+    assert compat.bind_tool_catalog(owned) == original_chat["tools"]
+
+
 def test_client_search_argument_object_replay_matches_owned_canonical_query():
     raw = '{ "query" : "calendar list", "limit" : 2 }'
     token = compat._RESPONSE_TOOL_KINDS.set({"tool_search": compat._CLIENT_SEARCH_KIND})
