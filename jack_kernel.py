@@ -15949,6 +15949,7 @@ class JackQwenKernel:
         last_stream_phase = "waiting_backend"
         # Every mode requires a real terminal generation event before release.
         finish_reason = None
+        conflicting_terminal = False
 
         await self._activity_update(
             stage_key=stage_key,
@@ -16127,8 +16128,13 @@ class JackQwenKernel:
                     yield {"kind": "keepalive", "event": f"{profile.name}.busy"}
 
                 if choice.get("finish_reason"):
-                    finish_reason = str(choice["finish_reason"])
-                    finish_reason = _normalize_backend_finish_reason(finish_reason, tool_state)
+                    reported_finish = _normalize_backend_finish_reason(
+                        str(choice["finish_reason"]), tool_state)
+                    if (finish_reason is not None and reported_finish != finish_reason
+                            and not {finish_reason, reported_finish}.issubset(
+                                {"length", "max_tokens", "max_output_tokens"})):
+                        conflicting_terminal = True
+                    finish_reason = reported_finish
         except RepeatedReasoningLoop as loop_error:
             # Stage-2 repetition is terminal for memory, NOT for frozen A1.
             # The caller handles this as an explicit A1-only degraded commit.
@@ -16220,6 +16226,10 @@ class JackQwenKernel:
             await self._activity_update(backend_request_active=False)
 
         budget.reconcile(budget_usage)
+        if conflicting_terminal:
+            # Later frames cannot certify an earlier contradictory terminal.
+            # Use the existing incomplete-output path, retaining reported usage.
+            finish_reason = None
         if planner_loop_handoff:
             fallback = _coder_planner_host_handoff_result(history, "".join(content_parts))
             yield {"kind": "content", "text": fallback["choices"][0]["message"]["content"]}

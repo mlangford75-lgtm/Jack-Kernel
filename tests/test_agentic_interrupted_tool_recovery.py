@@ -199,6 +199,8 @@ def test_real_stream_disconnect_retries_same_tool_result_without_reexecuting_too
                         yield {"choices": [{"index": 0, "delta": {
                             "content": text
                         }, "finish_reason": "stop"}], "usage": {}}
+                        yield {"choices": [{"index": 0, "delta": {},
+                                           "finish_reason": "STOP"}], "usage": {}}
                 finally:
                     self.closed += 1
 
@@ -230,42 +232,54 @@ def test_real_stream_disconnect_retries_same_tool_result_without_reexecuting_too
         assert call_id not in k.KERNEL._pending_tool_resumes
         assert state.accepted_tool_results[0]["content"] == "verified file contents"
 
-        # A backend body failure after answer text is not a client detach.
-        # Preserve useful partial cognition as incomplete, without rerunning
-        # the tool, generating memory, or claiming a successful terminal.
-        failed_id = "streamed-tool-partial"
-        failed_state = await install_pending(k, failed_id)
-        failed_messages = [
-            {"role": "user", "content": "Read the clock source."},
-            {"role": "tool", "tool_call_id": failed_id, "content": "accepted second source"},
-        ]
+        for boundary in ("disconnect", "conflicting_terminal"):
+            # A backend body failure after answer text is not a client detach.
+            # Preserve useful partial cognition as incomplete, without rerunning
+            # the tool, generating memory, or claiming a successful terminal.
+            failed_id = "streamed-tool-partial-" + boundary
+            failed_state = await install_pending(k, failed_id)
+            failed_messages = [
+                {"role": "user", "content": "Read the clock source."},
+                {"role": "tool", "tool_call_id": failed_id, "content": "accepted second source"},
+            ]
 
-        class PartialBackend:
-            def __init__(self):
-                self.calls = 0
+            class PartialBackend:
+                def __init__(self):
+                    self.calls = 0
 
-            async def chat_stream(self, **kwargs):
-                self.calls += 1
-                yield {"choices": [{"index": 0, "delta": {
-                    "content": "Useful partial conclusion."
-                }, "finish_reason": None}], "usage": {}}
-                raise k.BackendStreamInterrupted("Backend stream disconnected before terminal finish.")
+                async def chat_stream(self, **kwargs):
+                    self.calls += 1
+                    yield {"choices": [{"index": 0, "delta": {
+                        "content": "Useful partial conclusion."
+                    }, "finish_reason": None}], "usage": {}}
+                    if boundary == "disconnect":
+                        raise k.BackendStreamInterrupted("Backend stream disconnected before terminal finish.")
+                    # Even a later clean stop cannot override an incompatible
+                    # earlier terminal. Accept the usage-only trailer normally.
+                    for reason in ("content_filter", "stop"):
+                        yield {"choices": [{"index": 0, "delta": {},
+                                           "finish_reason": reason}], "usage": {}}
+                    yield {"choices": [], "usage": {
+                        "prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}}
 
-        partial_backend = PartialBackend()
-        k.KERNEL.backend = partial_backend
-        partial_frames = [frame async for frame in k.KERNEL.stream(
-            {"messages": failed_messages, "stream": True})]
-        events = [json.loads(frame.decode("utf-8").removeprefix("data: ").strip())
-                  for frame in partial_frames
-                  if frame.startswith(b"data: ") and frame.strip() != b"data: [DONE]"]
-        choices = [choice for event in events for choice in event.get("choices", [])]
-        assert partial_backend.calls == 1
-        assert any(choice.get("finish_reason") == "operational_incomplete" for choice in choices)
-        assert not any(choice.get("finish_reason") == "stop" for choice in choices)
-        answer = "".join(choice.get("delta", {}).get("content", "") or "" for choice in choices)
-        assert answer.count("Useful partial conclusion.") == 1
-        assert failed_id not in k.KERNEL._pending_tool_resumes
-        assert failed_state.accepted_tool_results[0]["content"] == "accepted second source"
+            partial_backend = PartialBackend()
+            k.KERNEL.backend = partial_backend
+            partial_frames = [frame async for frame in k.KERNEL.stream(
+                {"messages": failed_messages, "stream": True})]
+            events = [json.loads(frame.decode("utf-8").removeprefix("data: ").strip())
+                      for frame in partial_frames
+                      if frame.startswith(b"data: ") and frame.strip() != b"data: [DONE]"]
+            choices = [choice for event in events for choice in event.get("choices", [])]
+            assert partial_backend.calls == 1
+            assert any(choice.get("finish_reason") == "operational_incomplete" for choice in choices)
+            assert not any(choice.get("finish_reason") == "stop" for choice in choices)
+            assert not any(choice.get("delta", {}).get("tool_calls") for choice in choices)
+            if boundary == "conflicting_terminal":
+                assert any(event.get("usage", {}).get("total_tokens") == 7 for event in events)
+            answer = "".join(choice.get("delta", {}).get("content", "") or "" for choice in choices)
+            assert answer.count("Useful partial conclusion.") == 1
+            assert failed_id not in k.KERNEL._pending_tool_resumes
+            assert failed_state.accepted_tool_results[0]["content"] == "accepted second source"
     asyncio.run(run())
 
 
