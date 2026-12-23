@@ -315,7 +315,32 @@ released = response.json()
 assert released["result"] == safe["result"]
 assert released["result_sha256"] == safe["result_sha256"]
 assert released["host_generated"] is True
+assert released["status"] == "ok"
+assert released["recovery_mode"] == "exact_tool_call_id"
 assert "session_file" not in released
+
+# The authenticated task endpoint releases its own host-owned classification.
+task_evidence = {
+    "status": "evidence_only",
+    "recovery_mode": "authenticated_interrupted_task",
+    "generation_authority": False,
+    "frozen_answer": "Exact frozen answer.\n",
+    "evidence": [{"content": cases["safe"], "reported_outcome": "UNKNOWN"}],
+}
+async def recover_task(messages):
+    return task_evidence
+
+jk.KERNEL._recover_interrupted_task_evidence = recover_task
+body = {"messages": [{"role": "user", "content": "Recover task evidence."}]}
+response = client.post("/jack/recovery/evidence", headers=headers, json=body)
+assert response.status_code == 200, response.text
+assert response.json() == task_evidence, response.text
+assert client.post("/jack/recovery/evidence", json=body).status_code == 401
+for key in ("protected", "fragment"):
+    task_evidence["evidence"][0]["content"] = cases[key]
+    response = client.post("/jack/recovery/evidence", headers=headers, json=body)
+    assert response.status_code == 403, response.text
+    assert secret not in response.text and canary[:12] not in response.text
 assert str(source) not in response.text
 
 for key in ("protected", "fragment"):

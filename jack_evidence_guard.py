@@ -2162,9 +2162,9 @@ def _install_tool_evidence_release(jk: Any, canary_policy: RuntimeCanaryPolicy, 
         # The underlying recovery helper and hash remain exact. Do not expose
         # host session storage locations through the public response.
         projected = {
-            **{key: value for key, value in evidence.items() if key != "session_file"},
             "status": "ok",
             "recovery_mode": "exact_tool_call_id",
+            **{key: value for key, value in evidence.items() if key != "session_file"},
         }
         match = _policy_match(credential_policy, projected,
                               boundary="tool_evidence_http_release", direction="caller_bound")

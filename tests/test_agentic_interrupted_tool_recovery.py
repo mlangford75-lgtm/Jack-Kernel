@@ -1408,6 +1408,8 @@ def test_flash_frozen_resume_commits_without_another_inference(monkeypatch, tmp_
         # The successful host commit retires execution before sending the
         # wire answer. A lost response acknowledgement must not erase A1.
         evidence = await replacement._recover_interrupted_task_evidence(messages[:-1])
+        assert evidence["status"] == "evidence_only"
+        assert evidence["recovery_mode"] == "authenticated_interrupted_task"
         assert evidence["disposition"] == "retired_frozen_answer"
         assert evidence["generation_authority"] is False
         assert evidence["frozen_answer"] == "Exact Flash answer"

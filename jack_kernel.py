@@ -17866,6 +17866,7 @@ class JackQwenKernel:
                 frozen = None
             result = {
                 "status": "evidence_only", "task_sha256": target.sha256,
+                "recovery_mode": "authenticated_interrupted_task",
                 "disposition": material["_evidence_disposition"],
                 "stage": material["stage"], "generation_authority": False,
                 "interrupted_consumption_known": False,
