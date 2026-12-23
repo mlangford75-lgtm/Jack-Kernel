@@ -249,3 +249,179 @@ def test_real_role_violation_does_not_disable_coder_tools(monkeypatch, tmp_path,
     assert k._coder_planner_rejection_count(h) == 2
     assert k._coder_planner_tools_for_attempt(h, offered) == []
     assert k.STAGES["extended_initial"].allow_tools
+
+
+# Stock AnythingLLM v1.16.1 filesystem plugin schemas (scalar target tools).
+def _anythingllm_catalog():
+    definitions = {
+        "filesystem-read-text-file": {"path": "string", "head": "number", "tail": "number"},
+        "filesystem-list-directory": {"path": "string", "includeSizes": "boolean", "sortBy": "string"},
+        "filesystem-get-file-info": {"path": "string"},
+        "filesystem-write-text-file": {"path": "string", "content": "string"},
+        "filesystem-edit-file": {"path": "string", "edits": "array"},
+        "filesystem-read-multiple-files": {"paths": "array"},
+        "filesystem-search-files": {"pattern": "string"},
+    }
+    return [{"type": "function", "function": {"name": name, "parameters": {
+        "type": "object", "properties": {key: {"type": kind} for key, kind in fields.items()},
+        "required": ["path"] if "path" in fields else list(fields),
+        "additionalProperties": False,
+    }}} for name, fields in definitions.items()]
+
+
+@pytest.mark.parametrize("profile", ("flash", "balanced", "thorough"))
+def test_anythingllm_architect_native_inspection_projection(monkeypatch, tmp_path, profile):
+    k = load(monkeypatch, tmp_path, planner=profile)
+    k._bind_runtime_path_policy()
+    offered = _anythingllm_catalog()
+    assert k._coder_planner_tools(offered) == offered[:3]
+    assert k._inspector_project_tools(offered, "auto") == (offered[:3], "auto")
+    for item in offered[:3]:
+        name = item["function"]["name"]
+        valid = _call(name, {"path": str(tmp_path / "clock.html")})
+        assert not k._coder_planner_tool_errors([valid], offered)
+        assert k._inspector_call_allowed(valid)
+        assert k._coder_planner_tool_errors([_call(name, {"path": "clock.html", "command": "write"})], offered)
+        assert k._coder_planner_tool_errors([_call(name, {})], offered)
+        assert k._coder_planner_tool_errors([_call(name, {"path": ["clock.html"]})], offered)
+    for item in offered[3:]:
+        name = item["function"]["name"]
+        assert k._coder_planner_tool_errors([_call(name, {"path": "clock.html"})], offered)
+    changed = json.loads(json.dumps(offered[0]))
+    changed["function"]["parameters"]["properties"]["content"] = {"type": "string"}
+    assert not k._coder_planner_tools([changed])
+    assert not k._coder_planner_tools([])
+    assert not k._coder_planner_tools([_tool("filesystem_read_text_file")])
+    assert k._coder_planner_tools([_tool("read"), _tool("bash")]) == [_tool("read")]
+
+
+@pytest.mark.parametrize("streamed", (False, True))
+def test_anythingllm_coder_balanced_inspects_then_edits_and_distills(monkeypatch, tmp_path, streamed):
+    """Replay native Chat Completions schemas and results through owned stages."""
+    from cryptography.fernet import Fernet
+
+    k = load(monkeypatch, tmp_path, planner="balanced")
+    k._bind_runtime_path_policy()
+    offered = _anythingllm_catalog()
+    seen = []
+    inspection = _call("filesystem-read-text-file", {"path": "clock.html"}, "inspect-clock")
+    edit = _call("filesystem-edit-file", {"path": "clock.html", "edits": []}, "edit-clock")
+    answer = "Clock face updated with Cataphract."
+    evidence = "Existing clock face contains twelve numbers."
+
+    def message(content, reasoning, calls=None):
+        result = {"role": "assistant", "content": content, "reasoning_content": reasoning}
+        if calls:
+            result["tool_calls"] = calls
+        return result
+
+    class Backend:
+        def sample(self, kwargs):
+            profile = kwargs["profile"]
+            payload, _ = k.BACKEND._build_stage_request(
+                model="test-model", messages=kwargs["messages"],
+                secondary_system=kwargs["secondary_system"], profile=profile,
+                tools=kwargs.get("tools"), tool_choice=kwargs.get("tool_choice"),
+                streamed=streamed)
+            seen.append((profile.name, payload))
+            names = [t["function"]["name"] for t in payload.get("tools", [])]
+            n = len(seen)
+            if n <= 2:
+                assert names == [t["function"]["name"] for t in offered[:3]]
+                if n == 1:
+                    return message("", "ARCHITECT_ONLY", [inspection]), "tool_calls"
+                assert evidence in json.dumps(payload["messages"])
+                return message("Place Cataphract on the existing face.", "ARCHITECT_ONLY"), "stop"
+            if n <= 4:
+                assert names == [t["function"]["name"] for t in offered]
+                if n == 3:
+                    assert evidence in json.dumps(payload["messages"])
+                    return message("", "CODER_BEFORE_EDIT", [edit]), "tool_calls"
+                return message(answer, "CODER_AFTER_EDIT"), "stop"
+            assert n == 5 and profile.name == "Agentic native pass 2"
+            wire = json.dumps(payload["messages"])
+            assert not names and not payload["chat_template_kwargs"]["enable_thinking"]
+            assert "CODER_BEFORE_EDIT" in wire and "CODER_AFTER_EDIT" in wire
+            assert "ARCHITECT_ONLY" not in wire
+            return message("Remember the face label was updated.", ""), "stop"
+
+        async def chat(self, **kwargs):
+            msg, reason = self.sample(kwargs)
+            return {"choices": [{"message": msg, "finish_reason": reason}], "usage": {}}
+
+        async def chat_stream(self, **kwargs):
+            msg, reason = self.sample(kwargs)
+            delta = {key: value for key, value in msg.items() if key != "role"}
+            if "tool_calls" in delta:
+                delta["tool_calls"] = [dict(c, index=i) for i, c in enumerate(delta["tool_calls"])]
+            yield {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+            yield {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+                   "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}}
+
+    async def exercise():
+        kernel = k.JackQwenKernel(Backend(), k.CFG)
+        kernel._pending_authority._durable = k.DurablePendingStore(
+            tmp_path / "anythingllm-pending.sqlite3", Fernet.generate_key().decode("ascii"),
+            b"anythingllm-inspection", lambda _: True)
+        history = [{"role": "user", "content": "Write Cataphract on the clock face."}]
+        async def request(expected):
+            body = {"messages": history, "tools": offered, "stream": streamed,
+                    "parallel_tool_calls": False}
+            if streamed:
+                output = "".join([chunk.decode() async for chunk in kernel.stream(body)])
+                assert expected in output
+                return output
+            result = await kernel.run(body)
+            if result.tool_calls:
+                assert result.tool_calls[0]["id"] == expected
+            else:
+                assert expected in str(result.content)
+            return result
+        await request("inspect-clock")
+        history.extend([{"role": "assistant", "content": None, "tool_calls": [inspection]},
+                        {"role": "tool", "tool_call_id": inspection["id"], "content": evidence}])
+        await request("edit-clock")
+        history.extend([{"role": "assistant", "content": None, "tool_calls": [edit]},
+                        {"role": "tool", "tool_call_id": edit["id"], "content": "Edited clock.html"}])
+        await request(answer)
+        assert [name for name, _ in seen] == [
+            "Agentic Coder Planner", "Agentic Coder Planner",
+            "Agentic native pass 1", "Agentic native pass 1", "Agentic native pass 2"]
+
+    asyncio.run(exercise())
+
+
+def test_anythingllm_inspection_uses_existing_path_authority(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    restricted = workspace / "protected"
+    monkeypatch.setenv("JACK_PATH_POLICY_JSON", json.dumps({
+        "version": 1, "workspace_root": str(workspace), "never_paths": [str(restricted)]}))
+    k = load(monkeypatch, tmp_path, planner="balanced")
+    k._bind_runtime_path_policy()
+    name = "filesystem-read-text-file"
+    valid = _call(name, {"path": str(workspace / "clock.html")})
+    outside = _call(name, {"path": str(tmp_path / "outside.html")}, "outside")
+    denied = _call(name, {"path": str(restricted / "secret.txt")}, "protected")
+    allowed, errors = k._phase4_partition_structured_tool_calls([valid, outside])
+    assert [item["id"] for item in allowed] == [valid["id"]]
+    assert errors
+    with pytest.raises(k.Phase4RestrictedPathInterrupt):
+        k._phase4_partition_structured_tool_calls([valid, denied])
+
+
+def test_anythingllm_contracts_do_not_override_operator_or_native_mode(monkeypatch, tmp_path):
+    name = "filesystem-read-text-file"
+    monkeypatch.setenv("JACK_STRUCTURED_TOOL_CONTRACTS_JSON", json.dumps({
+        "version": 1, "tools": [{"name": name, "operation": "mutate",
+        "path_fields": ["path"], "argument_types": {"path": "string"},
+        "required_fields": ["path"]}]}))
+    k = load(monkeypatch, tmp_path, planner="balanced")
+    k._bind_runtime_path_policy()
+    assert not k._coder_planner_tools([_anythingllm_catalog()[0]])
+    assert k._read_only_capability(name) is None
+    monkeypatch.delenv("JACK_STRUCTURED_TOOL_CONTRACTS_JSON")
+    native = load(monkeypatch, tmp_path, reasoning_level="off")
+    native._bind_runtime_path_policy()
+    assert not any(c.tool_name.startswith("filesystem-")
+                   for c in native._runtime_path_policy().custom_tool_contracts)

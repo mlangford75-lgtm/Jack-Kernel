@@ -212,6 +212,27 @@ PI_STRUCTURED_PATH_CONTRACTS = (
 )
 
 
+# Stock AnythingLLM v1.16.1 filesystem plugin contracts. Like Pi's native
+# identities, these describe reviewed executor capabilities, not caller claims.
+# Keep authority-bearing definitions in the existing measured policy source.
+# Array-target reads and allowed-directory-wide search are not scalar-path
+# contracts; never admit them by name or mistake their patterns for paths.
+ANYTHINGLLM_INSPECTION_CONTRACTS = (
+    StructuredToolPathContract(
+        "filesystem-read-text-file", ("path",), False, "inspect",
+        (("head", "number"), ("path", "string"), ("tail", "number")), ("path",),
+    ),
+    StructuredToolPathContract(
+        "filesystem-list-directory", ("path",), False, "inspect",
+        (("includeSizes", "boolean"), ("path", "string"), ("sortBy", "string")), ("path",),
+    ),
+    StructuredToolPathContract(
+        "filesystem-get-file-info", ("path",), False, "inspect",
+        (("path", "string"),), ("path",),
+    ),
+)
+
+
 def responses_namespace_tool_identity(namespace: Any, name: Any) -> Optional[Tuple[str, str]]:
     """Stable representation of an exact namespace/member pair, not authority.
 
