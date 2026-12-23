@@ -11198,6 +11198,38 @@ def _k8_commit_manifest(history, answer, memory, *, archive=None, receipt=""):
             args_hash = _sha256_text(args)
             return any(row.startswith(f"- id={ident}; ") and f"result_sha256={result_hash}; " in row
                        and f"args_sha256={args_hash}" in row for row in receipt.splitlines())
+        def unknown_memory_eligible(call, result):
+            # Missing transport status is not success. Permit only existing
+            # local structured file work with its returned information intact.
+            fn = call["function"]
+            name, args = fn["name"], fn["arguments"]
+            effect = result.get("_jack_recovery_effect") or _recovery_tool_effect(call, historical=True)
+            mutation = (effect == "MUTATION"
+                        and name in {"write", "edit", "create_file", "update_file"}
+                        and _artifact_target_from_arguments(args) != "UNKNOWN")
+            inspection = (effect == "READ"
+                          and (_read_only_capability(name) == "native_inspect"
+                               or _coder_registered_inspection_contract(name) is not None))
+            if not (mutation or inspection):
+                return False
+            content = result["content"]
+            if not content.strip():
+                return False
+            if any(isinstance(artifacts.get(kind), str) and content in artifacts[kind]
+                   for kind in ("U", "M", "A1")):
+                return True
+            # For ordinary mutations the existing host receipt can preserve
+            # the complete returned text (not a truncated excerpt). Keep any
+            # unrepresented or longer result raw, including unknown errors.
+            if not mutation:
+                return False
+            ident = html.escape(" ".join(call["id"].split()), quote=True)
+            excerpt = html.escape(content.strip(), quote=True)
+            return any(row.startswith(f"- id={ident}; ")
+                       and row.endswith(f"; reported_result_excerpt={excerpt}")
+                       and f"reported_status={TOOL_UNKNOWN}; result_sha256={_sha256_text(content)}; " in row
+                       and f"args_sha256={_sha256_text(args)};" in row
+                       for row in receipt.splitlines())
         current = history[start + 1:]
         artifacts.update(_k8_prior_artifacts(history[:start]))
         turn = _agentic_forensic_turn(history)
@@ -11207,7 +11239,8 @@ def _k8_commit_manifest(history, answer, memory, *, archive=None, receipt=""):
                                         eligible, _host_reported_tool_status,
                                         recovery=recovery, archive=archive,
                                         memory_eligible=None if AGENTIC_FLASH_MODE else memory_eligible,
-                                        memory_receipt=receipt)
+                                        memory_receipt=receipt,
+                                        unknown_memory_eligible=None if AGENTIC_FLASH_MODE else unknown_memory_eligible)
     except Exception as exc:
         LOG.warning("K8 eligibility unavailable; retain original history (%s)", type(exc).__name__)
         return None

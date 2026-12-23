@@ -324,3 +324,58 @@ def test_k8_memory_and_existing_receipt_retire_completed_local_work(monkeypatch,
     changed[2]["content"] = "changed replay"
     assert any(m.get("role") == "tool" and m.get("tool_call_id") == "list"
                for m in k.compact_incoming_history(changed))
+
+
+def test_k8_unknown_local_results_retire_only_with_preserved_information(monkeypatch, tmp_path):
+    from test_tool_history_retirement import exchange, replay
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    k = load(monkeypatch)
+    current = []
+    cases = [
+        ("read", "read", '{"path":"status.txt"}', "STATE=INIT", "READ", "UNKNOWN"),
+        ("write", "write", '{"path":"pos.txt","content":"SECRET=5566"}',
+         "Successfully wrote pos.txt", "MUTATION", "UNKNOWN"),
+        ("edit", "edit", '{"path":"status.txt","oldText":"INIT","newText":"READY"}',
+         "Successfully edited status.txt", "MUTATION", "UNKNOWN"),
+        ("unknown-read", "read", '{"path":"other.txt"}', "unique original file bytes", "READ", "UNKNOWN"),
+        ("long-write", "write", '{"path":"long.txt"}', "x" * 141 + " unique warning", "MUTATION", "UNKNOWN"),
+        ("shell", "bash", '{"command":"ls -a ."}', "pos.txt", "READ", "UNKNOWN"),
+        ("external", "web_search", '{"query":"unique"}', "Unique external observation", "READ", "UNKNOWN"),
+        ("failed", "edit", '{"path":"other.txt"}', "not found", "MUTATION", "FAILED"),
+    ]
+    for ident, name, args, content, effect, outcome in cases:
+        group = exchange(ident, content, args=args, effect=effect, status=outcome)
+        group[0]["tool_calls"][0]["function"]["name"] = name
+        current.extend(group)
+    user = {"role": "user", "content": "Create pos.txt and update status.txt."}
+    history = [dict(user)]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    answer = k.append_extended_candidate_response(history, {"content": "Created and edited the files."})
+    owner = k._agentic_forensic_turn(history)
+    k._agentic_forensic_start_stage2(history)
+    result = asyncio.run(k.KERNEL._complete_commit(
+        history, "", {}, answer, "status.txt contained STATE=INIT; now STATE=READY. pos.txt contains SECRET=5566."))
+    record = k._agentic_forensic_journal().get(owner.turn_id)
+    manifest = json.loads(record["retirement_manifest"])
+    assert list(manifest["entries"]) == ["0", "1", "2"]
+    assert all(e["statuses"] == ["UNKNOWN"] for e in manifest["entries"].values())
+    visible = k._format_agentic_completed_response(result.frozen_xml, result.frozen_answer,
+                                                    turn_id=owner.turn_id)
+    active = [user, *replay(current)]
+    assert len([m for m in k.compact_incoming_history(active) if m.get("role") == "tool"]) == len(cases)
+    incoming = [*active, {"role": "assistant", "content": visible}, {"role": "user", "content": "next"}]
+    original = copy.deepcopy(incoming)
+    for closing in (visible, "<think>old thinking</think>" + visible):
+        candidate = [*active, {"role": "assistant", "content": closing}, {"role": "user", "content": "next"}]
+        projected = k.compact_incoming_history(candidate)
+        assert [m["tool_call_id"] for m in projected if m.get("role") == "tool"] == [
+            "unknown-read", "long-write", "shell", "external", "failed"]
+        memory = next(m["content"] for m in projected if m.get("_jack_agentic_projected_kind") == "M")
+        assert "SECRET=5566" in memory and "STATE=READY" in memory
+        assert "reported_status=UNKNOWN" in memory and "Successfully edited status.txt" in memory
+        assert any(m.get("content") == answer for m in projected)
+    assert incoming == original
+    changed = copy.deepcopy(incoming)
+    changed[4]["tool_outcome"] = "FAILED"
+    assert any(m.get("tool_call_id") == "write" for m in k.compact_incoming_history(changed))

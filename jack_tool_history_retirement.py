@@ -344,7 +344,7 @@ def _smaller(wire, receipt):
 
 
 def establish(prior, current, artifacts, eligible, status, *, recovery=None, archive=None,
-              memory_eligible=None, memory_receipt=""):
+              memory_eligible=None, memory_receipt="", unknown_memory_eligible=None):
     """Commit-time eligibility: retain only hashes/locators, never payloads.
 
     eligible() receives a host-owned call and result. status() is the host's
@@ -369,7 +369,10 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None, arc
         # M plus the already committed host receipt are the replacement, not
         # another model-facing copy of arguments, hashes or result metadata.
         if (memory_binding and raw[0].get("_jack_internal_tool_exchange") is True
-                and all(s == "SUCCESS" for s in statuses)
+                and all(s == "SUCCESS" or (s == "UNKNOWN"
+                            and unknown_memory_eligible is not None
+                            and unknown_memory_eligible(calls[result["tool_call_id"]], result))
+                        for s, result in zip(statuses, raw[1:]))
                 and all(memory_eligible(calls[result["tool_call_id"]], result)
                         for result in raw[1:])):
             entries[str(number)] = {"sources": [["memory", memory_binding]] * len(statuses),
@@ -450,14 +453,16 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                 if "unretirable" in wire:
                     return current
                 sources, statuses = entry["sources"], entry["statuses"]
+                memory_entry = bool(version == 2 and memory_binding and all(
+                    source == ["memory", memory_binding] for source in sources))
+                allowed_statuses = ("SUCCESS", "UNKNOWN") if memory_entry else ("SUCCESS",)
                 if (len(sources) != len(wire["results"])
                         or len(statuses) != len(sources)
-                        or any(s != "SUCCESS" for s in statuses)
+                        or any(s not in allowed_statuses for s in statuses)
                         or any(status(result) not in ("UNKNOWN", expected)
                                for result, expected in zip(raw[1:], statuses))):
                     return current
-                if version == 2 and memory_binding and all(
-                        source == ["memory", memory_binding] for source in sources):
+                if memory_entry:
                     # Stage 2 receives native reasoning, not assistant content.
                     # M/E therefore cannot establish that this distinct text
                     # was retained. Preserve it as historical data, without

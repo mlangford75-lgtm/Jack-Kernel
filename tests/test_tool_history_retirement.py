@@ -253,3 +253,26 @@ def test_memory_retirement_preserves_assistant_text_as_data_not_tool_syntax():
     assert DATA not in content
     assert project([], incoming, artifacts, manifest, status, memory_receipt=receipt) == projected
     assert project([], incoming, artifacts, manifest, status, memory_receipt="changed") is incoming
+
+
+def test_unknown_memory_policy_requires_matching_binding_and_never_retires_failure():
+    current = exchange("unknown", "result", status="UNKNOWN")
+    source = {"M": "result"}
+    receipt = "existing receipt with reported_status=UNKNOWN"
+    assert establish([], current, source, eligible, status,
+                     memory_eligible=eligible, memory_receipt=receipt) is None
+    manifest = establish([], current, source, eligible, status,
+                         memory_eligible=eligible, memory_receipt=receipt,
+                         unknown_memory_eligible=eligible)
+    assert json.loads(manifest)["entries"]["0"]["statuses"] == ["UNKNOWN"]
+    incoming = replay(current)
+    assert project([], incoming, source, manifest, status, memory_receipt=receipt) == []
+    assert project([], incoming, source, manifest, status, memory_receipt="changed") is incoming
+    for outcome in ("FAILED", "SUCCESS"):
+        changed = copy.deepcopy(incoming)
+        changed[1]["tool_outcome"] = outcome
+        assert project([], changed, source, manifest, status, memory_receipt=receipt) is changed
+    failed = exchange("failed", "result", status="FAILED")
+    assert establish([], failed, source, eligible, status,
+                     memory_eligible=eligible, memory_receipt=receipt,
+                     unknown_memory_eligible=eligible) is None
