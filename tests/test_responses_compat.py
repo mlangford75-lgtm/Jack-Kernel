@@ -779,6 +779,13 @@ def test_client_tool_search_roundtrip_loads_only_discovered_schemas():
     assert compat._tool_item({"id": "next", "function": {"name": alias, "arguments": '{"query":"x"}'}},
                              replay_kinds)["namespace"] == "mcp__calendar"
     assert definition["tools"][0]["defer_loading"] is True
+    # A transport-complete search reporting failure is evidence, not discovery.
+    failed = {**result, "is_error": True}
+    replay, replay_kinds = compat._chat_body({**body, "input": [
+        {"role": "user", "content": "Task"}, wire, failed]})
+    assert set(replay_kinds) == {"tool_search", "read"}
+    assert replay["messages"][2]["tool_outcome"] == "FAILED"
+    assert replay["messages"][2]["content"] == compat._search_result_content(result)
     unbound, _ = compat._chat_body({**body, "input": [result, {"role": "user", "content": "new"}]})
     assert [x["function"]["name"] for x in unbound["tools"]] == ["tool_search", "read"]
     unsupported, _ = compat._chat_body(body, allow_client_tool_search=False)
@@ -815,6 +822,26 @@ def test_client_search_resume_uses_only_owned_accepted_results_and_keeps_predece
         assert compat.resumed_tool_catalog(state) is original
         state.accepted_tool_results = ({**accepted, "_jack_internal_tool_failed": True},)
         assert compat.resumed_tool_catalog(state) is original
+        # The real ingress projection must preserve the signal consumed by
+        # the existing accepted-result normalizer, including conflicts.
+        for signals in ({"is_error": True}, {"success": False},
+                        {"tool_outcome": "FAILED", "success": True},
+                        {"details": {"exitCode": 1}}):
+            reported = compat._messages({"input": [
+                {**result, "call_id": "search-1", **signals}]})[0]
+            assert reported["tool_outcome"] == "FAILED"
+            assert reported["content"] == accepted["content"]
+            state.accepted_tool_results = ({**accepted,
+                "_jack_tool_outcome": reported["tool_outcome"]},)
+            assert compat.resumed_tool_catalog(state) is original
+        for signals in ({}, {"success": True}):
+            reported = compat._messages({"input": [
+                {**result, "call_id": "search-1", **signals}]})[0]
+            assert reported.get("tool_outcome", "UNKNOWN") == (
+                "SUCCESS" if signals else "UNKNOWN")
+            state.accepted_tool_results = ({**accepted,
+                "_jack_tool_outcome": reported.get("tool_outcome", "UNKNOWN")},)
+            assert compat.resumed_tool_catalog(state) == expanded
     finally:
         compat._RESPONSE_TOOL_KINDS.reset(token)
 
@@ -1115,6 +1142,15 @@ def test_opaque_search_replay_refreshes_sequential_schema_without_losing_sibling
     assert chat["tools"][1]["function"]["parameters"] == updated["parameters"]
     assert json.loads(chat["messages"][1]["content"])["tools"] == [lookup, sibling]
     assert json.loads(chat["messages"][3]["content"])["tools"] == [updated]
+
+    # Explicit failure cannot revoke a prior successful observation or activate
+    # a new schema, even when the enclosing transport reports completion.
+    history += [call("reported-failure"), {**result("reported-failure", [
+        lookup, {**lookup, "name": "unconfirmed"}]), "success": False}]
+    chat, kinds = compat._chat_body({"tools": [search], "input": history})
+    assert set(kinds) == {"tool_search", "lookup", "other"}
+    assert chat["tools"][1]["function"]["parameters"] == updated["parameters"]
+    assert chat["messages"][-1]["tool_outcome"] == "FAILED"
 
     denied = {**updated, "allowed_callers": ["code_mode"]}
     history += [call("restricted"), result("restricted", [denied])]

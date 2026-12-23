@@ -466,6 +466,13 @@ def canonical_client_search_arguments(name: Any, raw: Any) -> Any:
     return raw
 
 
+def _reported_response_tool_outcome(item: Dict[str, Any]) -> str:
+    """Transport completion is not a report of executor success."""
+    fields = ("is_error", "isError", "success", "tool_outcome",
+              "error", "exit_code", "exitCode", "details")
+    return reported_tool_outcome({key: item[key] for key in fields if key in item})
+
+
 def _search_result_content(item: Dict[str, Any]) -> str:
     # Preserve the client's exact returned definitions in accepted tool evidence.
     return json.dumps({key: item.get(key) for key in ("type", "execution", "status", "tools")},
@@ -660,7 +667,10 @@ def _replayed_search_batches(body: Dict[str, Any]):
             pending.add(call_id)
         elif item.get("type") == "tool_search_output" and call_id in pending:
             pending.remove(call_id)
-            definitions.extend(_search_result_definitions(_search_result_content(item)))
+            # A completed transport may carry an explicit executor failure.
+            # Such evidence cannot activate or supersede discovered tools.
+            if _reported_response_tool_outcome(item) != TOOL_FAILED:
+                definitions.extend(_search_result_definitions(_search_result_content(item)))
             if not pending:
                 if definitions:
                     yield definitions
@@ -818,6 +828,9 @@ def _messages(
                 result["tool_call_id"] = call_id
             else:
                 note("unlinked_tool_output")
+            outcome = _reported_response_tool_outcome(item)
+            if outcome != TOOL_UNKNOWN:
+                result["tool_outcome"] = outcome
             out.append(result)
         elif typ in {"function_call", "custom_tool_call"}:
             call_id = str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}")
@@ -849,10 +862,7 @@ def _messages(
                 note("unlinked_tool_output")
             # Transport status is not executor success, including for
             # unlinked historical results.
-            fields = ("is_error", "isError", "success", "tool_outcome",
-                      "error", "exit_code", "exitCode", "details")
-            signals = {key: item[key] for key in fields if key in item}
-            outcome = reported_tool_outcome(signals)
+            outcome = _reported_response_tool_outcome(item)
             if outcome != TOOL_UNKNOWN:
                 result["tool_outcome"] = outcome
             out.append(result)
