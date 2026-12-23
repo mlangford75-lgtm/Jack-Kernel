@@ -223,6 +223,28 @@ Once R1–R9 and all retained mandatory technical acceptance requirements are sa
 
 Version 1.0 does not require qualification of every existing or future harness or backend, cross-platform parity outside the approved scope, universal model-quality improvement, mass-market onboarding, speculative edge-case repair, a new memory system or the implementation of the future tools. It does not require elimination of labeled experimental code that is safely excluded from release claims. It does require the actual core harnesses and all retained mandatory work, not merely the easiest paths.
 
+## 12.1 Long-term objective — infrastructure for distributed intelligence
+
+**Jack's long-term purpose is to become the dependable execution and inference layer through which a highly capable intelligence can coordinate models, harnesses, agents and tools to accomplish substantial real work.** The coordinating intelligence could be a human, an orchestration agent, a more capable future model, or an artificial general intelligence (AGI) if and when such a system exists. Jack is not itself that intelligence. It does not replace the coordinator's judgment, the models' cognition or the harnesses' executor ownership.
+
+A coordinator could divide a complex objective into concurrent authorized tasks, select suitable computational or cognitive resources, dispatch work through one or more independent Jack instances, receive compact results and attributable evidence, assess progress, and direct subsequent work. A small local model could perform a narrowly scoped implementation task while a stronger model independently investigates dependencies or evaluates an artifact. Specialized future Jack Tools may provide deterministic computation or optional dedicated intelligence where useful. This is a vision of coordinated capability, not an assumption that every task needs multiple models or agents.
+
+### Distributed deployment and economics
+
+The coordinator, Jack Kernel, inference backend and harness/execution environment need not share a process, machine or location. Multiple Jack instances may operate concurrently across appropriate physical or network boundaries. The long-term architecture should allow work to scale by adding or replacing capable resources rather than concentrating every responsibility in a single model, machine or agent. This builds on model-independent task continuity and the separation of cognition, governance and native execution.
+
+The project owner reports having already operated an LLM-driven coordinating agent on a separate machine without direct access to a guarded server, with Jack, the model backend and the harness each on their own physical machine: four separate machines in total. The owner also reports concurrent separate Jack instances and good operation on comparatively affordable hardware. These are valuable operational observations, not independently reproduced security, throughput, hardware-minimum or cross-instance state-isolation claims. Preserve the observations as a foundation for later reproducible evidence; do not redesign working deployment solely because a hypothetical concern exists.
+
+Jack's role as a relatively lightweight mediation layer may allow model inference to remain on hardware suited to its computational requirements while kernel and harness workloads run independently on appropriately sized, less expensive machines. Actual hardware requirements, throughput, latency and capacity must be measured in the relevant deployment before making specific performance or affordability claims.
+
+### Trust and coordination
+
+As the coordinating intelligence becomes more capable, the importance of independent deterministic authority, evidence integrity and correctly attributed results grows rather than diminishes. A coordinator can propose tasks without thereby gaining credentials, workspace access, additional execution authority or permission to cross network boundaries. Each instance must retain applicable task, stage, evidence, accounting and executor ownership. Network and host isolation must be enforced by the systems that actually control those boundaries; Jack must never claim authority over an unmediated path. Deliberate state sharing or cross-instance coordination must preserve the real ownership and integrity of the affected resources. No speculative common ledger, global scheduler or new compulsory supervisory subsystem is authorized.
+
+The architectural aspiration is not to restrict a capable intelligence through unnecessary cognitive intervention. It is to remove avoidable operational friction, make legitimate capabilities readily usable, preserve useful work and enable large-scale cooperation within real authority boundaries.
+
+**Version 1.0 is the foundation for this vision, not a promise to deliver AGI, a general distributed orchestration system, all future tools or a new deployment qualification program.** The finite R1–R10 release gates, existing Omni obligations and stopping rule remain exactly as stated. Later expansion requires separate owner approval and evidence-driven engineering.
+
 ## 13. Conclusion
 
 Jack Kernel's finish line is no longer an expanding list of concepts. It is completion of the established program, qualification of the core harnesses, preservation of working cognition and evidence, a reproducible user experience, demonstrated security within real authority boundaries, honest measurement and an identifiable open-source release.
