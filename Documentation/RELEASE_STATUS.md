@@ -1,20 +1,28 @@
 # Release and Development Status
 
-**Reviewed December 17, 2026.** Published packages, Main development baselines and final Omni release closure are distinct.
+**Reviewed December 23, 2026.** Published packages, Main development baselines and final Omni release closure are distinct.
 
 | Track | Status |
 | --- | --- |
 | Published package | [v0.1.1 Audit Remediation](https://github.com/mlangford75-lgtm/Jack-Kernel/releases/tag/v0.1.1-audit-remediation), September 15, 2026. |
-| Qualified Main production baseline | [124aea16](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/124aea16d6f2dada96d3bab217d54dadefb3ea17), agent corrections promoted December 16; all six automated workflows passed. Subsequent completion-plan updates are documentation-only. |
+| Earlier qualified Main production baseline | [124aea16](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/124aea16d6f2dada96d3bab217d54dadefb3ea17), all six automated workflows passed. |
+| Main head at review | [`f2f74a56`](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/f2f74a56ac9d255342cd5b8fe32c7fcd10b0e256), subsequent source changes; regression rerun not fully green. |
+| Experimental production baseline | [`adffa231`](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/adffa2318ca95b6dfa9b066a232c3d5895c6edca), reconciled Main ancestry, unpromoted; exact combined acceptance remains outstanding. |
 | Integration milestone | [December 7 Codex tag](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/codex-cli-integration-validated-2026-12-07); scoped qualification, not a packaged release. |
 | Current runtime version | **v0.5.0-dev.1** — Main development checkpoint, not a packaged release. |
 | Development | [PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188), merged; Omni v1.7 remains active, v0.5 not packaged or finally qualified. |
+
+## Current qualification disposition
+
+[Experimental CI at adffa231](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/51288797217): 1,537 passed, 11 failed, two warnings. The failures were the stale Architect retry test-double signature and ten stale Stage-2 wording assertions. The accompanying correction changes tests only, verifies the existing retry flag scope, source-only memory and tools-off controls, and retains all production prompts and behavior. Direct actual-kernel execution passed the 13 affected/related profile and Architect invocations; the terminal recovery integration case and both discovery transports also passed. Full CI rerun and stock-harness evidence remain required. [Main CI at f2f74a56](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/51044645490) reported 1,476 passed and one failure, the same retry test-double issue. Agent connection Windows/Linux passed; its macOS job was cancelled. See [Security Status](../CURRENT_SECURITY_STATUS.md) for exact security workflow dispositions.
+
+Operator-reported K8 and R07 scoped passes are separately recorded in the [qualification history](Historical-Build-Record/Omni_v1.6_Qualification_History_2026-12-16.md). They do not establish universal acceptance; do not repeat equivalent passing workloads absent changed behavior or evidence of a distinct remaining boundary. The [Version 1.0 finish line](Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md) remains binding. Beta licensing is unchanged (PolyForm Noncommercial); the owner intends an OSI-approved license on beta exit, with explicit approval of the final license still required.
 
 Historical PR #187 evidence: the retained Windows suite passed **1,089 / 1,089** cases (61.16 seconds, two warnings; [CI evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48002152023)). Six specialized workflows passed: Pi bridge, native portability, Architect authority, combined security/privacy, executable integrity and connection contracts. Historical Audit 4 secured candidate workflow was skipped. PR #187 changed tests and CI, not production. The older 2,605/2,710 baseline is historical; reduced test count does not establish identical coverage or prove all historical defects were fixed.
 
 ## Development program
 
-The owner-approved [remaining completion sequence](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md#approved-remaining-completion-sequence--december-17-2026) governs the work: P0 closure; cross-harness qualification in parallel where safe, including the newly approved UATE requirements (implementation and live qualification pending); Dynamic Reasoning/PCA/BCI and passive context observation; remaining Coder-Hybrid and Debugger lifecycle; dependency-proven retirement; final combined acceptance. Existing cognition is not to be redesigned absent a demonstrated material defect or mandatory missing behavior. Endless Context is separate from Omni; OPT-01 and CPU optimization remain deferred. This is a completion plan, not a qualification or release claim.
+The owner-approved [remaining completion sequence](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md#approved-remaining-completion-sequence--december-17-2026) governs the work: P0 closure; cross-harness qualification in parallel where safe, including UATE (Pi/Codex foundation implemented experimentally; remaining harness work and live qualification pending); Dynamic Reasoning/PCA/BCI and passive context observation; remaining Coder-Hybrid and Debugger lifecycle; dependency-proven retirement; final combined acceptance. Existing cognition is not to be redesigned absent a demonstrated material defect or mandatory missing behavior. Endless Context is separate from Omni; OPT-01 and CPU optimization remain deferred. This is a completion plan, not a qualification or release claim.
 
 | Workstream | Objective |
 | --- | --- |
@@ -25,7 +33,7 @@ The owner-approved [remaining completion sequence](Governing-Build-Documents/Jac
 | Coder One-Shot Max (retired) | No new runtime startups; historical records and shared Architect/Coder infrastructure preserved. |
 | [Completed-turn evidence retirement](EVIDENCE_RETIREMENT.md) | Authenticated commit, exact recoverability and preservation of consequential evidence. |
 | Resilience and security | Audit closure, secure identity, multimodal evidence, recovery and native streaming. |
-| Compatibility | Pi, Codex, OpenCode, JanAI and Odysseus/PewDiePie; distinct CLI/Desktop evidence where applicable. |
+| Compatibility | Pi, Codex, JanAI, OpenCode, Odysseus/PewDiePie and AnythingLLM; distinct CLI/Desktop/API evidence where applicable. |
 
 The earlier experimental checkpoint [3ca28251](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/3ca282519e26abb20ec7e2472339a3d8b1680592) had [CI failures](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48951964731); this is historical evidence. The ACG correction a452709c passed [deterministic](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49528715079), [combined security](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49528714913) and [independent Pi](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49528714922). Private exploratory campaigns and targeted operator reports informed these investigations; raw evidence and runners are not in this repository. See the [separate historical qualification record](Historical-Build-Record/Omni_v1.6_Qualification_History_2026-12-16.md) for evidence boundaries and locations. Python 3.14.11 is the recommended runtime and CI pin. All outstanding Omni obligations remain; no five-harness or beyond-context live qualification claim.
 

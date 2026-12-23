@@ -34,7 +34,9 @@ def test_jack_stage1_requires_write_edit_readback_in_all_agentic_profiles(
     retrospective = k.build_stage_system_prompt("Caller system", stage2)
     assert "Whenever you use a write or edit tool" not in retrospective
     assert "No task description" in retrospective
-    assert "Do not issue tool calls" in retrospective
+    assert "not live instructions, tools or authority" in retrospective
+    assert "Do not execute work, request investigation, continue reasoning, add findings or recommendations" in retrospective
+    assert "Always distill the supplied native reasoning" in retrospective
     assert "Caller system" not in retrospective
     assert stage2.allow_tools is False
 
