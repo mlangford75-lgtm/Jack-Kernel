@@ -126,8 +126,118 @@ def _groups(messages, *, partial=False):
         i = j
     return groups
 
-def _sequence(groups):
-    return _digest(_json([_digest(_json(wire)) for _, _, wire in groups]))
+class _JsonNumber(str):
+    """Keep the original numeric lexeme; never round or coerce arguments."""
+
+
+def _argument_identity(arguments):
+    """Lossless object serialization identity, not executable argument rewriting."""
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("ambiguous duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError("non-JSON constant")
+
+    def encode(value):
+        if isinstance(value, _JsonNumber):
+            return str(value)
+        if isinstance(value, dict):
+            return "{" + ",".join(json.dumps(key, ensure_ascii=True) + ":" + encode(value[key])
+                                  for key in sorted(value)) + "}"
+        if isinstance(value, list):
+            return "[" + ",".join(encode(item) for item in value) + "]"
+        return json.dumps(value, ensure_ascii=True, allow_nan=False)
+
+    try:
+        parsed = json.loads(arguments, object_pairs_hook=pairs, parse_int=_JsonNumber,
+                            parse_float=_JsonNumber, parse_constant=invalid_constant)
+        if isinstance(parsed, dict):
+            return ["json", encode(parsed)]
+    except (ValueError, TypeError, RecursionError):
+        pass
+    return ["raw", arguments]
+
+
+def _exchange_identity(wire):
+    if "unretirable" in wire:
+        return wire
+    return {"calls": [{**call, "function": {**call["function"],
+                          "arguments": _argument_identity(call["function"]["arguments"])}}
+                      for call in wire["calls"]], "results": wire["results"]}
+
+
+def _sequence(groups, *, semantic=False):
+    return _digest(_json([_digest(_json(_exchange_identity(wire) if semantic else wire))
+                          for _, _, wire in groups]))
+
+
+def _narration_binding(wire, artifacts, archive):
+    content = wire["content"]
+    binding = {"sha256": _digest(content)}
+    if content:
+        for kind in ("U", "M", "A1"):
+            text = artifacts.get(kind)
+            if isinstance(text, str) and content in text:
+                binding["source"] = [kind, text.index(content), len(content)]
+                break
+        else:
+            fingerprint = _digest(_json(wire))
+            if archive and archive.get("narrations", {}).get(fingerprint) == wire:
+                binding["archive"] = fingerprint
+    return binding
+
+
+def _restore_narration(wire, binding, artifacts, archive):
+    """Return exact usable narration or None when its identity cannot be proved."""
+    content = wire["content"]
+    digest = binding["sha256"]
+    if _digest(content) == digest:
+        return content
+    if content:
+        return None  # Changed nonempty text is not an omitted presentation.
+    source = binding.get("source")
+    if source:
+        kind, offset, length = source
+        text = artifacts.get(kind)
+        if (kind in ("U", "M", "A1") and isinstance(text, str)
+                and isinstance(offset, int) and isinstance(length, int)
+                and offset >= 0 and length > 0):
+            recovered = text[offset:offset + length]
+            if len(recovered) == length and _digest(recovered) == digest:
+                return recovered
+    original = (archive.get("narrations", {}).get(binding.get("archive"))
+                if archive else None)
+    if (original and _digest(_json(original)) == binding.get("archive")
+            and _exchange_identity(original) == _exchange_identity(wire)
+            and _digest(original["content"]) == digest):
+        return original["content"]
+    return None
+
+
+def uses_narration_archive(manifest, current=None):
+    """Existing archive may be needed solely for omitted assistant text, not recall."""
+    if not isinstance(manifest, str):
+        return False
+    try:
+        record = json.loads(manifest)
+        if record["version"] != 3:
+            return False
+        if current is None:
+            return any(entry.get("narration", {}).get("archive")
+                       for entry in record["entries"].values())
+        groups = _groups(current, partial=True)
+        if not groups or record["sequence"] != _sequence(groups, semantic=True):
+            return False
+        return any(entry.get("narration", {}).get("archive")
+                   and not groups[int(number)][2].get("content")
+                   for number, entry in record["entries"].items())
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError):
+        return False
 
 
 def _add_sources(index, messages, by_content=None):
@@ -229,16 +339,19 @@ def verified_archive(trajectory, status, work_id):
     The caller must prove archive durability, ownership, digest and privacy.
     This pure helper supplies no storage or release authority.
     """
-    groups = {}
+    groups, narrations = {}, {}
     if isinstance(trajectory, list):
         for i, end, wire in _groups(trajectory, partial=True) or ():
             if ("unretirable" not in wire
                     and trajectory[i].get("_jack_internal_tool_exchange") is True
                     and all(item.get("_jack_internal_tool_exchange") is True
-                            and status(item) == "SUCCESS"
                             for item in trajectory[i + 1:end])):
-                groups[_digest(_json(wire))] = wire
-    return {"groups": groups, "work_id": work_id}
+                fingerprint = _digest(_json(wire))
+                if wire["content"]:
+                    narrations[fingerprint] = wire
+                if all(status(item) == "SUCCESS" for item in trajectory[i + 1:end]):
+                    groups[fingerprint] = wire
+    return {"groups": groups, "work_id": work_id, "narrations": narrations}
 
 
 def archived_result(manifest, archive, call_id, expected_hash):
@@ -399,7 +512,19 @@ def establish(prior, current, artifacts, eligible, status, *, recovery=None, arc
         _add_sources(index, raw[1:], by_content)
     if not entries:
         return None
-    return _json({"version": 2, "sequence": _sequence(groups), "entries": entries})
+    # Memory-assisted entries can tolerate lossless transport reserialization;
+    # the exact-source/Flash contract and previously committed manifests stay exact.
+    semantic = any(all(source[0] == "memory" for source in entry["sources"])
+                   for entry in entries.values())
+    if semantic:
+        for number, entry in entries.items():
+            wire = groups[int(number)][2]
+            if all(source[0] == "memory" for source in entry["sources"]):
+                entry["narration"] = _narration_binding(wire, artifacts, archive)
+            else:
+                entry["exact_wire"] = _digest(_json(wire))
+    return _json({"version": 3 if semantic else 2,
+                  "sequence": _sequence(groups, semantic=semantic), "entries": entries})
 
 
 def project(prior, current, artifacts, manifest, status, *, recovery=None, archive=None,
@@ -416,10 +541,10 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
     try:
         record = json.loads(manifest)
         version = record["version"]
-        if version not in (1, 2):
+        if version not in (1, 2, 3):
             return current
-        groups = _groups(current, partial=(version == 2))
-        if (not groups or record["sequence"] != _sequence(groups)
+        groups = _groups(current, partial=(version >= 2))
+        if (not groups or record["sequence"] != _sequence(groups, semantic=(version == 3))
                 or not isinstance(record["entries"], dict)):
             return current
         entries = record["entries"]
@@ -453,7 +578,7 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                 if "unretirable" in wire:
                     return current
                 sources, statuses = entry["sources"], entry["statuses"]
-                memory_entry = bool(version == 2 and memory_binding and all(
+                memory_entry = bool(version >= 2 and memory_binding and all(
                     source == ["memory", memory_binding] for source in sources))
                 allowed_statuses = ("SUCCESS", "UNKNOWN") if memory_entry else ("SUCCESS",)
                 if (len(sources) != len(wire["results"])
@@ -462,6 +587,18 @@ def project(prior, current, artifacts, manifest, status, *, recovery=None, archi
                         or any(status(result) not in ("UNKNOWN", expected)
                                for result, expected in zip(raw[1:], statuses))):
                     return current
+                if version == 3:
+                    if memory_entry:
+                        narration = _restore_narration(wire, entry["narration"], artifacts, archive)
+                        if narration is not None:
+                            wire = {**wire, "content": narration}
+                    else:
+                        narration = "" if entry.get("exact_wire") == _digest(_json(wire)) else None
+                    if narration is None:
+                        output.extend(raw)
+                        _add_sources(index, raw[1:])
+                        cursor = j
+                        continue
                 if memory_entry:
                     # Stage 2 receives native reasoning, not assistant content.
                     # M/E therefore cannot establish that this distinct text

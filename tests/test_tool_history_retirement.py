@@ -276,3 +276,92 @@ def test_unknown_memory_policy_requires_matching_binding_and_never_retires_failu
     assert establish([], failed, source, eligible, status,
                      memory_eligible=eligible, memory_receipt=receipt,
                      unknown_memory_eligible=eligible) is None
+
+
+def test_memory_replay_accepts_only_lossless_argument_serialization():
+    current = exchange("local", "result", args='{"z": [1, true, "a"], "a": {"p": "x"}}',
+                       status="UNKNOWN")
+    artifacts = {"M": "result"}
+    receipt = "original host receipt"
+    manifest = establish([], current, artifacts, eligible, status,
+                         memory_eligible=eligible, memory_receipt=receipt,
+                         unknown_memory_eligible=eligible)
+    assert json.loads(manifest)["version"] == 3
+    incoming = replay(current)
+    incoming[0]["content"] = None
+    incoming[0]["tool_calls"][0]["function"]["arguments"] = '{"a":{"p":"x"},"z":[1,true,"a"]}'
+    before = copy.deepcopy(incoming)
+    assert project([], incoming, artifacts, manifest, status, memory_receipt=receipt) == []
+    assert incoming == before
+    for args in ('{"a":{"p":"x"},"z":[1.0,true,"a"]}', '{"a":{"p":"x"},"z":[1,false,"a"]}',
+                 '{"a":{"p":"x"},"a":{"p":"x"},"z":[1,true,"a"]}', '{"a":{"p":"x"},"z":[1,true,"a"]} rubbish'):
+        changed = copy.deepcopy(incoming)
+        changed[0]["tool_calls"][0]["function"]["arguments"] = args
+        assert project([], changed, artifacts, manifest, status, memory_receipt=receipt) is changed
+    changed = copy.deepcopy(incoming)
+    changed[1]["content"] += " changed"
+    assert project([], changed, artifacts, manifest, status, memory_receipt=receipt) is changed
+    changed = copy.deepcopy(incoming)
+    changed[0]["tool_calls"][0]["function"]["name"] = "write"
+    assert project([], changed, artifacts, manifest, status, memory_receipt=receipt) is changed
+
+
+def test_memory_replay_narration_omission_preserves_independent_groups_and_archive():
+    from jack_tool_history_retirement import verified_archive, uses_narration_archive, uses_archive
+    current = exchange("missing", "result", status="UNKNOWN") + exchange("covered", "result", status="UNKNOWN") + exchange("clean", "result", status="UNKNOWN")
+    current[0]["content"] = "Important observation not in memory."
+    current[2]["content"] = "State was INIT."
+    artifacts = {"M": "result; State was INIT."}
+    receipt = "original receipt"
+    archive = verified_archive(current[:2], status, "work")
+    manifest = establish([], current, artifacts, eligible, status, archive=archive,
+                         memory_eligible=eligible, unknown_memory_eligible=eligible,
+                         memory_receipt=receipt)
+    incoming = copy.deepcopy(replay(current))
+    for i in (0, 2):
+        incoming[i]["content"] = ""
+        incoming[i]["tool_calls"][0]["function"]["arguments"] = '{"path": "clock.svg"}'
+    assert uses_narration_archive(manifest, incoming) and not uses_archive(manifest)
+    partial = project([], incoming, artifacts, manifest, status, memory_receipt=receipt)
+    assert [m.get("tool_call_id") for m in partial if m["role"] == "tool"] == ["missing"]
+    assert "State was INIT." in str(partial)
+    reduced = project([], incoming, artifacts, manifest, status, archive=archive, memory_receipt=receipt)
+    assert not any(m["role"] == "tool" for m in reduced)
+    assert "Important observation not in memory." in str(reduced)
+    assert "State was INIT." in str(reduced)
+    changed = copy.deepcopy(incoming)
+    changed[0]["content"] = "Altered narration"
+    reduced = project([], changed, artifacts, manifest, status, archive=archive, memory_receipt=receipt)
+    assert [m.get("tool_call_id") for m in reduced if m["role"] == "tool"] == ["missing"]
+    assert "Altered narration" in str(reduced) and "Important observation not in memory." not in str(reduced)
+    wrong = copy.deepcopy(archive)
+    for wire in wrong["narrations"].values():
+        wire["content"] = "tampered"
+    reduced = project([], incoming, artifacts, manifest, status, archive=wrong, memory_receipt=receipt)
+    assert [m.get("tool_call_id") for m in reduced if m["role"] == "tool"] == ["missing"]
+
+
+def test_numeric_precision_and_ambiguous_json_are_not_collapsed():
+    from jack_tool_history_retirement import _argument_identity
+    assert _argument_identity('{"x":0.10000000000000001}') != _argument_identity('{"x":0.10000000000000002}')
+    assert _argument_identity('{"x":1,"x":2}') != _argument_identity('{"x":1, "x":2}')
+    assert _argument_identity('{"x": NaN}') != _argument_identity('{"x":NaN}')
+    assert _argument_identity('{"x":"1"}') != _argument_identity('{"x":1}')
+
+
+def test_legacy_v2_memory_manifest_retains_original_exact_contract():
+    from jack_tool_history_retirement import _groups, _sequence
+    current = exchange("legacy", "result", status="UNKNOWN")
+    artifacts = {"M": "result"}
+    receipt = "receipt"
+    manifest = json.loads(establish([], current, artifacts, eligible, status,
+                                    memory_eligible=eligible, unknown_memory_eligible=eligible,
+                                    memory_receipt=receipt))
+    manifest["version"] = 2
+    manifest["sequence"] = _sequence(_groups(current, partial=True))
+    for entry in manifest["entries"].values():
+        entry.pop("narration", None)
+    incoming = copy.deepcopy(replay(current))
+    assert project([], incoming, artifacts, json.dumps(manifest), status, memory_receipt=receipt) == []
+    incoming[0]["tool_calls"][0]["function"]["arguments"] = '{"path": "clock.svg"}'
+    assert project([], incoming, artifacts, json.dumps(manifest), status, memory_receipt=receipt) is incoming

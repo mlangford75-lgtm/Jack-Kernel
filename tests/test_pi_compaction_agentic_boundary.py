@@ -346,6 +346,8 @@ def test_k8_unknown_local_results_retire_only_with_preserved_information(monkeyp
     for ident, name, args, content, effect, outcome in cases:
         group = exchange(ident, content, args=args, effect=effect, status=outcome)
         group[0]["tool_calls"][0]["function"]["name"] = name
+        if ident == "write":
+            group[0]["content"] = "status.txt contained STATE=INIT"
         current.extend(group)
     user = {"role": "user", "content": "Create pos.txt and update status.txt."}
     history = [dict(user)]
@@ -366,8 +368,14 @@ def test_k8_unknown_local_results_retire_only_with_preserved_information(monkeyp
     assert len([m for m in k.compact_incoming_history(active) if m.get("role") == "tool"]) == len(cases)
     incoming = [*active, {"role": "assistant", "content": visible}, {"role": "user", "content": "next"}]
     original = copy.deepcopy(incoming)
+    replayed = copy.deepcopy(active)
+    for item in replayed:
+        for call in item.get("tool_calls", []):
+            call["function"]["arguments"] = json.dumps(json.loads(call["function"]["arguments"]), sort_keys=True)
+        if item.get("tool_calls"):
+            item["content"] = ""
     for closing in (visible, "<think>old thinking</think>" + visible):
-        candidate = [*active, {"role": "assistant", "content": closing}, {"role": "user", "content": "next"}]
+        candidate = [*replayed, {"role": "assistant", "content": closing}, {"role": "user", "content": "next"}]
         projected = k.compact_incoming_history(candidate)
         assert [m["tool_call_id"] for m in projected if m.get("role") == "tool"] == [
             "unknown-read", "long-write", "shell", "external", "failed"]
@@ -379,3 +387,44 @@ def test_k8_unknown_local_results_retire_only_with_preserved_information(monkeyp
     changed = copy.deepcopy(incoming)
     changed[4]["tool_outcome"] = "FAILED"
     assert any(m.get("tool_call_id") == "write" for m in k.compact_incoming_history(changed))
+
+
+def test_k8_omitted_narration_restored_from_owned_archive_without_recall(monkeypatch, tmp_path):
+    from dataclasses import replace
+    from test_tool_history_retirement import exchange, replay
+    monkeypatch.setenv("JACK_API_KEY", "test-narration-owner-key")
+    monkeypatch.setenv("JACK_AGENTIC_FORENSIC_DB", str(tmp_path / "forensic.sqlite3"))
+    k = load(monkeypatch)
+    monkeypatch.setattr(k, "CFG", replace(k.CFG, forensic_archive_mode="stage",
+                                         forensic_archive_dir=str(tmp_path / "archive")))
+    user = {"role": "user", "content": "Write a file."}
+    current = exchange("local", "Successfully wrote pos.txt", args='{"path":"pos.txt"}',
+                       effect="MUTATION", status="UNKNOWN")
+    current[0]["tool_calls"][0]["function"]["name"] = "write"
+    narration = "An additional original observation not in memory."
+    current[0]["content"] = narration
+    history = [dict(user)]
+    k._agentic_begin_turn(history, fresh=True)
+    history.extend(copy.deepcopy(current))
+    msg = {"content": "File created."}
+    msg["_jack_agentic_stage1_forensic_snapshot"] = k._capture_agentic_stage1_forensic_snapshot(history, msg)
+    answer = k.append_extended_candidate_response(history, msg)
+    owner = k._agentic_forensic_turn(history)
+    k._agentic_forensic_start_stage2(history)
+    result = asyncio.run(k.KERNEL._complete_commit(history, "", {}, answer, "pos.txt created."))
+    visible = k._format_agentic_completed_response(result.frozen_xml, result.frozen_answer,
+                                                    turn_id=owner.turn_id)
+    record = k._agentic_forensic_journal().get(owner.turn_id)
+    ledger = k._agentic_forensic_journal().ledger(owner.turn_id)
+    assert k._k8_retirement.uses_narration_archive(record["retirement_manifest"])
+    assert not k._k8_retirement.uses_archive(record["retirement_manifest"])
+    replayed = copy.deepcopy(replay(current))
+    replayed[0]["content"] = ""
+    replayed[0]["tool_calls"][0]["function"]["arguments"] = '{"path": "pos.txt"}'
+    incoming = [user, *replayed, {"role": "assistant", "content": visible}, {"role": "user", "content": "next"}]
+    projected = k.compact_incoming_history(incoming, allow_off_context=False)
+    assert not any(m.get("role") == "tool" for m in projected)
+    assert any(narration in m.get("content", "") for m in projected)
+    assert not any("jack_recall_evidence" in m.get("content", "") for m in projected)
+    Path(ledger["evidence_ref"]).write_text("{}", encoding="utf-8")
+    assert any(m.get("role") == "tool" for m in k.compact_incoming_history(incoming, allow_off_context=False))

@@ -11284,9 +11284,14 @@ def _k8_project_completed_turn(retained, projected, user_index, *, allow_off_con
         recovery = (_k8_durable_source(user, current, record=record)
                     if allow_off_context and not AGENTIC_FLASH_MODE
                     and _k8_retirement.uses_durable(manifest) else None)
+        # Recovered narration is delivered inline, not via a model recall
+        # tool. Still require the existing owner-bound archive verification.
         archive = (_k8_committed_archive(record)
-                   if allow_off_context and not AGENTIC_FLASH_MODE
-                   and _k8_retirement.uses_archive(manifest) else None)
+                   if not AGENTIC_FLASH_MODE and (
+                       (allow_off_context and _k8_retirement.uses_archive(manifest))
+                       or _k8_retirement.uses_narration_archive(manifest, current)) else None)
+        if archive and not allow_off_context:
+            archive = {**archive, "groups": {}}
         compact = _k8_retirement.project(retained[:user_index], current, artifacts,
                                           manifest, _host_reported_tool_status,
                                           recovery=recovery, archive=archive,
@@ -22758,7 +22763,8 @@ def _agentic_forensic_commit(
     journal.commit(record.turn_id, record.stage2_attempt_id, answer, memory, receipt,
                    **options)
     record.status = "complete"
-    return _k8_retirement.uses_archive(manifest)
+    return (_k8_retirement.uses_archive(manifest)
+            or _k8_retirement.uses_narration_archive(manifest))
 
 
 def _agentic_forensic_fail_memory(history: List[Dict[str, Any]], reason: str) -> bool:
