@@ -174,6 +174,8 @@ Report timeouts/incomplete handoffs, failures, uncertainty and unfavorable outco
 
 ## 9. Licensing and non-author documentation
 
+**Owner-confirmed beta-to-release licensing policy (December 23, 2026):** Jack remains source-available under PolyForm Noncommercial License 1.0.0 during beta. Version 1.0 is intended to transition to an OSI-approved open-source license when beta ends, subject to the owner's explicit license selection and release approval. This roadmap describes the intended future release, not the current beta licensing status. Do not change LICENSE or commercial terms prematurely. R8 requires the final chosen license and related notices to be consistent before tagging Version 1.0.
+
 License clarity is a pre-tag blocker. Identify the exact chosen license in LICENSE using full canonical text in machine-detectable form; ensure COMMERCIAL_LICENSE.md, NOTICE, README and required third-party notices accurately describe the intended and actual licensing arrangement. Do not silently select or change the license or commercial terms. The owner must approve the final arrangement and resolve inconsistencies; a scanner result is not a legal determination. A non-author and an automated scanner should be able to identify the open-source license and any separate commercial terms promptly.
 
 Minimum public documentation:

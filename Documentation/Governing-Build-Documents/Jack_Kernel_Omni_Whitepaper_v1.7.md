@@ -233,7 +233,7 @@ Reinforce specialized cognitive roles with a short affirmative task reminder imm
 
 | Stage | Reminder |
 | --- | --- |
-| Architect | Task: RETURN AN ARCHITECTURAL PLAN |
+| Architect | Authenticated task-source boundary: END USER TASK SOURCE; role-owned planning guidance remains in the Architect system contract. |
 | Coder-Coder | Task: REVIEW THE architectural PLAN AND  VERIFY YOUR WORK AGAINST THE USER'S REQUEST BEFORE RESPONDING. |
 | Inspector | Task: INVESTIGATE AND REPORT FINDINGS |
 | Agentic Memory (all applicable profiles) | Task: PRESERVE CONSEQUENTIAL WORKING KNOWLEDGE FROM THE NATIVE REASONING |
@@ -241,7 +241,9 @@ Reinforce specialized cognitive roles with a short affirmative task reminder imm
 | Debugger passes 1–5 | Task: INVESTIGATE ONE PROBLEM AND RETURN A DIAGNOSTIC HANDOFF |
 | Debugger final reporter | Task: RETURN A CONSOLIDATED REPAIR SPECIFICATION |
 
-Use the same reminder across effort profiles of each role and across all five independent Debugger passes. Place memory guidance outside its authenticated current-turn source capsule; do not reintroduce U, A1, Architect reasoning or historical material. Keep Debugger pass guidance anchored to Pass 0, not the prior-finding registry or a later same-pass clarification. Reminders are host-owned presentation, not new user turns or authorization. Preserve canonical artifacts, tool protocols, media, stage isolation and existing system contracts. Rebuild from owned source once per projection, with stable placement on same-task continuations; never persist or accumulate the reminder in canonical history. No new inference, validation gate, retry policy, reasoning control, authority restriction, or changes to Native/general Agentic cognition. Do not reopen retired modes. Qualify actual role adherence and task quality, including weak-model behavior and cache effects; benefits are not assumed.
+**Owner-selected ordinary Architect wording clarification:** [8ec9495](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/8ec9495766ecb045cefd88285be1dda1252276e6) replaces the ordinary task-source footer with a source boundary, not a repeated plan directive. Preserve role-owned planning guidance, read-only authority, task-source isolation and the separate Extension contract. Do not restore the obsolete footer solely to match earlier wording.
+
+Use the same applicable reminder across effort profiles of each role and across all five independent Debugger passes. Place memory guidance outside its authenticated current-turn source capsule; do not reintroduce U, A1, Architect reasoning or historical material. Keep Debugger pass guidance anchored to Pass 0, not the prior-finding registry or a later same-pass clarification. Reminders are host-owned presentation, not new user turns or authorization. Preserve canonical artifacts, tool protocols, media, stage isolation and existing system contracts. Rebuild from owned source once per projection, with stable placement on same-task continuations; never persist or accumulate the reminder in canonical history. No new inference, validation gate, retry policy, reasoning control, authority restriction, or changes to Native/general Agentic cognition. Do not reopen retired modes. Qualify actual role adherence and task quality, including weak-model behavior and cache effects; benefits are not assumed.
 
 ## 17. Owner-authorized experiment — Coder Extension
 
