@@ -266,6 +266,24 @@ As the coordinating intelligence becomes more capable, the importance of indepen
 
 The architectural aspiration is not to restrict a capable intelligence through unnecessary cognitive intervention. It is to remove avoidable operational friction, make legitimate capabilities readily usable, preserve useful work and enable large-scale cooperation within real authority boundaries.
 
+### Intelligence, authority and public trust
+
+The future of intelligent systems depends on distinguishing **trusting an intelligence from trusting the infrastructure through which that intelligence acts**. As models become more capable and are entrusted with more consequential work, reliance on behavioral instructions or the model's willingness to comply cannot substitute for independently enforced authority. Training and guidance can promote good judgment, but a request to behave correctly is not itself a security control.
+
+The architecture separates three responsibilities:
+
+- **Intelligence:** understand objectives, exercise judgment, formulate plans and propose useful operations.
+- **Governance:** establish and enforce independently owned, deterministic authorization and integrity decisions within the boundaries actually controlled.
+- **Execution:** carry out authorized operations through qualified native executors and standard host, network and application security.
+
+Increasing cognitive capability should not automatically confer increasing authority. A human or advanced intelligence can direct complex distributed work while the real owners of resources continue to determine which actions are authorized. Models may be replaced or improved without requiring organizations to abandon established security boundaries. Deterministic enforcement must itself be independently verifiable; no enforcement layer deserves blind trust merely because it is deterministic.
+
+Security should enable capability rather than obstruct legitimate work. A capable intelligence that cannot safely be connected to useful resources has limited practical value. Conversely, trustworthy and convenient mechanisms for authorizing meaningful work may expand the responsibilities people are willing to delegate. Unnecessary friction invites users to bypass protections; the goal is to make legitimate, productive operation the natural path, while preserving real security. This is the practical connection between Jack's architecture, adoption and its long-term social value.
+
+**Do not require people to trust artificial intelligence blindly. Give them infrastructure that allows intelligence to accomplish extraordinary work without requiring blind trust.**
+
+This is an architectural and societal objective, not a claim that all safety problems are solved or that governance alone guarantees correct outcomes. Adoption, independently reproducible security evidence, usability, interoperability and preservation of useful cognition remain necessary to realize it.
+
 **Version 1.0 is the foundation for this vision, not a promise to deliver AGI, a general distributed orchestration system, all future tools or a new deployment qualification program.** The finite R1–R10 release gates, existing Omni obligations and stopping rule remain exactly as stated. Later expansion requires separate owner approval and evidence-driven engineering.
 
 ## 13. Conclusion
