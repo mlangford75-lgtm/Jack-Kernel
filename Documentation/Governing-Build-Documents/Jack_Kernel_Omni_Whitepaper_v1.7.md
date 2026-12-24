@@ -464,6 +464,11 @@ Within the existing section 5 package sequence (P0 remains first; independent qu
 
 
 
+## 21. Deferred future work — Environmental Cognitive Engineering and Progressive Tool Discovery
+
+The owner directs preservation of the [Environmental Cognitive Engineering and Progressive Tool Discovery Whitepaper v1.0](Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.0.md) (December 24, 2026) for future development. Investigate a concise model-facing Jack Tools map, on-demand capability documentation and folder-based specialty cognitive environments, reusing existing UATE, ACG, harness adapters and task ownership mechanisms. Preserve deterministic authority, cognitive isolation, model independence and the existing default-tool policy. The proposal is deferred; it is not a current implementation work order, new release gate, or authorization to redesign Agentic Memory. All existing Omni requirements, priorities and scope restrictions remain binding. Subsequent implementation requires explicit owner authorization.
+
+
 ---
 
 ### Document control
