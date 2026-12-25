@@ -469,6 +469,31 @@ Within the existing section 5 package sequence (P0 remains first; independent qu
 The owner directs preservation of the [Environmental Cognitive Engineering and Progressive Tool Discovery Whitepaper v1.1](Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md) (expanded research proposal; [v1.0 preserved](Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.0.md)) (December 24, 2026) for future development. Investigate a concise model-facing Jack Tools map, on-demand capability documentation and folder-based specialty cognitive environments, reusing existing UATE, ACG, harness adapters and task ownership mechanisms. Preserve deterministic authority, cognitive isolation, model independence and the existing default-tool policy. The expanded proposal distinguishes environmental knowledge, acquired working knowledge and authenticated operational evidence; records related ICM research and comparative local-model qualification objectives without adopting ICM as a dependency. The proposal is deferred; it is not a current implementation work order, new release gate, or authorization to redesign Agentic Memory. All existing Omni requirements, priorities and scope restrictions remain binding. Subsequent implementation requires explicit owner authorization.
 
 
+## 22. Owner-approved Version 1 Harness Launcher scope — December 25, 2026
+
+The Version 1 target launcher surface is:
+
+```text
+Harness Launcher
+Stock harnesses remain independently installed.
+Selected: NONE (server only)
+  1  Pi
+  2  Codex CLI
+  3  OpenCode
+  4  Jan.ai
+  5  Odysseus
+  N  None (server only)
+  0  Back
+```
+
+This is the target release surface, not a claim that all five launch integrations already exist or are qualified. Retain server-only operation as the default. AnythingLLM remains within applicable stock compatibility qualification through server-only operation; no dedicated AnythingLLM launcher is required for Version 1. Preserve its existing adapters and evidence. This decision narrows the launcher surface, not the existing six-family compatibility, UATE, security or release obligations.
+
+Use the existing Harness Launcher and independently installed stock applications. Discover or accept an operator-selected installation, use its supported startup interface, preserve normal configuration, authentication, tools, plugins and history, and verify the actual Jack endpoint and application readiness. Do not silently install, update, reconfigure unrelated settings, bypass native authority, or terminate an independently owned process. Use session-local connection settings where supported; otherwise use the application's supported operator-configured provider connection and report any limitation truthfully. Do not claim an application is launched or connected merely because its menu entry exists.
+
+**Odysseus/PewDiePie:** retain direct launch as a Version 1 target. The [upstream project](https://github.com/odysseus-dev/odysseus) documents native Windows startup and a local browser interface; its setup guide also describes configuring external model endpoints. For an existing installation prefer its supported non-installing startup path where available; the Windows bootstrap script may install dependencies or run setup and must not be silently treated as a harmless per-session launch. Verify the installed version, startup command, local bind, authentication, actual provider connection, process ownership and applicable security boundaries. Preserve server-only operation as a truthful fallback. Assess known upstream security limitations before live qualification; do not claim Jack controls effects outside its verified boundary.
+
+Qualify actual launch and first useful task for each designated integration, reusing existing compatibility evidence where equivalent. Correct discovered friction only. No new launcher subsystem, upstream modification, blanket feature parity, or additional harness expansion is authorized. All other Omni requirements and deferred dispositions remain binding. This amendment authorizes the bounded launcher work, not Main promotion or a completed qualification claim.
+
 ---
 
 ### Document control
