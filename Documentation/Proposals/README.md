@@ -10,9 +10,9 @@ This directory preserves proposed capabilities for engineering investigation and
 | [Jack Verify Whitepaper Version 1](Jack_Verify_Whitepaper_v1.md) | Proposed optional independent correctness and task-alignment verification; deterministic checks first, isolated cognition as appropriate |
 | [Jack Research Whitepaper Version 1](Jack_Research_Whitepaper_v1.md) | Proposed optional scoped source investigation; deterministic retrieval first, source-linked findings and operator-controlled cognitive depth |
 | [Jack Experiment Whitepaper Version 1](Jack_Experiment_Whitepaper_v1.md) | Exploratory bounded empirical investigation using actual authorized providers; preserves project authority and accepted evidence |
-
 | [Jack Data Whitepaper Version 1](Jack_Data_Whitepaper_v1.md) | Proposed optional out-of-context tabular analytics, statistics and forecasting; qualified computational providers and compact evidence |
 | [Jack Optimize Whitepaper Version 1](Jack_Optimize_Whitepaper_v1.md) | Proposed optional constraint solving and optimization; independently checked feasibility and truthful solver status |
+| [Jack Recycle Bin Whitepaper v1.3 — Transparent Pre-Execution Shadow Recovery](Jack_Recycle_Bin_Whitepaper_v1.3.md) | Owner-directed post-Version 1 future upgrade candidate; optional recovery of deleted and overwritten files, feasibility and implementation approval pending; no Omni release obligation |
 
 **Future exploratory experiment:** [Endless Context §17.1 — stable turn identity and retired Agentic Memory retrieval](Jack_Endless_Context_Whitepaper_v2.0.md#171-exploratory-experiment--retrieve-retired-agentic-memory-through-stable-turn-identity). Prefer a Jack-owned deterministic baseline, with optional semantic discovery and AnythingLLM only as a comparison. No current release requirement or dependency is created.
 
