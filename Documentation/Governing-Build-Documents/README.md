@@ -78,3 +78,7 @@ Earlier candidate reference: [c41e4d7e](https://github.com/mlangford75-lgtm/Jack
 - The permanent Building Philosophy and this active-document index survive every closure. Neither completion nor cleanup authorizes their deletion.
 
 When no build program is active, retain this directory and index with an explicit no-active-program status.
+
+## Post-Omni Version 1 qualification
+
+[Jack Kernel Version 1 Qualification Campaign Whitepaper v1.0](Jack_Kernel_Version_1_Qualification_Whitepaper_v1.0.md) — owner-directed final consolidated campaign after Omni and final cleanup, before Version 1 publication. Preserves all existing Omni and roadmap obligations; no new feature scope or present execution order.
