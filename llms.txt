@@ -1,6 +1,18 @@
 # Jack Kernel
 
-> Model-independent inference layer between AI applications or agent harnesses and model backends, separating probabilistic cognition from deterministic software control.
+> An independent inference kernel providing shared deterministic services to AI applications and agent harnesses.
+
+Jack operates between the harness and the inference backend, governing how probabilistic cognition becomes operational action.
+
+Jack provides programmable cognitive architecture, authenticated task continuity, Agentic Memory, context management, adaptive operational recovery and deterministic authority enforcement without replacing the underlying model or harness.
+
+Its security architecture is complementary by design. Jack governs mediated model proposals while the harness retains native execution, approvals and sandboxing, and the operating system retains process and filesystem enforcement.
+
+**The model provides cognition. The harness provides interaction and native execution. Jack provides deterministic control.**
+
+Probabilistic cognition may propose, but deterministic software must dispose.
+
+Jack is model-independent by design. Native execution control is limited to verified integration boundaries; Jack is not a universal OS sandbox.
 
 Development source and published packages have distinct qualification states. Historical descriptions are not current feature claims.
 
