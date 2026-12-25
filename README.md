@@ -1,14 +1,29 @@
 # Jack Kernel — Programmable Cognition, Deterministic Control
 
-**A model-independent inference layer for programmable cognition and deterministic control.**
+**An independent inference kernel providing shared deterministic services to AI applications and agent harnesses.**
 
-Jack Kernel is a model-independent inference layer that sits between AI applications or agent harnesses and model backends. It separates probabilistic model cognition from deterministic software control, establishing a security and authority boundary between the harness and the model.
+Jack operates between the harness and the inference backend, governing how probabilistic cognition becomes operational action.
 
-Jack provides programmable cognitive stages, authenticated task continuity, adaptive error recovery, context management and host-enforced authority without replacing the underlying model or harness.
+Jack provides programmable cognitive architecture, authenticated task continuity, Agentic Memory, context management, adaptive operational recovery and deterministic authority enforcement without replacing the underlying model or harness.
+
+Its security architecture is complementary by design. Jack governs mediated model proposals while the harness retains native execution, approvals and sandboxing, and the operating system retains process and filesystem enforcement.
 
 **The model provides cognition. The harness provides interaction and native execution. Jack provides deterministic control.**
 
 Probabilistic cognition may propose, but deterministic software must dispose.
+
+```mermaid
+flowchart TD
+    H["AI application / agent harness<br/>Interaction, native tools, execution, approvals"]
+    J["Jack Kernel<br/>Shared deterministic services<br/>Cognition orchestration, authority, memory, context, continuity, recovery"]
+    M["Model / inference backend<br/>Probabilistic cognition and generation"]
+    O["Operating system<br/>Process and filesystem enforcement"]
+    H <-->|Inference requests and responses| J
+    J <-->|Controlled inference| M
+    H -->|Native execution| O
+```
+
+Native approvals and sandboxing remain harness-owned where supported. OS protections remain independently enforced. Jack governs mediated proposals, not every possible native execution path.
 
 [Qualification and engineering evidence](QUALIFICATION.md) · [Current technical facts](FACTS.md)
 
