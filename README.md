@@ -1,10 +1,14 @@
 # Jack Kernel — Programmable Cognition, Deterministic Control
 
-**A universal inference kernel for programmable cognition, adaptive error recovery, context management, tool authority and deterministic security.**
+**A model-independent inference layer for programmable cognition and deterministic control.**
 
-**Probabilistic cognition may propose, but deterministic software must dispose.**
+Jack Kernel is a model-independent inference layer that sits between AI applications or agent harnesses and model backends. It separates probabilistic model cognition from deterministic software control, establishing a security and authority boundary between the harness and the model.
 
-Jack is a local-first, host-authoritative inference runtime designed to improve the combined capability, reliability and efficiency of AI models and agents. It sits between an independently installed harness or application and an OpenAI-compatible model backend. Jack is neither the agent nor the LLM: it provides programmable cognition and deterministic control.
+Jack provides programmable cognitive stages, authenticated task continuity, adaptive error recovery, context management and host-enforced authority without replacing the underlying model or harness.
+
+**The model provides cognition. The harness provides interaction and native execution. Jack provides deterministic control.**
+
+Probabilistic cognition may propose, but deterministic software must dispose.
 
 **Current Main development version:** v0.5.0-dev.1 · **Last published package:** v0.1.1
 
