@@ -6,6 +6,8 @@
 
 **Status:** Proposed architecture for future development and experimental qualification. Not a production implementation, benchmark result, or amendment to the mandatory Omni program.
 
+**Companion fallback:** [Jack Endless Context Backup v1.1 (EC-0) — Governed Compaction Fallback](Jack_Endless_Context_Backup_Whitepaper_v1.1.md) defines a future degraded continuity path where full Virtual Context is unavailable. It preserves existing qualified rolling-context and Coder continuation contracts and creates no Version 1 release obligation.
+
 ## Abstract
 
 The useful lifetime of a conversation should not be determined by the physical context capacity of the model participating in it. Jack Endless Context proposes a persistent, authenticated memory environment that preserves consequential cognition and original authorized conversational evidence, makes those records discoverable, and selectively restores useful information into a finite active context. This capability is called Virtual Context internally.

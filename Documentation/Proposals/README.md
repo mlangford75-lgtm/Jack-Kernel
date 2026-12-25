@@ -6,6 +6,7 @@ This directory preserves proposed capabilities for engineering investigation and
 | --- | --- |
 | [Jack Native Tools Whitepaper v1.0](Jack_Native_Tools_Whitepaper_v1.0.md) | Proposed experimental architecture; implementation and qualification not established |
 | [Jack Endless Context Whitepaper v2.0 — Virtual Context and Persistent Agentic Memory](Jack_Endless_Context_Whitepaper_v2.0.md) | Consolidated future upgrade; deterministic history and retrieval foundation with optional semantic enrichment and later Kernel Memory |
+| [Jack Endless Context Backup Whitepaper v1.1 — Governed Compaction Fallback (EC-0)](Jack_Endless_Context_Backup_Whitepaper_v1.1.md) | Post-Version 1 companion to Endless Context; preserves qualified Coder rolling continuation, governs approved session-history compaction and optional thinking-off model substitution when full Endless Context is unavailable |
 | [Jack Vision Whitepaper v1.0 — Reasoning-Controlled Visual Cognition](Jack_Vision_Whitepaper_v1.0.md) | Proposed optional visual inspection resource; user-controlled pass count, experimental inspection methods, no current release obligation |
 | [Jack Verify Whitepaper Version 1](Jack_Verify_Whitepaper_v1.md) | Proposed optional independent correctness and task-alignment verification; deterministic checks first, isolated cognition as appropriate |
 | [Jack Research Whitepaper Version 1](Jack_Research_Whitepaper_v1.md) | Proposed optional scoped source investigation; deterministic retrieval first, source-linked findings and operator-controlled cognitive depth |
