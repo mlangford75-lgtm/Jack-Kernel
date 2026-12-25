@@ -15496,6 +15496,11 @@ class JackQwenKernel:
                 "output", partial_content=_content_to_text(msg.get("content")), usage=dict(usage),
                 stage_key=stage_key)
         if not _content_to_text(msg.get("content")).strip() and not msg.get("tool_calls") and choice.get("finish_reason") == "stop":
+            if AGENTIC_MODE and stage_key == "extended_reflection":
+                raise HTTPException(
+                    status_code=502,
+                    detail="Agentic Stage 2 produced no distilled memory.",
+                )
             if not _stage_recovery_notice_seen(history, stage_key, "_jack_internal_nonstream_empty_recovery"):
                 history.append({"role": "user", "content": _EMPTY_STREAM_RECOVERY_NOTICE,
                                 "_jack_internal_protocol_recovery": True,
@@ -16399,6 +16404,11 @@ class JackQwenKernel:
         # text without a final answer or structured call is NOT completed work.
         # Never interpret raw tool-shaped text as executor authority.
         if finish_reason == "stop" and not message["content"].strip() and not tool_state:
+            if AGENTIC_MODE and stage_key == "extended_reflection":
+                raise HTTPException(
+                    status_code=502,
+                    detail="Agentic Stage 2 produced no distilled memory.",
+                )
             if (AGENTIC_CODER_MODE and stage_key == "coder_planner"
                     and (_coder_planner_rejection_count(history) >= 2
                          or _coder_planner_repeated_inspection_pending(history))):

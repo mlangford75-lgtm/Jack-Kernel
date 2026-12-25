@@ -1089,3 +1089,8 @@ R06 / R07 / R13: applied three surgical production corrections to `jack_kernel.p
 - **Live Stock AnythingLLM (`v1.16.1`, `qwythos-9b-v2`, `agentic_balanced`, `:8001` with `JACK_PORT_FALLBACK=0`):** `3/3` turns HTTP `200` (`20s`), `has_9191=True`, `recall_9191=True`, `forensic_conflict=0`, `envelope_in_responses=False`, zero `\n\n` separator after `</think>`, and Turn-2 Stage-2 output transitioned from templated bullet (`'- **File cre'`) to natural prose (`'The filesyst'`).
 - **Stock Codex CLI (`python -m Codex.qualify_cli`, `2012b24` baseline):** `RC=0`, `6/6` native cases `rc=0`, `14` `/v1/responses` calls, `0` `ForensicConflict`.
 - `main` remains untouched pending separate explicit owner approval.
+
+
+### Fix B — Stop Tool-Calling Empty Recovery in Tools-Off Agentic Stage 2 — December 24, 2026
+
+R06 / R07 / R13: in `jack_kernel.py`, both `_run_stage()` (non-streaming) and `_run_stage_streamed()` Block 2 (streaming reasoning-only empty) now raise `HTTPException(502, "Agentic Stage 2 produced no distilled memory.")` when `AGENTIC_MODE and stage_key == "extended_reflection"` instead of injecting `_EMPTY_STREAM_RECOVERY_NOTICE` (which references structured tool calling) into a tools-off stage; wholly-empty SSE retry (Block 1) remains untouched, and Fix A (skipping Stage 2 on `events == []`) was deliberately NOT applied. Both paths route through `_agentic_degraded_result()`, preserving exact frozen `A1` and keeping K8 raw tool history unretired (`status == "memory_failed"`, `retirement_manifest is None`). Verified by 2 new deterministic tests in `tests/test_agentic_empty_stream_recovery.py` (`8/8` passed) and single-pass full `python -m pytest -q` (**`1,561 passed, 1 warning in 65.32s`**). `main` remains untouched.

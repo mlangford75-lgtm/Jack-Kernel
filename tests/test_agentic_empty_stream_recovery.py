@@ -275,3 +275,71 @@ def test_empty_stream_recovery_can_release_a_new_read_only_tool(monkeypatch, tmp
         assert result[0]["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "bash"
         assert sum(item.get("role") == "tool" for item in history) == 1
     asyncio.run(run())
+
+
+
+def test_stage2_streamed_reasoning_only_empty_degrades_without_tool_recovery_notice(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        calls = []
+
+        class Backend:
+            async def chat_stream(self, **kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    yield {"choices": [{"index": 0, "delta": {"reasoning_content": "Stage 1 work"}, "finish_reason": None}], "usage": {}}
+                    yield {"choices": [{"index": 0, "delta": {"content": "Frozen A1"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+                else:
+                    yield {"choices": [{"index": 0, "delta": {"reasoning_content": "Stage 2 thought only"}, "finish_reason": None}], "usage": {}}
+                    yield {"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 3}}
+
+        kernel = k.JackQwenKernel(Backend(), k.CFG)
+        req = {"model": "jack-kernel", "stream": True, "messages": [{"role": "user", "content": "Hello"}]}
+        chunks = [c async for c in kernel.stream(req)]
+        assert len(calls) == 2, f"Expected 1 Stage-1 + 1 Stage-2 call, got {len(calls)}"
+        s2_serialized = str(calls[1].get("messages") or "")
+        assert "If a tool is needed" not in s2_serialized
+        out_text = "".join(str(c) for c in chunks)
+        assert "Frozen A1" in out_text
+        journal = k._agentic_forensic_journal()
+        import sqlite3
+        con = sqlite3.connect(str(journal.path))
+        rows = con.execute("SELECT status, retirement_manifest FROM turns").fetchall()
+        con.close()
+        assert rows and rows[-1][0] == "memory_failed"
+        assert rows[-1][1] is None
+    asyncio.run(run())
+
+
+def test_stage2_nonstream_empty_degrades_without_tool_recovery_notice(monkeypatch, tmp_path):
+    async def run():
+        k = load(monkeypatch, tmp_path)
+        calls = []
+
+        class Backend:
+            async def chat(self, **kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    return {
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "Frozen A1", "reasoning_content": "Stage 1 work"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    }
+                return {
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "", "reasoning_content": "Stage 2 thought only"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+                }
+
+        kernel = k.JackQwenKernel(Backend(), k.CFG)
+        req = {"model": "jack-kernel", "stream": False, "messages": [{"role": "user", "content": "Hello"}]}
+        resp = await kernel.run(req)
+        assert len(calls) == 2, f"Expected 1 Stage-1 + 1 Stage-2 call, got {len(calls)}"
+        s2_serialized = str(calls[1].get("messages") or "")
+        assert "If a tool is needed" not in s2_serialized
+        assert "Frozen A1" in str(resp.content or "")
+        journal = k._agentic_forensic_journal()
+        import sqlite3
+        con = sqlite3.connect(str(journal.path))
+        rows = con.execute("SELECT status FROM turns").fetchall()
+        con.close()
+        assert rows and rows[-1][0] == "memory_failed"
+    asyncio.run(run())
