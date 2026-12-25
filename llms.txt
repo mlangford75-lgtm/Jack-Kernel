@@ -1,0 +1,19 @@
+# Jack Kernel
+
+> Model-independent inference layer between AI applications or agent harnesses and model backends, separating probabilistic cognition from deterministic software control.
+
+Development source and published packages have distinct qualification states. Historical descriptions are not current feature claims.
+
+## Current technical references
+
+- [Qualification and engineering evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/QUALIFICATION.md): Pinned tests, workflows, scoped live results and limitations.
+- [Technical facts](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/FACTS.md): Architecture, ownership, capabilities, limitations and evidence.
+- [README](https://github.com/mlangford75-lgtm/Jack-Kernel): Public overview.
+- [Runtime architecture](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/CURRENT_RUNTIME_ARCHITECTURE.md)
+- [Cognition and context](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/COGNITION_AND_CONTEXT.md)
+- [Adaptive Corrective Guidance](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md)
+- [Evidence retirement](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/EVIDENCE_RETIREMENT.md)
+- [Security status](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/CURRENT_SECURITY_STATUS.md)
+- [Compatibility](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/COMPATIBILITY.md)
+- [Release status](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/RELEASE_STATUS.md)
+- [Governing documents](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/main/Documentation/Governing-Build-Documents)

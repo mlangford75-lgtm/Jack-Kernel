@@ -10,9 +10,33 @@ Jack provides programmable cognitive stages, authenticated task continuity, adap
 
 Probabilistic cognition may propose, but deterministic software must dispose.
 
+[Qualification and engineering evidence](QUALIFICATION.md) · [Current technical facts](FACTS.md)
+
 **Current Main development version:** v0.5.0-dev.1 · **Last published package:** v0.1.1
 
-[Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
+[Current Architecture and Technical Facts](FACTS.md) · [AI discovery index](llms.txt) · [Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
+
+## Architecture
+
+![Jack Kernel architecture](assets/architecture.svg)
+
+The harness owns its workflow and native execution; the model supplies probabilistic cognition; Jack governs cognitive stages, reasoning and sampling controls, context, evidence, represented tool release, answer and commit authority, runtime identity and security.
+
+![Linux Kernel and Jack Kernel — shared architectural principle](assets/kernel-comparison.svg)
+
+The analogy is host-authoritative mediation, not equivalent OS privilege. Deterministic control does not make model output deterministic.
+
+| Core capability | Purpose |
+| --- | --- |
+| **Programmable cognition** | Native reasoning controls, staged investigation, independent implementation and cognitive memory. |
+| **Context management** | Authenticated history projection, useful evidence retention and retirement of historical native reasoning. |
+| **Deterministic security** | Host-owned authority, pre-release screening, consequence enforcement and integrity. |
+| **Adaptive Corrective Guidance** | Evidence-driven, role-aware feedback after actual failures or unchanged returns; no additional supervisory inference. |
+| **Operational resilience** | Bounded tool recovery, same-task continuation and preservation of legitimate work. |
+| **Universal integration** | Independent harnesses and compatible backends without rewriting third-party harnesses. |
+| **Orchestration** | Optional authenticated supervisor-to-Pi-worker control, separate from inference. |
+
+[Runtime architecture](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md) · [Cognition and context](Documentation/COGNITION_AND_CONTEXT.md) · [Orchestration](Documentation/Orchestration/README.md)
 
 ## Adaptive Corrective Guidance — make mistakes recoverable
 
@@ -46,36 +70,14 @@ ACG is implemented on the v0.5.0-dev.1 Main development line. Shared recovery be
 
 [How ACG works, examples and evidence](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md) · [Universal Jack Kernel Message](Documentation/UNIVERSAL_KERNEL_MESSAGE.md)
 
-## Architecture
-
-![Jack Kernel architecture](assets/architecture.svg)
-
-The harness owns its workflow and native execution; the model supplies probabilistic cognition; Jack governs cognitive stages, reasoning and sampling controls, context, evidence, represented tool release, answer and commit authority, runtime identity and security.
-
-![Linux Kernel and Jack Kernel — shared architectural principle](assets/kernel-comparison.svg)
-
-The analogy is host-authoritative mediation, not equivalent OS privilege. Deterministic control does not make model output deterministic.
-
-| Core capability | Purpose |
-| --- | --- |
-| **Programmable cognition** | Native reasoning controls, staged investigation, independent implementation and cognitive memory. |
-| **Context management** | Authenticated history projection, useful evidence retention and retirement of historical native reasoning. |
-| **Deterministic security** | Host-owned authority, pre-release screening, consequence enforcement and integrity. |
-| **Adaptive Corrective Guidance** | Evidence-driven, role-aware feedback after actual failures or unchanged returns; no additional supervisory inference. |
-| **Operational resilience** | Bounded tool recovery, same-task continuation and preservation of legitimate work. |
-| **Universal integration** | Independent harnesses and compatible backends without rewriting third-party harnesses. |
-| **Orchestration** | Optional authenticated supervisor-to-Pi-worker control, separate from inference. |
-
-[Runtime architecture](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md) · [Cognition and context](Documentation/COGNITION_AND_CONTEXT.md) · [Orchestration](Documentation/Orchestration/README.md)
-
 ## Agents
 
 Cognition programs are independent of the selected harness. The **3 — Agents** menu selects the applicable program on Main.
 
 | Program | Purpose | Status |
 | --- | --- | --- |
-| **Native Reasoning** | Off, Medium, High and X-High (default); Low is retired. | Main |
-| **Agentic** | Task execution and frozen answer, followed by working memory. Flash, Balanced, Thorough and Translated on Main. | Main |
+| **Native Reasoning** | Direct native reasoning controls, including thinking-off; supported controls depend on backend capabilities. Low is retired. | Main |
+| **Agentic** | Task execution and frozen answer, followed by working memory. Flash, Balanced and Thorough. Translated is retired. | Main |
 | **Inspector** | Read-only investigation, research and analysis with deterministic authority and corrective guidance. Flash, Balanced and Thorough. | [Main](Documentation/INSPECTOR.md) |
 | **Coder** | Read-only Architect designs; Coder independently implements, verifies and answers. | Main |
 | **Coder-Hybrid (Local+Cloud)** | Planned local/cloud Architect option. | Coming Soon; not selectable on Main |
@@ -99,6 +101,7 @@ Agentic's memory stage has no tool or answer authority. Flash uses a determinist
 | OpenCode | Development target; qualification outstanding. |
 | JanAI Desktop / CLI | Development target; qualification outstanding. |
 | Odysseus (PewDiePie harness) | Development target; qualification outstanding. |
+| AnythingLLM | Scoped server-only compatibility evidence; see the R13 register for stock v1.16.1 results and remaining qualification. |
 
 Jack connects to LM Studio, Ollama, Jan, llama.cpp and compatible custom endpoints, subject to actual server/model capabilities. Jan as a server is distinct from JanAI as a harness.
 
@@ -135,13 +138,15 @@ Preferred inference endpoint: `http://127.0.0.1:8001/v1` · Virtual model: `jack
 
 ## Building philosophy and governing build documents
 
-**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including the active [Omni v1.7 governing program](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md), including the approved Universal Adaptive Tool Exposure requirement (implementation and qualification pending) and retained prior obligations. Completed plans move to the historical record after formal closure; they are not released-feature claims.
+**Real security, not dogma. Preserve useful work. Remain universal.** The permanent [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) governs every contribution and is never retired with a build program. The [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) contain the current owner-approved engineering plans, including the active [Omni v1.7 governing program](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md), including the approved Universal Adaptive Tool Exposure requirement (implementation and qualification vary by integration) and retained prior obligations. Completed plans move to the historical record after formal closure; they are not released-feature claims.
 
 ## Qualification and development
 
+For more recent candidate-specific evidence, including December 23 CI (1,548 passing tests at `97bb556b`) and December 24 operator-reported automated and stock-harness results, see [Technical Facts](FACTS.md#qualification-evidence) and the [R13 register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md). The checkpoints below are historical evidence, not a claim of current combined acceptance.
+
 The retained Main regression suite was qualified in [PR #187](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/187): **1,089 passed, 0 failed** (61.16 seconds, Windows), with six specialized workflows passing. The rationalized suite is not identical coverage to the historical suite. [CI evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/48002152023).
 
-The v0.5 development program (current runtime: v0.5.0-dev.1) combines [Inspector](Documentation/INSPECTOR.md), [Dynamic Reasoning](Documentation/DYNAMIC_REASONING.md), [Adaptive Corrective Guidance (ACG)](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [One-Shot Max](Documentation/DYNAMIC_REASONING.md#one-shot-max), [authenticated completed-turn evidence retirement](Documentation/EVIDENCE_RETIREMENT.md) and cross-harness resilience. These have different implementation and qualification states. The qualified development baseline was promoted to Main on December 15, 2026; the milestone is not final Omni qualification or a published v0.5 package. Versioned checkpoint [a0408d5a](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/a0408d5af32524ea3ef1d85089563b69e54f3ee9) (v0.5.0-dev.1): all six workflows passed: [Main CI](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789222), [Omni deterministic](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789245), [combined security](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789314), [independent Pi](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789179), [agent connections](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789277), and [native path portability](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789237). The Omni deterministic job reported **1,401 passed, zero failures, two warnings, 92.43 s**. Native-path qualification passed including macOS. This is the pinned repository-verifiable automated evidence, not comprehensive live qualification. Private campaign figures are not published as reproducible results. [Integration PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) · [Release Status](Documentation/RELEASE_STATUS.md).
+The v0.5 development program (current runtime: v0.5.0-dev.1) combines [Inspector](Documentation/INSPECTOR.md), [Dynamic Reasoning](Documentation/DYNAMIC_REASONING.md), [Adaptive Corrective Guidance (ACG)](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [authenticated completed-turn evidence retirement](Documentation/EVIDENCE_RETIREMENT.md) and cross-harness resilience. These have different implementation and qualification states. The qualified development baseline was promoted to Main on December 15, 2026; the milestone is not final Omni qualification or a published v0.5 package. Versioned checkpoint [a0408d5a](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/a0408d5af32524ea3ef1d85089563b69e54f3ee9) (v0.5.0-dev.1): all six workflows passed: [Main CI](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789222), [Omni deterministic](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789245), [combined security](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789314), [independent Pi](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789179), [agent connections](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789277), and [native path portability](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/49667789237). The Omni deterministic job reported **1,401 passed, zero failures, two warnings, 92.43 s**. Native-path qualification passed including macOS. This is the pinned repository-verifiable automated evidence, not comprehensive live qualification. Private campaign figures are not published as reproducible results. [Integration PR #188](https://github.com/mlangford75-lgtm/Jack-Kernel/pull/188) · [Release Status](Documentation/RELEASE_STATUS.md).
 
 ## Documentation and license
 
