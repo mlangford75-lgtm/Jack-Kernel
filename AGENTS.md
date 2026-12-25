@@ -9,7 +9,7 @@ Start here before changing Jack Kernel. Keep context focused: read only the gove
 - **Version 1.0 finish line:** [Roadmap to Open Source Version 1.0](Documentation/Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md).
 - **Failure-path dispositions:** [Omni R13 Failure Path Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md).
 - **Current status & security:** [Release Status](Documentation/RELEASE_STATUS.md) and [Current Security Status](CURRENT_SECURITY_STATUS.md).
-- **Architectural navigation:** [MAP.md](MAP.md) — locate exact source files, symbols, shared dependencies, and tests before searching the repository.
+- **Architectural navigation:** [MAP.md](MAP.md) — use when locating unfamiliar subsystems, symbols, shared dependencies, or tests.
 
 Historical documents under [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/) and superseded whitepapers are not active build instructions.
 
@@ -25,14 +25,14 @@ Historical documents under [Documentation/Historical-Build-Record/](Documentatio
 
 - **Owner-controlled release authority:** Work only on the currently authorized development branch. Do not touch `main`, force-push, or merge/promote a release without explicit owner approval and required CI/qualification gates.
 - **Pre-push hygiene:** Run `git diff --check` before publishing; CI enforces whitespace cleanliness on pull-request diffs (see [.github/workflows/ci.yml](.github/workflows/ci.yml)).
-- **Keep test artifacts outside the repo:** Write scratch scripts, temporary workspaces, forensic databases, and audit logs outside the repository working tree. Never log or commit API keys or tokens.
+- **Keep temporary artifacts out of tracked changes:** Store ad-hoc test outputs, forensic databases, and audit logs outside the repository or in gitignored scratch locations, and never commit or log API keys or tokens.
 
 ## Environment-Specific Procedures (Windows / Local Verification)
 
-- **Python test suite:** Prefer `run-tests.bat` (isolated repo environment) or `python -m pytest -q` with `PYTHONUSERBASE` preserved when running against the host Python installation.
+- **Python test suite:** Prefer [run-tests.bat](run-tests.bat) (isolated repo environment) or `python -m pytest -q` with `PYTHONUSERBASE` preserved when running against the host Python installation.
 - **Secured entrypoint:** Prefer `jack_secure_entrypoint.py --serve` for live runtime runs; if an isolated test uses `--unsecured-test-serve`, record that explicitly and do not claim secured-entrypoint qualification.
-- **Stock harness launchers (do not invent ad-hoc CLI flags):**
-  - **Pi:** See [Pi/README.md](Pi/README.md) and [Pi/start-pi-portable.ps1](Pi/start-pi-portable.ps1) / [Pi/jack-kernel.ts](Pi/jack-kernel.ts); headless `pi.cmd` requires `stdin=DEVNULL` to avoid TTY hangs.
-  - **Codex CLI:** See [Codex/README.md](Codex/README.md) and [Codex/qualify_cli.py](Codex/qualify_cli.py) (requires `JACK_API_KEY` on Jack).
+- **Stock harness launchers (see [MAP.md](MAP.md#harnesses) for interactive vs. qualification paths):**
+  - **Pi:** See [Pi/README.md](Pi/README.md). For non-interactive Windows subprocess runs of `pi.cmd`, closing stdin (e.g., `stdin=DEVNULL`) avoids TTY hangs observed in local qualification.
+  - **Codex CLI:** See [Codex/README.md](Codex/README.md) and [Codex/qualify_cli.py](Codex/qualify_cli.py) (qualification runner requires `JACK_API_KEY` on Jack).
   - **AnythingLLM:** Connects via OpenAI-compatible `/v1/chat/completions` against Jack's bound port (`JACK_PORT_FALLBACK=0` prevents silent port fallback).
-- **Forensic DB inspection:** Jack's forensic SQLite journal (`jack_agentic_forensics.py`) intentionally stores SHA-256 hashes only, not plaintext memory `M`; inspect plaintext `M` from HTTP responses or streams.
+- **Forensic DB inspection:** Jack's forensic SQLite journal (`jack_agentic_forensics.py`) intentionally stores SHA-256 hashes only, not plaintext memory `M`. When inspecting plaintext `M` during authorized testing, read it from authenticated HTTP responses or streams in accordance with existing privacy and diagnostic rules.

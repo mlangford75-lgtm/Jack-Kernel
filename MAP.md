@@ -1,46 +1,128 @@
 # Jack Kernel Architectural Navigation Map
 
-Use this map for progressive discovery: start from your engineering concern below to jump straight to the authoritative source files, key symbols, shared dependencies, governing contracts, and primary tests.
+Use this map for progressive discovery: jump directly to the relevant engineering concern below to locate authoritative source files, key symbols, shared dependencies, governing contracts, and primary tests.
 
-All paths are relative to the repository root. Symbols are verified against the live source (no fragile line numbers).
-
----
-
-## 1. Engineering Concern Map
-
-| Engineering concern | Primary files & key symbols | Shared dependencies | Governing contracts & docs | Primary qualification tests |
-| --- | --- | --- | --- | --- |
-| **Agentic Memory** (distillation, validation, publication, receipts) | [jack_kernel.py](jack_kernel.py): `_AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE`, `_AGENTIC_SOURCE_ONLY_WORKING_STATE_TRIGGER`, `_agentic_memory_is_instruction_echo`, `_agentic_stage2_chronological_source`, `_agentic_degraded_result`, `_prepare_commit`, `AgenticMemoryArtifact`, `AgenticTurnLifecycle`<br>[jack_agentic_forensics.py](jack_agentic_forensics.py): `AgenticForensicJournal`, `ForensicConflict` | `jack_tool_history_retirement.py`, `jack_evidence_guard.py` | [COGNITION_AND_CONTEXT.md](Documentation/COGNITION_AND_CONTEXT.md), [Omni v1.7](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md) | [test_agentic_file_mutation_readback.py](tests/test_agentic_file_mutation_readback.py), [test_agentic_empty_stream_recovery.py](tests/test_agentic_empty_stream_recovery.py), [test_agentic_coder_planner_executor.py](tests/test_agentic_coder_planner_executor.py) |
-| **Context Management** (K8 retirement, cache stability, PCA, monitor) | [jack_tool_history_retirement.py](jack_tool_history_retirement.py): `establish`, `project`, `recovery_frontier`, `verified_recovery`, `archived_result`<br>[jack_cache_orchestrator.py](jack_cache_orchestrator.py): `CacheOrchestrator`, `CacheDecision`<br>[jack_stage1_cache_stability.py](jack_stage1_cache_stability.py): `Stage1CacheStabilizer`<br>[jack_dynamic_reasoning.py](jack_dynamic_reasoning.py): `receiving_capacity`, `independent_stage_budget`, `protected_adaptive_reasoning`<br>[jack_context_monitor.py](jack_context_monitor.py): `interpret_status`, `primary_reading`, `read_status` | `jack_cache_prefix_diagnostics.py`, `jack_tas_context_accounting.py`, `jack_agentic_forensics.py` | [EVIDENCE_RETIREMENT.md](Documentation/EVIDENCE_RETIREMENT.md), [DYNAMIC_REASONING.md](Documentation/DYNAMIC_REASONING.md) | [test_tool_history_retirement.py](tests/test_tool_history_retirement.py), [test_pi_compaction_agentic_boundary.py](tests/test_pi_compaction_agentic_boundary.py), [benchmark_audit2_cache_regions.py](tests/benchmark_audit2_cache_regions.py) |
-| **Security** (authority, admission, path/credential/privacy/code integrity) | [jack_secure_entrypoint.py](jack_secure_entrypoint.py): `main`, `_install_phase8_ledger_observer`<br>[jack_path_policy.py](jack_path_policy.py): `PathAuthorizationDecision`, `StructuredToolPathContract`<br>[jack_credential_guard.py](jack_credential_guard.py): `RuntimeCredentialPolicy`, `ProtectedCredentialInterrupt`<br>[jack_consequence_gate.py](jack_consequence_gate.py): `ConsequenceBoundary`, `StageToolAuthorityFact`<br>[jack_authority_ledger.py](jack_authority_ledger.py): `LedgerEventType`, `AuthorityRecord`<br>[jack_evidence_guard.py](jack_evidence_guard.py): `StreamingIRQTextQuarantine`, `StreamingIRQHardInterrupt`<br>[jack_executor_contract.py](jack_executor_contract.py): `QualifiedExecutor`, `require_strict_qualification`<br>[jack_runtime_code_guard.py](jack_runtime_code_guard.py), [jack_source_drift_guard.py](jack_source_drift_guard.py), [jack_policy_integrity.py](jack_policy_integrity.py), [jack_phase11_privacy.py](jack_phase11_privacy.py) | `jack_phase7_ledger.py`, `jack_phase9b_enforcement.py`, `jack_phase10_*_enforcement.py`, `jack_credential_resource_guard.py`, `jack_posix_paths.py` | [SECURITY.md](SECURITY.md), [CURRENT_SECURITY_STATUS.md](CURRENT_SECURITY_STATUS.md), [Documentation/Security/](Documentation/Security/) | [test_inspector_authority.py](tests/test_inspector_authority.py), [test_coder_architect_authority.py](tests/test_coder_architect_authority.py), [test_phase7_ledger_resources.py](tests/test_phase7_ledger_resources.py), [test_phase9_source_closure.py](tests/test_phase9_source_closure.py) |
-| **Cognitive Architecture** (profiles, Coder Architect/Executor, Inspector, loop guard) | [jack_kernel.py](jack_kernel.py): `JackQwenKernel`, `StageProfile`, `_coder_project_executor_request`, `_coder_omit_planner_history`, `_coder_planner_has_simulated_tool_markup`, `_run_stage`, `_run_stage_streamed`<br>[jack_loop_detector.py](jack_loop_detector.py): `ReasoningLoopDetector`, `RepeatedLoopInterrupt`<br>[Agents/](Agents/): profile prompt/reference directories (`Agentic/`, `Coder/`, `Inspector/`, `Off/`, etc.) | `jack_loop_shadow.py`, `jack_dynamic_reasoning.py` | [INSPECTOR.md](Documentation/INSPECTOR.md), [LOOP_DETECTOR.md](Documentation/LOOP_DETECTOR.md), [COGNITION_AND_CONTEXT.md](Documentation/COGNITION_AND_CONTEXT.md) | [test_agentic_coder_planner_executor.py](tests/test_agentic_coder_planner_executor.py), [test_coder_architect_authority.py](tests/test_coder_architect_authority.py), [test_model_native_reasoning_controls.py](tests/test_model_native_reasoning_controls.py) |
-| **Tool Management** (UATE, ACG, outcomes, lifecycle, Responses tool catalogs) | [jack_tool_outcomes.py](jack_tool_outcomes.py): `reported_tool_outcome`, `reported_completed_command_outcome`, `command_observation_content`<br>[jack_tool_recovery.py](jack_tool_recovery.py): `core_tool_candidates`, `structured_recovery_advice`, `ProjectedToolInventory`, `ToolRecoveryState`<br>[jack_tool_lifecycle.py](jack_tool_lifecycle.py): `ToolLifecycleObserver`<br>[jack_responses_compat.py](jack_responses_compat.py): `bind_tool_catalog`, `backend_tool_catalog`, `restore_tool_catalog`, `resumed_tool_catalog`, `register` | [Pi/core_tools.json](Pi/core_tools.json), [Codex/core_tools.json](Codex/core_tools.json), `jack_kernel.py` (`_phase4_executor_context_from_request`) | [ADAPTIVE_CORRECTIVE_GUIDANCE.md](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [Omni v1.7 §19 (UATE)](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md) | [test_universal_tool_outcomes.py](tests/test_universal_tool_outcomes.py), [test_universal_tool_recovery.py](tests/test_universal_tool_recovery.py), [test_responses_compat.py](tests/test_responses_compat.py) |
-| **Recovery** (process-crash checkpoints, settlement, evidence-only retrieval) | [jack_kernel.py](jack_kernel.py): `PendingToolResume`, `TaskContinuationUnavailable`, `DurableContinuationFenceUnavailable`, `_resume_tool_stage_nonstream`, `jack_interrupted_task_evidence` (`POST /jack/recovery/evidence`), `jack_tool_evidence` (`GET /jack/tool-evidence/{tool_call_id}`)<br>[jack_agentic_forensics.py](jack_agentic_forensics.py): `AgenticForensicJournal` | `jack_tool_history_retirement.py`, `jack_evidence_guard.py` | [Omni R13 Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md), [Omni v1.7 (R06/R07)](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md) | [test_agentic_interrupted_tool_recovery.py](tests/test_agentic_interrupted_tool_recovery.py), [test_agentic_empty_stream_recovery.py](tests/test_agentic_empty_stream_recovery.py) |
-| **Inference** (backend adapters, HTTP endpoints, streaming, budgets) | [jack_kernel.py](jack_kernel.py): `OpenAICompatibleBackend`, `KernelConfig`, `KernelResult`, `GenerationBudgetMonitor`, `RuntimeActivityTracker`, `_stream_impl`, `chat_completions` (`POST /v1/chat/completions`), `authenticated_runtime_identity` (`GET /jack/runtime-identity`), `runtime_activity_status` (`GET /jack/runtime/status`)<br>[jack_responses_compat.py](jack_responses_compat.py): `register` (`POST /v1/responses`) | `jack_dynamic_reasoning.py`, `jack_evidence_guard.py`, `jack_tas_context_accounting.py` | [CURRENT_RUNTIME_ARCHITECTURE.md](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md), [DYNAMIC_REASONING_BACKENDS.md](Documentation/DYNAMIC_REASONING_BACKENDS.md) | [test_responses_compat.py](tests/test_responses_compat.py), [test_native_configuration_ownership.py](tests/test_native_configuration_ownership.py) |
-| **Harnesses** (native integration, discovery, portable launchers) | [jack_agent_connections.py](jack_agent_connections.py): `discover_agents`, `discover_live_runtimes`, `verify_runtime`, `launch_pi`<br>[Pi/](Pi/): `jack-kernel.ts`, `pi-control-bridge.ts`, `start-pi-portable.ps1`, `start-pi-interactive.ps1`, `core_tools.json`<br>[Codex/](Codex/): `qualify_cli.py`, `hook_contract.py`, `prepare_desktop.py`, `core_tools.json`<br>[Harness_Launcher/](Harness_Launcher/): `README.md` | `jack_responses_compat.py`, `jack_executor_contract.py` | [COMPATIBILITY.md](Documentation/COMPATIBILITY.md), [Pi/README.md](Pi/README.md), [Codex/README.md](Codex/README.md) | [test_agent_connections.py](tests/test_agent_connections.py), `tests/pi_*_harness.mjs`, `python -m Codex.qualify_cli` |
-| **Qualification & CI** (automated gates, security workflows, release status) | [.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/](.github/workflows/), [run-tests.bat](run-tests.bat), [setup.bat](setup.bat), [pytest.ini](pytest.ini) | `requirements-test.txt`, `requirements-durable.txt` | [RELEASE_STATUS.md](Documentation/RELEASE_STATUS.md), [TEST_SUITE_RATIONALIZATION.md](Documentation/TEST_SUITE_RATIONALIZATION.md) | `run-tests.bat` / `python -m pytest -q`, `node tests/pi_*_harness.mjs` |
+All paths are relative to the repository root. Symbols are verified against the live source (no fragile line numbers). Implementation status here does **not** imply completed qualification; see [Release Status](Documentation/RELEASE_STATUS.md) and the [Omni R13 Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md) for qualification dispositions.
 
 ---
 
-## 2. Component Status: Active, Shared, Experimental, Retired, and Historical
+## Agentic Memory
 
-Do not assume a retired user-facing mode means its Python module is dead code. Verify imports before removing or modifying any module.
+- **Primary implementation:**
+  - [jack_kernel.py](jack_kernel.py): `_AGENTIC_STAGE2_THOROUGH_EXHAUSTIVE_DIRECTIVE`, `_AGENTIC_SOURCE_ONLY_WORKING_STATE_TRIGGER`, `_agentic_memory_is_instruction_echo`, `_agentic_stage2_chronological_source`, `_agentic_degraded_result`, `_prepare_commit`, `AgenticMemoryArtifact`, `AgenticTurnLifecycle`
+  - [jack_agentic_forensics.py](jack_agentic_forensics.py): `AgenticForensicJournal`, `ForensicConflict`
+- **Shared dependencies:** [jack_tool_history_retirement.py](jack_tool_history_retirement.py), [jack_evidence_guard.py](jack_evidence_guard.py)
+- **Governing contracts:** [COGNITION_AND_CONTEXT.md](Documentation/COGNITION_AND_CONTEXT.md), [Omni v1.7](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md)
+- **Primary tests:** [test_agentic_file_mutation_readback.py](tests/test_agentic_file_mutation_readback.py), [test_agentic_empty_stream_recovery.py](tests/test_agentic_empty_stream_recovery.py), [test_agentic_coder_planner_executor.py](tests/test_agentic_coder_planner_executor.py)
 
-- **Active core runtime:** `jack_kernel.py`, `jack_secure_entrypoint.py`, `jack_agentic_forensics.py`, `jack_tool_history_retirement.py`, `jack_responses_compat.py`, `jack_tool_outcomes.py`, `jack_tool_recovery.py`, `jack_tool_lifecycle.py`, `jack_dynamic_reasoning.py`, `jack_cache_orchestrator.py`, `jack_stage1_cache_stability.py`, `jack_context_monitor.py`, `jack_agent_connections.py`, `jack_loop_detector.py`, `jack_loop_shadow.py`, and the security/authority modules (`jack_path_policy.py`, `jack_credential_guard.py`, `jack_evidence_guard.py`, `jack_consequence_gate.py`, `jack_authority_ledger.py`, `jack_executor_contract.py`, `jack_policy_integrity.py`, `jack_runtime_code_guard.py`, `jack_source_drift_guard.py`, `jack_phase7_ledger.py`, `jack_phase9b_enforcement.py`, `jack_phase10_*.py`, `jack_phase11_privacy.py`).
-- **Retired user-facing modes with live shared dependencies (do NOT revive the modes; do NOT delete without dependency-proven retirement):**
+## Context Management
+
+- **Primary implementation:**
+  - [jack_tool_history_retirement.py](jack_tool_history_retirement.py): `establish`, `project`, `recovery_frontier`, `verified_recovery`, `archived_result`
+  - [jack_cache_orchestrator.py](jack_cache_orchestrator.py): `CacheOrchestrator`, `CacheDecision`
+  - [jack_stage1_cache_stability.py](jack_stage1_cache_stability.py): `Stage1CacheStabilizer`
+  - [jack_dynamic_reasoning.py](jack_dynamic_reasoning.py): `receiving_capacity`, `independent_stage_budget`, `protected_adaptive_reasoning`
+  - [jack_context_monitor.py](jack_context_monitor.py): `interpret_status`, `primary_reading`, `read_status`
+- **Shared dependencies:** [jack_cache_prefix_diagnostics.py](jack_cache_prefix_diagnostics.py), [jack_tas_context_accounting.py](jack_tas_context_accounting.py), [jack_agentic_forensics.py](jack_agentic_forensics.py)
+- **Governing contracts:** [EVIDENCE_RETIREMENT.md](Documentation/EVIDENCE_RETIREMENT.md), [DYNAMIC_REASONING.md](Documentation/DYNAMIC_REASONING.md)
+- **Primary tests:** [test_tool_history_retirement.py](tests/test_tool_history_retirement.py), [test_pi_compaction_agentic_boundary.py](tests/test_pi_compaction_agentic_boundary.py), [benchmark_audit2_cache_regions.py](tests/benchmark_audit2_cache_regions.py)
+
+## Security
+
+- **Primary implementation:**
+  - [jack_secure_entrypoint.py](jack_secure_entrypoint.py): `main`, `_install_phase8_ledger_observer`
+  - [jack_path_policy.py](jack_path_policy.py): `PathAuthorizationDecision`, `StructuredToolPathContract`
+  - [jack_credential_guard.py](jack_credential_guard.py): `RuntimeCredentialPolicy`, `ProtectedCredentialInterrupt`
+  - [jack_consequence_gate.py](jack_consequence_gate.py): `ConsequenceBoundary`, `StageToolAuthorityFact`
+  - [jack_authority_ledger.py](jack_authority_ledger.py): `LedgerEventType`, `AuthorityRecord`
+  - [jack_evidence_guard.py](jack_evidence_guard.py): `StreamingIRQTextQuarantine`, `StreamingIRQHardInterrupt`
+  - [jack_executor_contract.py](jack_executor_contract.py): `QualifiedExecutor`, `require_strict_qualification`
+  - [jack_runtime_code_guard.py](jack_runtime_code_guard.py), [jack_source_drift_guard.py](jack_source_drift_guard.py), [jack_policy_integrity.py](jack_policy_integrity.py), [jack_phase11_privacy.py](jack_phase11_privacy.py)
+- **Shared dependencies:** [jack_phase7_ledger.py](jack_phase7_ledger.py), [jack_phase9b_enforcement.py](jack_phase9b_enforcement.py), `jack_phase10_*_enforcement.py`, [jack_credential_resource_guard.py](jack_credential_resource_guard.py), [jack_posix_paths.py](jack_posix_paths.py)
+- **Governing contracts:** [SECURITY.md](SECURITY.md), [CURRENT_SECURITY_STATUS.md](CURRENT_SECURITY_STATUS.md), [Documentation/Security/](Documentation/Security/)
+- **Primary tests:** [test_inspector_authority.py](tests/test_inspector_authority.py), [test_coder_architect_authority.py](tests/test_coder_architect_authority.py), [test_phase7_ledger_resources.py](tests/test_phase7_ledger_resources.py), [test_phase9_source_closure.py](tests/test_phase9_source_closure.py)
+
+## Cognitive Architecture
+
+- **Primary implementation:**
+  - [jack_kernel.py](jack_kernel.py): `JackQwenKernel`, `StageProfile`, `_coder_project_executor_request`, `_coder_omit_planner_history`, `_coder_planner_has_simulated_tool_markup`, `_run_stage`, `_run_stage_streamed`, `DebuggingRunState`, `CompletedDebuggingRun`
+  - [jack_loop_detector.py](jack_loop_detector.py): `ReasoningLoopDetector`, `RepeatedLoopInterrupt`
+  - [Agents/](Agents/): profile prompt/reference directories (`Agentic/`, `Coder/`, `Debugger/`, `Inspector/`, `Off/`, etc.)
+  - [Debugging/](Debugging/): active Debugger instructions and reporting artifacts (`Instructions.md`, `User_Instructions.md`, `Debugging_Report.md`)
+- **Shared dependencies:** [jack_loop_shadow.py](jack_loop_shadow.py), [jack_dynamic_reasoning.py](jack_dynamic_reasoning.py)
+- **Governing contracts:** [INSPECTOR.md](Documentation/INSPECTOR.md), [LOOP_DETECTOR.md](Documentation/LOOP_DETECTOR.md), [COGNITION_AND_CONTEXT.md](Documentation/COGNITION_AND_CONTEXT.md)
+- **Primary tests:** [test_agentic_coder_planner_executor.py](tests/test_agentic_coder_planner_executor.py), [test_coder_architect_authority.py](tests/test_coder_architect_authority.py), [test_model_native_reasoning_controls.py](tests/test_model_native_reasoning_controls.py)
+
+## Tool Management
+
+- **Primary implementation:**
+  - [jack_tool_outcomes.py](jack_tool_outcomes.py): `reported_tool_outcome`, `reported_completed_command_outcome`, `command_observation_content`
+  - [jack_tool_recovery.py](jack_tool_recovery.py): `core_tool_candidates`, `structured_recovery_advice`, `ProjectedToolInventory`, `ToolRecoveryState`
+  - [jack_tool_lifecycle.py](jack_tool_lifecycle.py): `ToolLifecycleObserver`
+  - [jack_responses_compat.py](jack_responses_compat.py): `bind_tool_catalog`, `backend_tool_catalog`, `restore_tool_catalog`, `resumed_tool_catalog`, `register`
+- **Shared dependencies:** [Pi/core_tools.json](Pi/core_tools.json), [Codex/core_tools.json](Codex/core_tools.json), [jack_kernel.py](jack_kernel.py) (`_phase4_executor_context_from_request`)
+- **Governing contracts:** [ADAPTIVE_CORRECTIVE_GUIDANCE.md](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md), [Omni v1.7 §19 (UATE)](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md)
+- **Primary tests:** [test_universal_tool_outcomes.py](tests/test_universal_tool_outcomes.py), [test_universal_tool_recovery.py](tests/test_universal_tool_recovery.py), [test_responses_compat.py](tests/test_responses_compat.py)
+
+## Recovery
+
+- **Primary implementation:**
+  - [jack_kernel.py](jack_kernel.py): `PendingToolResume`, `TaskContinuationUnavailable`, `DurableContinuationFenceUnavailable`, `_resume_tool_stage_nonstream`, `jack_interrupted_task_evidence` (`POST /jack/recovery/evidence`), `jack_tool_evidence` (`GET /jack/tool-evidence/{tool_call_id}`)
+  - [jack_agentic_forensics.py](jack_agentic_forensics.py): `AgenticForensicJournal`
+- **Shared dependencies:** [jack_tool_history_retirement.py](jack_tool_history_retirement.py), [jack_evidence_guard.py](jack_evidence_guard.py)
+- **Governing contracts:** [Omni R13 Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md), [Omni v1.7 (R06/R07)](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md)
+- **Primary tests:** [test_agentic_interrupted_tool_recovery.py](tests/test_agentic_interrupted_tool_recovery.py), [test_agentic_empty_stream_recovery.py](tests/test_agentic_empty_stream_recovery.py)
+
+## Inference
+
+- **Primary implementation:**
+  - [jack_kernel.py](jack_kernel.py): `OpenAICompatibleBackend`, `KernelConfig`, `KernelResult`, `GenerationBudgetMonitor`, `RuntimeActivityTracker`, `_stream_impl`, `chat_completions` (`POST /v1/chat/completions`), `authenticated_runtime_identity` (`GET /jack/runtime-identity`), `runtime_activity_status` (`GET /jack/runtime/status`)
+  - [jack_responses_compat.py](jack_responses_compat.py): `register` (`POST /v1/responses`)
+- **Shared dependencies:** [jack_dynamic_reasoning.py](jack_dynamic_reasoning.py), [jack_evidence_guard.py](jack_evidence_guard.py), [jack_tas_context_accounting.py](jack_tas_context_accounting.py)
+- **Governing contracts:** [CURRENT_RUNTIME_ARCHITECTURE.md](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md), [DYNAMIC_REASONING_BACKENDS.md](Documentation/DYNAMIC_REASONING_BACKENDS.md)
+- **Primary tests:** [test_responses_compat.py](tests/test_responses_compat.py), [test_native_configuration_ownership.py](tests/test_native_configuration_ownership.py)
+
+## Harnesses
+
+- **Interactive launcher & connection configuration:**
+  - [jack_agent_connections.py](jack_agent_connections.py): `discover_agents`, `discover_live_runtimes`, `verify_runtime`, `launch_pi`
+  - [Pi/start-pi-interactive.ps1](Pi/start-pi-interactive.ps1), [Codex/prepare_desktop.py](Codex/prepare_desktop.py), [Harness_Launcher/README.md](Harness_Launcher/README.md)
+- **Runtime harness adapters & tool catalogs:**
+  - [Pi/jack-kernel.ts](Pi/jack-kernel.ts), [Pi/pi-control-bridge.ts](Pi/pi-control-bridge.ts), [Pi/core_tools.json](Pi/core_tools.json)
+  - [Codex/hook_contract.py](Codex/hook_contract.py), [Codex/core_tools.json](Codex/core_tools.json)
+- **Isolated qualification runners (distinct from interactive launchers):**
+  - [Pi/start-pi-portable.ps1](Pi/start-pi-portable.ps1)
+  - [Codex/qualify_cli.py](Codex/qualify_cli.py), [Codex/qualify_inspector_sandbox.py](Codex/qualify_inspector_sandbox.py), [Codex/qualify_lifecycle.py](Codex/qualify_lifecycle.py)
+- **Governing contracts:** [COMPATIBILITY.md](Documentation/COMPATIBILITY.md), [Pi/README.md](Pi/README.md), [Codex/README.md](Codex/README.md)
+- **Primary tests:** [test_agent_connections.py](tests/test_agent_connections.py), and the explicit Node.js Pi bridge harnesses listed in [.github/workflows/ci.yml](.github/workflows/ci.yml)
+
+## Qualification and CI
+
+- **Authoritative CI & test entry points:** [.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/](.github/workflows/), [run-tests.bat](run-tests.bat), [setup.bat](setup.bat), [pytest.ini](pytest.ini)
+- **Dependencies:** [requirements-test.txt](requirements-test.txt), [requirements-durable.txt](requirements-durable.txt)
+- **Governing contracts:** [RELEASE_STATUS.md](Documentation/RELEASE_STATUS.md), [TEST_SUITE_RATIONALIZATION.md](Documentation/TEST_SUITE_RATIONALIZATION.md)
+
+---
+
+## Component Status
+
+Implementation status is distinct from qualification status. Do not assume a retired user-facing mode means its Python module is unused; verify imports before removing or modifying any module.
+
+- **Active implementation:** `jack_kernel.py`, `jack_secure_entrypoint.py`, `jack_agentic_forensics.py`, `jack_tool_history_retirement.py`, `jack_responses_compat.py`, `jack_tool_outcomes.py`, `jack_tool_recovery.py`, `jack_tool_lifecycle.py`, `jack_dynamic_reasoning.py`, `jack_cache_orchestrator.py`, `jack_stage1_cache_stability.py`, `jack_context_monitor.py`, `jack_agent_connections.py`, `jack_loop_detector.py`, `jack_loop_shadow.py`, the security/authority modules (`jack_path_policy.py`, `jack_credential_guard.py`, `jack_evidence_guard.py`, `jack_consequence_gate.py`, `jack_authority_ledger.py`, `jack_executor_contract.py`, `jack_policy_integrity.py`, `jack_runtime_code_guard.py`, `jack_source_drift_guard.py`, `jack_phase7_ledger.py`, `jack_phase9b_enforcement.py`, `jack_phase10_*.py`, `jack_phase11_privacy.py`), and active Debugger artifacts under [Debugging/](Debugging/) and [Agents/Debugger/](Agents/Debugger/).
+- **Retired user-facing modes with live shared dependencies (do not revive the modes; do not delete without dependency-proven retirement):**
   - `jack_deep_reasoning_kernel.py`, `jack_deep_reasoning_orchestrator.py`, `jack_tas_context_accounting.py`, `jack_tas_r3_owner.py` — still imported by `jack_kernel.py`, `jack_phase9b_enforcement.py`, or `jack_responses_compat.py`.
   - `deep_reasoning_pi_stream.py`, `jack_deep_reasoning_bridge.py`, `jack_deep_reasoning_context.py`, `jack_deep_reasoning_usage.py`, `tas_v6_prompts.json` — retained pending dependency-proven retirement.
 - **Experimental / exploratory (not active Version 1.0 release gates):**
-  - [Documentation/Proposals/](Documentation/Proposals/) (future tool proposals, Endless Context, etc.), [experiments/](experiments/), [Debugging/](Debugging/).
+  - [Documentation/Proposals/](Documentation/Proposals/) and [experiments/](experiments/).
 - **Historical (record only, never active build instructions):**
   - [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/), superseded Omni versions (`v1.1`–`v1.6`) under [Documentation/Governing-Build-Documents/](Documentation/Governing-Build-Documents/), and legacy notes under [docs/](docs/).
 
 ---
 
-## 3. Reuse Existing Mechanisms (Do Not Duplicate)
+## Reuse Existing Mechanisms
 
-- **Tool failure recovery & ACG:** Reuse `jack_tool_recovery.py` (`structured_recovery_advice`, `ToolRecoveryState`) and `jack_tool_outcomes.py` (`reported_tool_outcome`) instead of adding ad-hoc retry prompts.
-- **Stage-2 memory validation:** Reuse `_agentic_memory_is_instruction_echo` and `_agentic_degraded_result` in `jack_kernel.py` rather than adding parallel validators or skipping Stage 2.
-- **K8 tool-history retirement:** Reuse `jack_tool_history_retirement.py` (`establish`, `project`) — never bypass `AgenticForensicJournal` verification or retire `FAILED`/shell evidence.
-- **Responses API tool catalogs:** Reuse `jack_responses_compat.py` (`bind_tool_catalog`, `backend_tool_catalog`, `restore_tool_catalog`) and per-harness `core_tools.json` mappings.
-- **Harness launching:** Reuse `jack_agent_connections.py`, `Pi/start-pi-portable.ps1` + `Pi/jack-kernel.ts`, and `Codex/qualify_cli.py` rather than hand-crafting CLI flags.
+- **Tool failure recovery & ACG:** Reuse [jack_tool_recovery.py](jack_tool_recovery.py) (`structured_recovery_advice`, `ToolRecoveryState`) and [jack_tool_outcomes.py](jack_tool_outcomes.py) (`reported_tool_outcome`) instead of adding ad-hoc retry prompts.
+- **Stage-2 memory validation:** Reuse `_agentic_memory_is_instruction_echo` and `_agentic_degraded_result` in [jack_kernel.py](jack_kernel.py) rather than adding parallel validators or skipping Stage 2.
+- **K8 tool-history retirement:** Reuse [jack_tool_history_retirement.py](jack_tool_history_retirement.py) (`establish`, `project`) and follow the authoritative authenticated retirement eligibility policy in [EVIDENCE_RETIREMENT.md](Documentation/EVIDENCE_RETIREMENT.md) without bypassing `AgenticForensicJournal` verification.
+- **Responses API tool catalogs:** Reuse [jack_responses_compat.py](jack_responses_compat.py) (`bind_tool_catalog`, `backend_tool_catalog`, `restore_tool_catalog`) and per-harness `core_tools.json` mappings.
+- **Harness launching vs. qualification:** Reuse [jack_agent_connections.py](jack_agent_connections.py) and interactive launchers for normal harness startup, and use isolated qualification runners (`Pi/start-pi-portable.ps1`, `Codex/qualify_cli.py`) only for qualification workflows.
