@@ -1787,7 +1787,9 @@ def test_memory_profiles_retain_reusable_discoveries_without_new_authority(
         assert "Do not issue tool calls" in stage.prompt
         assert "independently add discoveries" in stage.prompt
         assert "do not replace available reasoning with an empty-state indication." in stage.prompt
-        assert "plain natural language (prose or concise bullets)" in stage.prompt
+        assert "plain natural prose tailored to the turn's content" in stage.prompt
+        assert "with no fixed template, section headings, label-value fields, or repeated outline format" in stage.prompt
+        assert "already visible from the user request, answer, or tool records" in stage.prompt
         assert "Always distill the supplied native reasoning, including simple requests and turns without tool use" in stage.prompt
         assert "output only None" not in stage.prompt
         assert "JSON envelope" not in stage.prompt
@@ -2038,3 +2040,38 @@ def test_agentic_memory_instruction_echo_rejects_source_envelope_not_prose():
         "in a jack_stage1_frozen_working_evidence capsule with authenticated_current_turn_only."
     )
     assert jk._agentic_memory_is_instruction_echo(prose) is False
+
+
+def test_coder_omit_planner_history_omits_same_turn_architect_rejected_checkpoint(monkeypatch):
+    import jack_kernel as jk
+    monkeypatch.setattr(jk, "AGENTIC_MODE", True)
+    monkeypatch.setattr(jk, "AGENTIC_CODER_MODE", True)
+    user_msg = {"role": "user", "content": "Inspect the workspace."}
+    history = [user_msg]
+    history = jk._tool_rejection_history(
+        history,
+        {"role": "assistant", "content": ""},
+        ["Blocked write"],
+        "Agentic Coder Planner",
+        forensic_stage_key="coder_planner",
+    )
+    active_user_index = 0
+    kept = [
+        m for i, m in enumerate(history)
+        if not jk._coder_omit_planner_history(m, i, active_user_index, executor=True)
+    ]
+    assert not any(m.get("role") == "assistant" and m.get("content") == "" for m in kept)
+    assert any(m is user_msg for m in kept)
+
+
+def test_coder_append_plan_catches_simulated_call_xml_and_preserves_inline_prose(monkeypatch):
+    import jack_kernel as jk
+    monkeypatch.setattr(jk, "AGENTIC_CODER_MODE", True)
+    simulated = '<call name="ls">\n<arg name="path">/</arg>\n</call>'
+    assert jk._coder_planner_has_simulated_tool_markup(simulated) is True
+    assert "<call" not in jk._coder_unverified_observations(simulated)
+    assert "<arg" not in jk._coder_unverified_observations(simulated)
+
+    inline_prose = "Check how the parser handles inline <call> tokens in normal prose."
+    assert jk._coder_planner_has_simulated_tool_markup(inline_prose) is False
+    assert inline_prose in jk._coder_unverified_observations(inline_prose)
