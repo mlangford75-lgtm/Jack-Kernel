@@ -1,0 +1,158 @@
+# Jack Kernel — Environmental Cognitive Engineering and Progressive Tool Discovery
+## Whitepaper v1.1 | December 24, 2026
+
+**Concept origin: Jonathan Langford, Lead Architect, Jack Kernel.**
+**Disposition: deferred future development; documentation only.**
+
+## Abstract
+
+A model should be able to enter an organized cognitive environment, discover the capabilities relevant to its task and acquire detailed operating knowledge on demand. Jack supplies routing, deterministic control and actual authority; models perform cognition. A concise tool map and structured capability folders offer a possible model-facing interface to existing Universal Adaptive Tool Exposure (UATE), without requiring every detailed tool instruction to occupy every inference context.
+
+## 1. Motivation and experimental evidence
+
+The December 24 exploratory Pi sessions used an Agentic Balanced directory containing README.md, Stage1.md and Stage2.md. Explicit README navigation succeeded after relative-path recovery. Merely routing to the directory did not reliably trigger instruction discovery, even on a file-writing task. A general orientation instruction triggered discovery attempts but one run repeatedly confused Windows and Unix paths, despite successful directory listings. Renaming README.md to AGENTS.md was followed by accurate tool-free identification of the two cognitive roles. This supports environmental orientation in the tested Pi configuration, not universal automatic discovery.
+
+Stage 2 was not reliably discovered or followed. One continuous-session trial reconstructed multiple earlier tasks and added unsupported details. A fresh trial supplied a planned HTML task as native reasoning; the model treated that source as executable instructions and wrote HTML rather than distilling it. Neither trial demonstrated retrieval of Stage2.md. These observations establish the need to preserve deterministic cognitive and operational boundaries; they do not establish a defect in the existing Jack memory implementation or prove that folder engineering cannot work.
+
+No controlled comparative performance measurement, cross-harness qualification or production implementation has been completed. The most promising initial application is task-performing specialty agents and tool discovery, not replacement of approved Agentic Memory.
+
+## 2. Architectural thesis
+
+Separate environmental cognitive knowledge from deterministic execution control. A model may navigate a folder, consult instructions, examples and references, and choose an appropriate capability. Jack routes the model to its assigned environment and exposes actual authorized capabilities through existing mechanisms. Jack should not duplicate or reconstruct the cognitive documentation merely to implement navigation. Native harness discovery may be used where qualified; a minimal orientation or explicit map reference may be necessary elsewhere.
+
+The model's assigned cognitive environment is distinct from the user's task workspace. Routing must not silently relocate user artifacts, alter the user's working directory contract, or grant access to unrelated resources.
+
+## 3. Proposed folder convention
+
+```text
+Jack_Tools/
+  MAP.md
+  AGENTS.md                 # optional harness-supported orientation
+  Vision/
+    README.md
+    Examples.md
+  Research/
+    README.md
+    References/
+  Organizer/
+    README.md
+  Auditor/
+    README.md
+    Standards/
+```
+
+Names and layout are illustrative, not mandated protocol. Each capability directory may contain a concise purpose, when to use it, actual invocation interface, input/output expectations, limitations, examples and references. Avoid duplicating schemas or stale instructions. Specialty agents may have their own analogous environments. The map is the entry point, not a full prompt or an executable authority manifest.
+
+Example map (illustrative capabilities, not a claim of availability):
+
+| Capability | Quick summary | Detailed guidance |
+| --- | --- | --- |
+| Vision | Inspect images and visual interfaces | Vision/README.md |
+| Research | Gather and evaluate supporting evidence | Research/README.md |
+| Organizer | Organize files within permitted scope | Organizer/README.md |
+| Auditor | Independently investigate and verify work | Auditor/README.md |
+
+## 4. Progressive discovery
+
+1. Begin with the existing approved default tool exposure (read, write, edit, bash where supported and authorized).
+2. Discover the concise map when a task requires additional capabilities; do not require a map read for ordinary successful work.
+3. Select a relevant capability and inspect only its necessary documentation.
+4. Invoke through the actual supported tool or specialty-agent interface.
+5. Return useful results and evidence to the owning task; retain reusable operational discoveries under existing memory rules.
+
+The map should reflect the existing runtime catalog and effective availability, including user-added tools and harness-specific names where appropriate. Reuse UATE and ACG discovery, adapter and catalog mechanisms. Prefer deriving a session-appropriate map from existing authoritative metadata over a second registry. Documentation cannot make an unavailable tool callable. Do not invent tool names, schemas, successful invocation or authorization. A stale or unavailable map must not prevent ordinary work or bypass existing discovery and fallback.
+
+## 5. Specialty agents as cognitive tools
+
+A specialty agent can perform a bounded cognitive assignment rather than a single mechanical operation. Examples include visual inspection, research, independent audit and workspace organization. The calling task retains ownership of its objective, evidence, progress and accounting. The receiving model is replaceable at qualified inference boundaries and must satisfy existing capability and context admission rules.
+
+A specialty environment may contain task-specific knowledge and procedures without forcing that knowledge into the primary agent's context. Jack may route to an appropriate configured model using existing qualified handoff mechanisms. No new scheduler, supervisor inference, delegation protocol or storage layer is presumed necessary. Avoid recursive delegation or duplicate effects through existing task and authority controls.
+
+## 6. Security and cognitive separation
+
+Environmental documentation is cognitive guidance, never operational authority. Jack must independently enforce actual tool, path, effect and task permissions. Organizer remains move/organize only, with no deletion or editing authority. Auditor or Inspector must not acquire mutation rights through instructions. Vision or Research receives only authorized inputs and capabilities. User-added documentation and external references must not elevate privilege, override protected roles or become authenticated evidence merely by being read.
+
+Preserve source integrity, provenance, caller/task ownership, authorized workspace boundaries and existing recovery and accounting. Distinguish trusted installed guidance from untrusted user or external data using existing mechanisms. Do not add a new security layer unless a demonstrated gap requires it. Treat missing or conflicting instructions as a capability limitation; preserve independent useful work and report material blockers.
+
+Stage 2 remains isolated, non-executing, source-only current-turn native reasoning distillation (Coder-Coder source only for Coder). Preserve frozen A1, host-owned receipts, K8 retirement, existing thinking controls and role-collapse protections. Do not give memory stages general tool access to implement folder navigation. No change to approved cognitive contracts is authorized by this paper.
+
+## 7. Portability and efficiency
+
+Use relative paths within the assigned instruction environment where supported; keep actual workspace paths and harness representations distinct. Qualify Windows and Unix path handling, spaces, native discovery, and tool adapters using actual operation. Avoid model-family-specific prompts or OS-specific policy when a shared solution works; permit narrow harness adaptation when evidence requires it. A harness that lacks native instruction discovery may use existing authorized discovery or minimal orientation, without imposing that mechanism on working harnesses.
+
+Potential benefits are reduced initial context, lower tool-schema overhead, reusable specialist knowledge, easier auditing and extensibility. Potential costs are discovery latency, additional inference/tool calls, context growth, stale maps, role confusion and navigation loops. Measure net benefit rather than assuming that external files save tokens or that a larger model resolves navigation problems.
+
+## 8. Future qualification plan
+
+After owner authorization and appropriate completion of current priorities:
+
+- Establish the current UATE baseline and identify reusable catalog, routing, authority and discovery mechanisms.
+- Prototype a documentation-only map and one bounded specialty capability, preferably Organizer in a disposable workspace. Preserve ordinary default-tool behavior.
+- Compare matched baseline versus map-assisted tasks with weaker and stronger models, supported thinking modes and actual harnesses. Include tasks needing no extra capability, tasks needing a specialist, unavailable capabilities, user-added tools, and stale or misleading documentation.
+- Measure successful task completion, correct capability selection, first-attempt invocation, evidence fidelity, unnecessary reads/calls, input/output tokens, latency, context/cache effects and recovery. Inspect actual artifacts, not just model self-reports.
+- Exercise negative authority cases, path escapes, misleading instructions, failed discovery and interrupted handoffs using existing security and recovery tests. Verify no unauthorized effects or loss of accepted evidence.
+- Expand only when demonstrated useful. Preserve existing working behavior if benefit is unestablished. No arbitrary campaign size or universal performance claim.
+
+## 9. Governance and disposition
+
+The permanent Jack Building Philosophy and active Omni governing document remain authoritative. Correct discovered friction; do not invent friction. Reuse existing infrastructure, preserve useful work, enforce real security, maintain model independence and cognitive separation, and favor the smallest complete solution.
+
+This proposal is recorded for future work, not a new Omni release gate or authorization to implement, redesign Agentic Memory, expand the current regression correction, or promote experimental changes to Main. Implementation and scope require subsequent explicit owner authorization. Existing UATE obligations remain binding and are not deferred by this proposal.
+
+## 10. Related research and architectural distinction
+
+Van Clief and McDermott, [Interpretable Context Methodology: Folder Structure as Agent Architecture](https://arxiv.org/abs/2603.16021), and the associated [ICM Architect](https://github.com/RinDig/icm-architect) project provide relevant independent architectural precedent. The project describes small routing catalogs, scoped folder contracts, stable reference material separated from run artifacts, sequential stages and cold-start walk tests. These principles are relevant to Jack's independently documented December 24 proposal. See the preserved [v1.0](Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.0.md) for its original formulation.
+
+ICM emphasizes folder-mediated coordination for sequential, inspectable workflows; its project documentation recognizes that concurrency, automated branching and real-time multi-agent coordination require framework code. Jack instead uses environmental structure as a cognitive resource inside a deterministically controlled runtime. No ICM implementation dependency, wholesale workspace migration, or replacement of kernel orchestration is proposed. The research is architectural precedent, not proof of Jack performance. The paper's reported examples and exploratory observations do not establish comparative effectiveness on small local models or on Jack's harness matrix. Independently verify the paper's empirical details before relying on specific quantitative claims.
+
+## 11. Three distinct knowledge domains
+
+| Domain | Function | Integrity boundary |
+| --- | --- | --- |
+| Environmental knowledge | Discoverable instructions, capability maps, examples and specialist references | Guidance, not permission or proof |
+| Acquired working knowledge | Consequential reasoning, discoveries, decisions and reusable operational knowledge | Existing Agentic Memory contracts; distinguish assumptions and established results |
+| Authenticated operational evidence | Task ownership, actual authority, accepted receipts, frozen answers and durable progress | Jack-owned canonical state and existing settlement/recovery |
+
+Do not conflate a model's description of an operation with authenticated execution. Do not store a second authoritative copy of task state in editable Markdown. A specialty's references must not become prior-turn memory or independently injected Stage-2 input. Preserve exact existing cognitive and evidence contracts.
+
+## 12. Progressive context architecture
+
+A candidate environment may have five logical levels: orientation, routing catalog, capability contract, detailed reference knowledge, and run-specific inputs/outputs. A simple tool may need only a map entry and one instruction file. These levels are optional organizational concepts, not required folders, inference stages, or token budgets. Use a single maintained source for guidance and link to it rather than duplicate it. Reuse harness-native entry-file discovery where qualified; test minimal orientation otherwise. Separate the instruction root from the user workspace. Do not require a fixed 8,000-token limit or a new context subsystem.
+
+Jack's complementary context strategy is to prevent unnecessary context consumption, preserve consequential knowledge, and manage remaining context adaptively:
+
+| Mechanism | Purpose |
+| --- | --- |
+| UATE | Avoid unnecessary tool exposure |
+| Environmental discovery (proposed) | Avoid loading irrelevant cognitive instructions |
+| Agentic Memory | Preserve consequential working knowledge |
+| K8 retirement | Retire eligible redundant tool history at the approved boundary |
+| Protected Context Anchoring | Protect essential context |
+| Dynamic Reasoning | Manage qualified inference resources |
+| Model-independent continuity | Preserve useful progress across valid model transitions |
+
+This is a conceptual integration, not a claim that every listed mechanism has completed qualification. No existing retention, accounting, inference or security obligation is superseded.
+
+## 13. Portable cognitive applications
+
+Investigate whether users can create and distribute a specialty environment independently of a particular model or kernel source modification. A minimal package could describe its purpose, invocation, expected inputs and outputs, limitations, references and examples. Its map entry should point to actual available capabilities, derived from existing authoritative catalog metadata where feasible. A package's claims about tools, permissions, model requirements or results do not establish them. Jack validates actual availability, receiving-model capability, context and authority at existing boundaries. No arbitrary executable package format, new registry, automatic privilege grant or unqualified delegation is authorized.
+
+## 14. Research design and acceptance
+
+Use the existing qualification infrastructure after explicit implementation authorization. The following are research questions, not new release gates.
+
+- Cold-start navigation: in a fresh session with no prior knowledge, can the model locate the correct capability, read its necessary guidance, perform the assignment and report verifiable results? Compare native entry discovery, minimal orientation and existing discovery. Record actual reads and calls; self-reported awareness is insufficient.
+- Progressive exposure: compare current qualified UATE baseline with map-assisted discovery, holding task, authority, model, sampler, context, thinking mode and harness constant. Include tasks that need no extra tool, one specialist, multiple capabilities, or an unavailable capability.
+- Cognitive portability: compare representative 2B–9B local models, larger local models and frontier models where available, across supported harnesses and thinking-on/off modes. Pin model versions and configurations; distinguish harness navigation defects from model behavior.
+- Portable specialty environments: begin with one bounded Organizer assignment and a disposable workspace. Verify useful artifact outcomes and actual no-delete/no-edit authority. Add other specialties only after demonstrated need and benefit.
+- Deterministic containment: exercise misleading instructions, stale maps, unavailable tools, path escapes, role confusion and interrupted handoffs. Verify actual authority, independent useful work, receipts, frozen answers and continuity using existing boundaries.
+
+Measure task correctness and completion, first-attempt capability selection and invocation, unnecessary reads and calls, retries, evidence fidelity, unauthorized effects, input/output tokens, peak context, prefill/cache behavior and end-to-end latency. Report discovery overhead and failures, not only successful cases. Use matched workloads and repeat stochastic trials sufficiently to characterize variability without arbitrary campaign targets. No mandatory speedup or universal model success threshold is presumed. Retain the current path where benefit is not established.
+
+## 15. Architectural vision and revision disposition
+
+Jack is a model-independent cognitive operating environment combining discoverable knowledge, specialized cognitive capabilities, adaptive context management and deterministic execution control. Models perform cognition; environmental structure supplies knowledge; Jack owns authority, task continuity and authenticated operational evidence.
+
+**Programmable Cognition, Deterministic Control.**
+
+v1.1 expands the preserved v1.0 proposal with related research, knowledge-domain separation, progressive context architecture, portable cognitive applications and a comparative research plan. It does not authorize implementation, alter Omni priorities, introduce release gates or change Agentic Memory. The permanent Building Philosophy remains authoritative.
