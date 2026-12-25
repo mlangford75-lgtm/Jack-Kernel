@@ -32,6 +32,8 @@ Pi and Codex CLI have scoped integration evidence. AnythingLLM has recorded stoc
 
 ## Qualification evidence
 
+[Qualification and engineering evidence](QUALIFICATION.md) indexes pinned executable tests, automated workflows and scoped operator-reported results with their reproducibility limits.
+
 The [December 23 candidate CI](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/51296099998) recorded 1,548 passing tests at 97bb556b; macOS native portability was cancelled and Audit 4 skipped. The [R13 register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md) records subsequent operator-reported December 24 results, including 1,561 passing automated tests, stock AnythingLLM v1.16.1 three-turn recall with qwythos-9b-v2, and six native Codex CLI cases at 2012b24. These are scoped results on recorded candidates, not independent reproduction or final release acceptance. See [release status](Documentation/RELEASE_STATUS.md) for pinned evidence and outstanding obligations.
 
 ## Historical distinctions and release status
