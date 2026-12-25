@@ -12,19 +12,6 @@ Its security architecture is complementary by design. Jack governs mediated mode
 
 Probabilistic cognition may propose, but deterministic software must dispose.
 
-```mermaid
-flowchart TD
-    H["AI application / agent harness<br/>Interaction, native tools, execution, approvals"]
-    J["Jack Kernel<br/>Shared deterministic services<br/>Cognition orchestration, authority, memory, context, continuity, recovery"]
-    M["Model / inference backend<br/>Probabilistic cognition and generation"]
-    O["Operating system<br/>Process and filesystem enforcement"]
-    H <-->|Inference requests and responses| J
-    J <-->|Controlled inference| M
-    H -->|Native execution| O
-```
-
-Native approvals and sandboxing remain harness-owned where supported. OS protections remain independently enforced. Jack governs mediated proposals, not every possible native execution path.
-
 [Qualification and engineering evidence](QUALIFICATION.md) · [Current technical facts](FACTS.md)
 
 **Current Main development version:** v0.5.0-dev.1 · **Last published package:** v0.1.1
@@ -168,3 +155,18 @@ The v0.5 development program (current runtime: v0.5.0-dev.1) combines [Inspector
 [Documentation index](Documentation/README.md) · [Security reporting](SECURITY.md) · [Historical build record](Documentation/Historical-Build-Record/README.md)
 
 Source is available under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires a [separate written license](COMMERCIAL_LICENSE.md). [Notice](NOTICE).
+
+## Architectural responsibility boundaries
+
+```mermaid
+flowchart TD
+    H["AI application / agent harness<br/>Interaction, native tools, execution, approvals"]
+    J["Jack Kernel<br/>Shared deterministic services<br/>Cognition orchestration, authority, memory, context, continuity, recovery"]
+    M["Model / inference backend<br/>Probabilistic cognition and generation"]
+    O["Operating system<br/>Process and filesystem enforcement"]
+    H <-->|Inference requests and responses| J
+    J <-->|Controlled inference| M
+    H -->|Native execution| O
+```
+
+Native approvals and sandboxing remain harness-owned where supported. OS protections remain independently enforced. Jack governs mediated proposals, not every possible native execution path.
