@@ -1,7 +1,38 @@
-# Repository contributor instructions
+# Repository Contributor Instructions
 
-Before changing Jack, read [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) and the [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) relevant to the requested work. For the active Omni program, read [v1.7 — Focused Completion and Universal Adaptive Tool Exposure](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md) first, then its incorporated technical requirements for the work.
+Start here before changing Jack Kernel. Keep context focused: read only the governing documents and source areas relevant to your assigned task.
 
-The Building Philosophy is permanent; do not delete or silently weaken it. Preserve useful work, enforce real security proportionately, remain universal across agents/models/harnesses/operating systems, and distinguish implementation from qualification. Do not modify upstream harnesses, invent constraints, change approved cognitive contracts or merge an experimental release without authorization.
+## Governing Entry Points
 
-Follow the requested scope, actual source contracts and current approved build program. Do not rewrite implemented behavior merely because qualification is open; repair evidenced material defects or missing approved behavior, use existing infrastructure, and stop when the requirement has a defensible disposition. No speculative scope expansion or test-count targets. Report independently verified results, limitations and unresolved findings. Historical documents are not active build instructions.
+- **Permanent philosophy (always binding):** [Jack Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) — never delete or silently weaken it.
+- **Active build program:** [Omni v1.7 — Focused Completion and UATE](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md) (index: [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)).
+- **Version 1.0 finish line:** [Roadmap to Open Source Version 1.0](Documentation/Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md).
+- **Failure-path dispositions:** [Omni R13 Failure Path Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md).
+- **Current status & security:** [Release Status](Documentation/RELEASE_STATUS.md) and [Current Security Status](CURRENT_SECURITY_STATUS.md).
+- **Architectural navigation:** [MAP.md](MAP.md) — locate exact source files, symbols, shared dependencies, and tests before searching the repository.
+
+Historical documents under [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/) and superseded whitepapers are not active build instructions.
+
+## Permanent Engineering Rules
+
+- **Preserve working behavior:** Do not rewrite implemented behavior merely because qualification is open. Repair evidenced material defects or missing approved behavior, reuse existing infrastructure, and stop when the requirement has a defensible disposition.
+- **Universal compatibility:** Remain universal across agents, models, harnesses, and operating systems. Do not modify upstream harnesses, invent constraints, or change approved cognitive contracts without authorization.
+- **Proportional security:** Enforce real security boundaries without weakening them to make tests pass.
+- **Honest evidence:** Distinguish implementation from qualification, deterministic tests from live qualification, wire-simulated runs from stock harness runs, and reported tool outcomes from independently verified physical effects.
+- **No scope creep:** No speculative scope expansion, no revival of retired modes, and no arbitrary test-count or document-length targets.
+
+## Branch, Qualification, and Publication Authority
+
+- **Owner-controlled release authority:** Work only on the currently authorized development branch. Do not touch `main`, force-push, or merge/promote a release without explicit owner approval and required CI/qualification gates.
+- **Pre-push hygiene:** Run `git diff --check` before publishing; CI enforces whitespace cleanliness on pull-request diffs (see [.github/workflows/ci.yml](.github/workflows/ci.yml)).
+- **Keep test artifacts outside the repo:** Write scratch scripts, temporary workspaces, forensic databases, and audit logs outside the repository working tree. Never log or commit API keys or tokens.
+
+## Environment-Specific Procedures (Windows / Local Verification)
+
+- **Python test suite:** Prefer `run-tests.bat` (isolated repo environment) or `python -m pytest -q` with `PYTHONUSERBASE` preserved when running against the host Python installation.
+- **Secured entrypoint:** Prefer `jack_secure_entrypoint.py --serve` for live runtime runs; if an isolated test uses `--unsecured-test-serve`, record that explicitly and do not claim secured-entrypoint qualification.
+- **Stock harness launchers (do not invent ad-hoc CLI flags):**
+  - **Pi:** See [Pi/README.md](Pi/README.md) and [Pi/start-pi-portable.ps1](Pi/start-pi-portable.ps1) / [Pi/jack-kernel.ts](Pi/jack-kernel.ts); headless `pi.cmd` requires `stdin=DEVNULL` to avoid TTY hangs.
+  - **Codex CLI:** See [Codex/README.md](Codex/README.md) and [Codex/qualify_cli.py](Codex/qualify_cli.py) (requires `JACK_API_KEY` on Jack).
+  - **AnythingLLM:** Connects via OpenAI-compatible `/v1/chat/completions` against Jack's bound port (`JACK_PORT_FALLBACK=0` prevents silent port fallback).
+- **Forensic DB inspection:** Jack's forensic SQLite journal (`jack_agentic_forensics.py`) intentionally stores SHA-256 hashes only, not plaintext memory `M`; inspect plaintext `M` from HTTP responses or streams.
