@@ -2,6 +2,8 @@
 
 Orchestration Gateway v2 is the current supervisor-to-worker control subsystem for Jack Kernel v0.1.1.
 
+**Future architecture (non-normative):** [Jack Orchestration Whitepaper v1.1 — Distributed Cognition, Deterministic Governance](../Proposals/Jack_Orchestration_Whitepaper_v1.1.md) proposes external multi-runtime coordination and authorized inter-lane handoffs. It does not amend the Gateway v2 protocol or expand Version 1 requirements.
+
 ## Current normative documents
 
 - [`ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md`](ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md) — canonical protocol, lifecycle, authority, replay, settlement, identity, and supervisor compatibility contract.

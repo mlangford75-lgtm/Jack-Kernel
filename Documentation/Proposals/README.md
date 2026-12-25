@@ -14,6 +14,7 @@ This directory preserves proposed capabilities for engineering investigation and
 | [Jack Data Whitepaper Version 1](Jack_Data_Whitepaper_v1.md) | Proposed optional out-of-context tabular analytics, statistics and forecasting; qualified computational providers and compact evidence |
 | [Jack Optimize Whitepaper Version 1](Jack_Optimize_Whitepaper_v1.md) | Proposed optional constraint solving and optimization; independently checked feasibility and truthful solver status |
 | [Jack Recycle Bin Whitepaper v1.3 — Transparent Pre-Execution Shadow Recovery](Jack_Recycle_Bin_Whitepaper_v1.3.md) | Owner-directed post-Version 1 future upgrade candidate; optional recovery of deleted and overwritten files, feasibility and implementation approval pending; no Omni release obligation |
+| [Jack Orchestration Whitepaper v1.1 — Distributed Cognition, Deterministic Governance](Jack_Orchestration_Whitepaper_v1.1.md) | Post-Version 1 proposal for external coordination of independently governed runtimes; builds on existing optional Gateway v2, with future qualified cross-instance handoffs and adaptive cognitive resource selection |
 
 **Future exploratory experiment:** [Endless Context §17.1 — stable turn identity and retired Agentic Memory retrieval](Jack_Endless_Context_Whitepaper_v2.0.md#171-exploratory-experiment--retrieve-retired-agentic-memory-through-stable-turn-identity). Prefer a Jack-owned deterministic baseline, with optional semantic discovery and AnythingLLM only as a comparison. No current release requirement or dependency is created.
 
