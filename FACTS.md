@@ -1,0 +1,39 @@
+# Jack Kernel — Current Architecture and Technical Facts
+
+Reviewed December 25, 2026. Project: [mlangford75-lgtm/Jack-Kernel](https://github.com/mlangford75-lgtm/Jack-Kernel). This overview describes the development architecture, not a claim of final Version 1 qualification. The published package and development source are distinct.
+
+## What Jack Kernel is
+
+Jack Kernel is a model-independent inference layer between AI applications or agent harnesses and model backends. It separates probabilistic model cognition from deterministic software control, establishing a security and authority boundary between the harness and model. It provides programmable cognitive stages, authenticated task continuity, adaptive error recovery, context management and host-enforced authority without replacing either the model or harness.
+
+## Architectural ownership
+
+The model provides cognition; the harness provides interaction and native execution; Jack provides deterministic control over mediated requests, cognitive stages, context, evidence, represented tool release and commit authority. OpenAI-compatible HTTP is an integration mechanism, not the entirety of the architecture. Jack is not an operating-system kernel or a universal OS sandbox. Native executor control is limited to verified integration boundaries. See [runtime architecture](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md) and [security status](CURRENT_SECURITY_STATUS.md).
+
+## Programmable cognition
+
+Jack supports direct native reasoning and dedicated Agentic, Inspector, Coder and Debugger programs. Agentic separates task execution and frozen answers from retrospective working memory. Flash uses a deterministic host commit; Balanced and Thorough use dedicated memory inference. Inspector retains Agentic cognition with read-only local authority. Coder separates read-only architectural investigation from independent implementation, verification and final answer ownership. Debugger is report-only forensic investigation. Coder-Hybrid remains a development target. See [cognition and context](Documentation/COGNITION_AND_CONTEXT.md) and [agent documentation](Agents/README.md); older profile lists may reflect historical configurations.
+
+## Memory and context
+
+Agentic Memory distills current-turn native reasoning only; Coder memory uses Coder-Coder native reasoning only. The memory stage has no tool or answer authority. Jack preserves the frozen answer even when memory fails. Authenticated history projection, cache management and eligible completed-turn evidence retirement reduce redundant context while retaining canonical evidence and recoverability. Ineligible or uncertain evidence remains protected. Flash retirement is lossless. Finite backend context and imperfect model recall remain real limitations. See [evidence retirement](Documentation/EVIDENCE_RETIREMENT.md) and [Dynamic Reasoning](Documentation/DYNAMIC_REASONING.md), whose native continuation qualification remains open.
+
+## Adaptive Corrective Guidance and tool exposure
+
+Jack classifies reported tool outcomes and provides proportional, stage-aware corrective guidance at existing inference boundaries, without additional supervisory inference. Successful sibling operations are preserved; security denials remain binding. Universal Adaptive Tool Exposure (UATE) is the active program for core-first tool exposure, native tool catalogs and reliable discovery, preserving actual harness authority. Implementation and qualification vary by integration. See [ACG](Documentation/ADAPTIVE_CORRECTIVE_GUIDANCE.md) and [Omni v1.7](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md).
+
+## Task continuity and recovery
+
+Jack owns authenticated task progress, evidence and authority rather than binding them permanently to a model. Compatible receiving models are intended to continue at valid inference boundaries with preserved evidence and accounting. Recovery distinguishes reported outcomes from independently observed effects and avoids blindly repeating ambiguous or completed operations. Live cross-model handoff and remaining stock native settlement boundaries still require qualification. See [R13 failure-path register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md).
+
+## Compatibility and limitations
+
+Pi and Codex CLI have scoped integration evidence. AnythingLLM has recorded stock Agentic Balanced and native inspection compatibility work. OpenCode, JanAI CLI/Desktop and Odysseus/PewDiePie remain development and qualification targets; Codex Desktop is not independently qualified. LM Studio, Ollama, Jan, llama.cpp and compatible custom endpoints are connection options, subject to actual backend capabilities. Windows is the principal live qualification environment. API compatibility alone does not prove native execution control, unlimited context or universal model support. See [compatibility](Documentation/COMPATIBILITY.md).
+
+## Qualification evidence
+
+The [December 23 candidate CI](https://github.com/mlangford75-lgtm/Jack-Kernel/actions/runs/51296099998) recorded 1,548 passing tests at 97bb556b; macOS native portability was cancelled and Audit 4 skipped. The [R13 register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md) records subsequent operator-reported December 24 results, including 1,561 passing automated tests, stock AnythingLLM v1.16.1 three-turn recall with qwythos-9b-v2, and six native Codex CLI cases at 2012b24. These are scoped results on recorded candidates, not independent reproduction or final release acceptance. See [release status](Documentation/RELEASE_STATUS.md) for pinned evidence and outstanding obligations.
+
+## Historical distinctions and release status
+
+The earlier [jack repository](https://github.com/mlangford75-lgtm/jack) is a separate project; its security mechanisms and feature descriptions should not be attributed to Jack Kernel without current source evidence. Historical Deep Research/TAS, Deep Reasoning, Ultra, Agentic Translated and Coder One-Shot Max are not current development targets for revival. Shared dependencies may remain active. Historical announcements describe their own checkpoints, not current capabilities. The active [Omni program](Documentation/Governing-Build-Documents/README.md) retains incorporated technical obligations. Jack Kernel is source-available under [PolyForm Noncommercial](LICENSE); Version 1 open-source release is planned, not yet claimed. [Release status](Documentation/RELEASE_STATUS.md) distinguishes published packages from development baselines.
