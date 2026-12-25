@@ -11,7 +11,7 @@ Start here before changing Jack Kernel. Keep context focused: read only the gove
 - **Current status & security:** [Release Status](Documentation/RELEASE_STATUS.md) and [Current Security Status](CURRENT_SECURITY_STATUS.md).
 - **Architectural navigation:** [MAP.md](MAP.md) — use when locating unfamiliar subsystems, symbols, shared dependencies, or tests.
 
-Historical documents under [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/) and superseded whitepapers are not active build instructions.
+Historical documents under [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/) are not active build instructions. Superseded whitepapers are not independently governing, except where their requirements are explicitly retained or incorporated by the active governing documents.
 
 ## Permanent Engineering Rules
 

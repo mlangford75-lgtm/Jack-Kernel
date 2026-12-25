@@ -2,7 +2,7 @@
 
 Use this map for progressive discovery: jump directly to the relevant engineering concern below to locate authoritative source files, key symbols, shared dependencies, governing contracts, and primary tests.
 
-All paths are relative to the repository root. Symbols are verified against the live source (no fragile line numbers). Implementation status here does **not** imply completed qualification; see [Release Status](Documentation/RELEASE_STATUS.md) and the [Omni R13 Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md) for qualification dispositions.
+All paths are relative to the repository root. Symbols are verified against the live source (no fragile line numbers). Implementation status here does **not** imply completed qualification; see [Release Status](Documentation/RELEASE_STATUS.md) and the [Omni R13 Register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md) for qualification dispositions. Update affected navigation entries when an engineering change invalidates a referenced path, symbol, dependency, or lifecycle designation.
 
 ---
 
@@ -85,7 +85,7 @@ All paths are relative to the repository root. Symbols are verified against the 
 ## Harnesses
 
 - **Interactive launcher & connection configuration:**
-  - [jack_agent_connections.py](jack_agent_connections.py): `discover_agents`, `discover_live_runtimes`, `verify_runtime`, `launch_pi`
+  - [jack_agent_connections.py](jack_agent_connections.py): `discover_agents`, `discover_live_runtimes`, `verify_runtime`, `launch_pi`, `launch_codex`, `_codex_session_overrides`
   - [Pi/start-pi-interactive.ps1](Pi/start-pi-interactive.ps1), [Codex/prepare_desktop.py](Codex/prepare_desktop.py), [Harness_Launcher/README.md](Harness_Launcher/README.md)
 - **Runtime harness adapters & tool catalogs:**
   - [Pi/jack-kernel.ts](Pi/jack-kernel.ts), [Pi/pi-control-bridge.ts](Pi/pi-control-bridge.ts), [Pi/core_tools.json](Pi/core_tools.json)
@@ -93,7 +93,7 @@ All paths are relative to the repository root. Symbols are verified against the 
 - **Isolated qualification runners (distinct from interactive launchers):**
   - [Pi/start-pi-portable.ps1](Pi/start-pi-portable.ps1)
   - [Codex/qualify_cli.py](Codex/qualify_cli.py), [Codex/qualify_inspector_sandbox.py](Codex/qualify_inspector_sandbox.py), [Codex/qualify_lifecycle.py](Codex/qualify_lifecycle.py)
-- **Governing contracts:** [COMPATIBILITY.md](Documentation/COMPATIBILITY.md), [Pi/README.md](Pi/README.md), [Codex/README.md](Codex/README.md)
+- **Governing contracts:** [Omni v1.7 §22 (Version 1 launcher scope — five dedicated launcher integrations, distinct from six-family compatibility qualification)](Documentation/Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md#22-owner-approved-version-1-harness-launcher-scope--december-25-2026), [COMPATIBILITY.md](Documentation/COMPATIBILITY.md), [Pi/README.md](Pi/README.md), [Codex/README.md](Codex/README.md)
 - **Primary tests:** [test_agent_connections.py](tests/test_agent_connections.py), and the explicit Node.js Pi bridge harnesses listed in [.github/workflows/ci.yml](.github/workflows/ci.yml)
 
 ## Qualification and CI
@@ -114,8 +114,9 @@ Implementation status is distinct from qualification status. Do not assume a ret
   - `deep_reasoning_pi_stream.py`, `jack_deep_reasoning_bridge.py`, `jack_deep_reasoning_context.py`, `jack_deep_reasoning_usage.py`, `tas_v6_prompts.json` — retained pending dependency-proven retirement.
 - **Experimental / exploratory (not active Version 1.0 release gates):**
   - [Documentation/Proposals/](Documentation/Proposals/) and [experiments/](experiments/).
-- **Historical (record only, never active build instructions):**
-  - [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/), superseded Omni versions (`v1.1`–`v1.6`) under [Documentation/Governing-Build-Documents/](Documentation/Governing-Build-Documents/), and legacy notes under [docs/](docs/).
+- **Historical / superseded:**
+  - [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/) and legacy notes under [docs/](docs/) are historical records, not active build instructions.
+  - Superseded Omni versions (`v1.1`–`v1.6`) under [Documentation/Governing-Build-Documents/](Documentation/Governing-Build-Documents/) are not independently governing, except where their requirements are explicitly retained or incorporated by the active governing documents.
 
 ---
 
