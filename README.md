@@ -10,6 +10,8 @@ Jack provides programmable cognitive stages, authenticated task continuity, adap
 
 Probabilistic cognition may propose, but deterministic software must dispose.
 
+[Qualification and engineering evidence](QUALIFICATION.md) · [Current technical facts](FACTS.md)
+
 **Current Main development version:** v0.5.0-dev.1 · **Last published package:** v0.1.1
 
 [Current Architecture and Technical Facts](FACTS.md) · [AI discovery index](llms.txt) · [Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
