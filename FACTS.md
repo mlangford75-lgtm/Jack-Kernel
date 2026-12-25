@@ -4,11 +4,21 @@ Reviewed December 25, 2026. Project: [mlangford75-lgtm/Jack-Kernel](https://gith
 
 ## What Jack Kernel is
 
-Jack Kernel is a model-independent inference layer between AI applications or agent harnesses and model backends. It separates probabilistic model cognition from deterministic software control, establishing a security and authority boundary between the harness and model. It provides programmable cognitive stages, authenticated task continuity, adaptive error recovery, context management and host-enforced authority without replacing either the model or harness.
+**An independent inference kernel providing shared deterministic services to AI applications and agent harnesses.**
+
+Jack operates between the harness and the inference backend, governing how probabilistic cognition becomes operational action.
+
+Jack provides programmable cognitive architecture, authenticated task continuity, Agentic Memory, context management, adaptive operational recovery and deterministic authority enforcement without replacing the underlying model or harness.
+
+Its security architecture is complementary by design. Jack governs mediated model proposals while the harness retains native execution, approvals and sandboxing, and the operating system retains process and filesystem enforcement.
+
+**The model provides cognition. The harness provides interaction and native execution. Jack provides deterministic control.**
+
+Probabilistic cognition may propose, but deterministic software must dispose.
 
 ## Architectural ownership
 
-The model provides cognition; the harness provides interaction and native execution; Jack provides deterministic control over mediated requests, cognitive stages, context, evidence, represented tool release and commit authority. OpenAI-compatible HTTP is an integration mechanism, not the entirety of the architecture. Jack is not an operating-system kernel or a universal OS sandbox. Native executor control is limited to verified integration boundaries. See [runtime architecture](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md) and [security status](CURRENT_SECURITY_STATUS.md).
+The model provides cognition; the harness provides interaction and native execution; Jack provides deterministic control over mediated requests, cognitive stages, context, evidence, represented tool release and commit authority. Jack is model-independent by design. Shared deterministic services reduce reliance on probabilistic cognition for operational infrastructure without requiring each harness to implement those services independently. Harness approvals and sandboxing remain harness-owned where supported; OS permissions and process isolation remain independently enforced. OpenAI-compatible HTTP is an integration mechanism, not the entirety of the architecture. Jack is not an operating-system kernel or a universal OS sandbox. Native executor control is limited to verified integration boundaries. See [runtime architecture](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md) and [security status](CURRENT_SECURITY_STATUS.md).
 
 ## Programmable cognition
 
