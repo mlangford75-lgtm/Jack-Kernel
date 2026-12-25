@@ -1,8 +1,10 @@
 # Jack Building Philosophy
 
-**Permanent engineering charter | Version 1.1 | December 20, 2026**
+**Permanent engineering charter | Version 1.2 | December 25, 2026**
 
 Owner-approved amendment: make proportional prevention and cognitive non-interference an explicit universal principle, without changing Jack's authority, cognitive roles or existing architecture.
+
+Owner-approved amendment, December 25, 2026: establish the Kernel Responsibility Principle to reduce unnecessary cognitive overhead and operational uncertainty through transparent deterministic services, without expanding approved release scope.
 
 **Programmable Cognition, Deterministic Control.**
 
@@ -53,6 +55,16 @@ Jack should preferentially help models anticipate foreseeable deficiencies befor
 This is a universal principle across all supported agents, stages, models, reasoning settings (including thinking off), harnesses, tasks and operating systems. A shared semantic objective is not an identical prompt or action obligation for every role. Respect each existing role, source capsule, stage contract, tool availability, task authority and reasoning setting. Memory stages must remain source-only; read-only and report-only roles must remain such. No model-specific thinking markers, token-weight modifications, compulsory plan, minimum reasoning, mandatory verification loop, subjective reasoning gate, extra inference or new authority is required. Guidance is advisory, never a substitute for actual security.
 
 Use existing guidance, mediation and recovery mechanisms. Prefer prevention where a demonstrable benefit exists; use evidence-driven corrective guidance when warranted. Preserve useful work and existing successful behavior. Judge improvements by correct, complete, useful work and end-to-end efficiency, not additional thinking tokens or the number of interventions. Retain established behavior where benefit or compatibility is unproven.
+
+### 6.2 Kernel Responsibility Principle
+
+Responsibilities that can be performed reliably through deterministic software should not be delegated to probabilistic cognition when doing so introduces unnecessary cognitive overhead, operational uncertainty or security exposure.
+
+Jack should provide these capabilities transparently, independently of the model and, wherever supported by legitimate execution boundaries, independently of the harness.
+
+The model should remain responsible for cognition, not for maintaining the infrastructure that makes cognition reliable.
+
+This principle preserves the native execution ownership and qualified executor boundaries in Section 5, existing authority and cognitive contracts, and the evidence-driven scope discipline in Section 9.1. It does not itself authorize new Version 1 feature scope.
 
 ## 7. Preserve the user's task and applicable instructions
 
