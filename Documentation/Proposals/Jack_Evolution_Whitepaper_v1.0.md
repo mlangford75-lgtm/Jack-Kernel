@@ -103,7 +103,7 @@ A library entry must not hide an infrastructure defect that should be corrected 
 
 ## 4. Jack Library and three distinct forms of memory
 
-*The Disposable Library* (owner-supplied Version 1, unpublished design) proposes familiar offline search and fetch, with deterministic lookup first, independent curation and disposable lookup context. Jack Library is a candidate realization of [Endless Context §15 and EC-7](Jack_Endless_Context_Whitepaper_v2.0.md#15-later-enhancement--selective-kernel-memory), not a competing memory stack.
+[*The Disposable Library — Jack Library v1.0*](Jack_Library_Whitepaper_v1.0.md) is the dedicated public architecture for familiar offline search and fetch, deterministic lookup first, independent curation, reference snapshots and disposable lookup context. The owner-supplied Version 1 manuscript is its design source. This Evolution paper governs the improvement campaign; the Library paper governs the knowledge service and its retrieval/admission contract. Jack Library is a candidate realization of [Endless Context §15 and EC-7](Jack_Endless_Context_Whitepaper_v2.0.md#15-later-enhancement--selective-kernel-memory), not a competing memory stack.
 
 | Capability | What it preserves |
 | --- | --- |
@@ -207,7 +207,7 @@ The design's defining claim is a testable one: a system can improve the conditio
 
 ## References and design provenance
 
-- Owner-supplied *The Disposable Library — Jack Library: Governed Offline Search as a Jack Tool*, Version 1, unpublished design, especially §§3–6, 6.7, 7–8, 12–13. This paper extends its six-stage loop and two levels of improvement. The source's proposed gains and corpus sizing are not experimental evidence.
+- [The Disposable Library — Jack Library v1.0](Jack_Library_Whitepaper_v1.0.md) (standalone public architecture), derived from the owner-supplied *The Disposable Library — Jack Library: Governed Offline Search as a Jack Tool*, Version 1, unpublished design, especially §§3–6, 6.7, 7–8, 12–13. Evolution extends its six-stage loop and two levels of improvement. The source's proposed gains and corpus sizing are not experimental evidence.
 - Owner-supplied *Jack Evolution — Selective Long-Term Knowledge and Autonomous Discovery Architecture*, revised November 12, 2026, as referenced by [Endless Context §15](Jack_Endless_Context_Whitepaper_v2.0.md#15-later-enhancement--selective-kernel-memory). The earlier manuscript was not independently retrieved for this revision.
 - [Jack Building Philosophy v1.2](../../JACK_BUILDING_PHILOSOPHY.md).
 - [Jack Orchestration v1.1](Jack_Orchestration_Whitepaper_v1.1.md).

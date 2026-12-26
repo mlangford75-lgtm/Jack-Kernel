@@ -204,6 +204,7 @@ The following is a design inventory, not a promise that every library will ship 
 | Media | `jack_media_info`, `jack_video_frames`, `jack_transcribe` | FFmpeg, ffprobe, whisper.cpp |
 | Verification | `jack_validate`, `jack_hash` | jsonschema, Python hashlib and format-specific parsers |
 | Environment | `jack_environment`, `jack_datetime` | Python standard library, psutil, zoneinfo |
+| Offline knowledge retrieval | [Jack Library](Jack_Library_Whitepaper_v1.0.md) — provisional `library_search` and `library_fetch` | Local exact/full-text index, e.g. SQLite FTS5; independently curated sources |
 
 A code structure provider should return syntactic facts and distinguish them from semantic references that require a language server. A document converter should identify extraction limits, page references and whether OCR was used. A spreadsheet tool should distinguish stored formulas, cached values and actual recalculation. A data tool must not expose unrestricted SQL to filesystem or network resources; DuckDB's own security documentation recommends OS-level isolation for untrusted queries [15]. A transcription tool may use a specialized local neural model; it is not a deterministic proof of the audio's meaning. All providers must represent their limitations honestly.
 

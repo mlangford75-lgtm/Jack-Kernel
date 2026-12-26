@@ -70,7 +70,7 @@ Distinguish an executed probe's completion, supported observations, unknown effe
 
 The receipt should bind the task, actual provider/executor and admitted scope, probe inputs or authorized references, method/version/settings, actual attempts and outcomes, accountable usage, outputs and cleanup/retention disposition. Reuse existing host-owned ownership, evidence and receipt infrastructure rather than a parallel ledger. For reproducibility, identify effective environment and seeds/fixtures where relevant. A hash cannot replace unavailable source bytes; a result must not imply repeatability when its dependencies or exact inputs are missing.
 
-Model-facing evidence is concise and relevant. No experimental transcript, giant stdout, internal reasoning or repeated administrative markers by default. The caller retains final answer and implementation authority. Agentic and Coder Stage 2 continue to distill only their existing current-turn reasoning source. Preserve K8 and exact recall contracts, Native parameter ownership and context behavior. A successful discovery may become a candidate for offline Jack Library admission through independent verification, not automatic permanent self-modification.
+Model-facing evidence is concise and relevant. No experimental transcript, giant stdout, internal reasoning or repeated administrative markers by default. The caller retains final answer and implementation authority. Agentic and Coder Stage 2 continue to distill only their existing current-turn reasoning source. Preserve K8 and exact recall contracts, Native parameter ownership and context behavior. A successful discovery may become a candidate for offline [Jack Library](Jack_Library_Whitepaper_v1.0.md) admission through independent verification, not automatic permanent self-modification.
 
 ## 8. Distinction from related Jack Tools
 
@@ -80,7 +80,7 @@ Model-facing evidence is concise and relevant. No experimental transcript, giant
 | Jack Vision | Visual examination of an authorized image. |
 | Jack Verify | Independent evaluation of artifacts or available evidence against the real task. |
 | Jack Experiment | Produce new authorized empirical observations to answer a bounded uncertainty. |
-| Jack Research/Library | Investigate source knowledge or retrieve established knowledge. |
+| [Jack Research](Jack_Research_Whitepaper_v1.md) / [Jack Library](Jack_Library_Whitepaper_v1.0.md) | Investigate source knowledge or retrieve established knowledge. |
 | Debugger | Report-only diagnosis of discovered friction. |
 
 Experiment can use qualified computational or visual providers where justified, but does not require the entire family to be implemented. A verifier can evaluate an existing experiment result; it does not automatically dispatch execution. A Debugger report may recommend an authorized probe for later investigation, but does not gain mutation or general command authority. These distinctions are semantic, not permission to build a new orchestration framework.

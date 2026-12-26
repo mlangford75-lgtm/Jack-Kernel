@@ -115,7 +115,7 @@ Use available resources and operator policy for memory, CPU, temporary disk, con
 - **Jack Research:** investigates sources and provenance; Data computes over explicitly supplied authorized inputs.
 - **Jack Experiment:** investigates empirical uncertainty; Data can supply the calculation or measured result without creating a mandatory experimental stage.
 - **Jack Verify:** can independently evaluate analytical claims against actual evidence; deterministic checks can also be part of Data itself.
-- **Jack Library / Endless Context:** support knowledge discovery and continuity, not guaranteed access to raw datasets or replacement of analytical engines.
+- **[Jack Library](Jack_Library_Whitepaper_v1.0.md) / [Endless Context](Jack_Endless_Context_Whitepaper_v2.0.md):** support knowledge discovery and continuity, not guaranteed access to raw datasets or replacement of analytical engines.
 
 No mandatory chain of tool invocations, additional cognitive receiver, prompt expansion or reasoning requirement is established.
 

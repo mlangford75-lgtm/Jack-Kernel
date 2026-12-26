@@ -19,7 +19,7 @@ Jack Research serves a gap in the **current** information environment. It is dis
 | Capability | Purpose |
 | --- | --- |
 | Ordinary search/fetch | Directly retrieve a result or source through existing available tools. |
-| Jack Library (Disposable Library proposal) | Retrieve already admitted and scoped knowledge or offline reference material. |
+| [Jack Library (The Disposable Library)](Jack_Library_Whitepaper_v1.0.md) | Retrieve already admitted and scoped knowledge or offline reference material. |
 | Jack Research | Investigate a question across authorized sources and return attributable findings. |
 | Endless Context | Retrieve authenticated historical task/conversation evidence within its authorized scope. |
 
@@ -63,7 +63,7 @@ The original task and answer remain owned by the calling stage. Task-scope verif
 
 ## 7. Relationship to Jack Library and prevention
 
-Research can identify a version-qualified technical procedure or verified fact useful for future tasks. It does not write that fact into permanent library knowledge during inference. Report the actual source, applicability, incompatibilities and evidence so it can be proposed under the Disposable Library offline curation contract. Failure-derived procedures need a passing mutated task judged by an independent oracle; consequential discoveries from successful work need independent correctness and applicability/usefulness evidence. Production admission remains owner-governed. A stale finding is not permanent truth.
+Research can identify a version-qualified technical procedure or verified fact useful for future tasks. It does not write that fact into permanent library knowledge during inference. Report the actual source, applicability, incompatibilities and evidence so it can be proposed under the [Jack Library offline curation contract](Jack_Library_Whitepaper_v1.0.md). Failure-derived procedures need a passing mutated task judged by an independent oracle; consequential discoveries from successful work need independent correctness and applicability/usefulness evidence. Production admission remains owner-governed. A stale finding is not permanent truth.
 
 Research can prevent mistakes by making decisive information available before a model commits to work; ACG and Debugger remain responsible for their existing operational recovery and diagnosis roles. Do not use research to hide actual kernel/harness defects or trigger unnecessary live investigations when a model is performing correctly.
 

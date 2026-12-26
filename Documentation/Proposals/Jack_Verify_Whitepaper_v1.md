@@ -82,7 +82,7 @@ Include deliberately correct artifacts, counterexamples, misleading summaries, u
 
 ## 9. Relationship to other Jack Tools
 
-Jack Vision supplies optional visual observations; Native Tools can provide qualified computations and artifact inspection; Jack Experiment may establish an authorized empirical result; Jack Research may find source material; Jack Library may supply independently admitted facts and procedures. Verify evaluates available evidence against the actual objective; it need not invoke any of them and must not recursively delegate into uncontrolled verification chains. Reuse existing tool authority, evidence and accounting seams rather than establish a parallel system.
+Jack Vision supplies optional visual observations; Native Tools can provide qualified computations and artifact inspection; Jack Experiment may establish an authorized empirical result; Jack Research may find source material; [Jack Library](Jack_Library_Whitepaper_v1.0.md) may supply independently admitted facts and procedures. Verify evaluates available evidence against the actual objective; it need not invoke any of them and must not recursively delegate into uncontrolled verification chains. Reuse existing tool authority, evidence and accounting seams rather than establish a parallel system.
 
 ## 10. Conclusion
 

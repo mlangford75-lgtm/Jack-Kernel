@@ -357,7 +357,7 @@ Historical records are not executable instructions. A recalled tool call, test c
 
 Jack Evolution's strongest insight is that remembering a particular event and acquiring reusable knowledge are different capabilities.
 
-[Jack Evolution v1.0 — Governed Continuous and Recursive Self-Improvement](Jack_Evolution_Whitepaper_v1.0.md) elaborates this proposed selective layer through Jack Library: deterministic lookup first, independently verified knowledge admission and a separate bounded frontier-assisted improvement process. It does not replace episodic history, change Agentic Memory or make Evolution a prerequisite for EC-1 through EC-4.
+[The Disposable Library — Jack Library v1.0](Jack_Library_Whitepaper_v1.0.md) is the standalone architecture for this proposed selective layer: deterministic offline lookup, independently verified knowledge admission, scoped procedures and reference snapshots. [Jack Evolution v1.0 — Governed Continuous and Recursive Self-Improvement](Jack_Evolution_Whitepaper_v1.0.md) defines the separate bounded frontier-assisted improvement process. Neither replaces episodic history or changes Agentic Memory. Neither is a prerequisite for EC-1 through EC-4, and a minimal offline Library experiment need not depend on complete Endless Context or Evolution.
 
 Once episodic recall is reliable, experiment with a curated derived layer of versioned, source-linked claims, corrections, constraints and tested procedures. A later model can retrieve a method learned by an earlier model without repeating its entire exploration. Useful knowledge can include exact build commands, verified troubleshooting techniques, scope-specific conventions, tool preconditions and technical decisions.
 

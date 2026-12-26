@@ -134,7 +134,7 @@ The semantic problem and accepted evidence should remain usable across interchan
 - **Jack Data:** can supply authorized input tables, measurements and coefficients. It is not necessary for a self-contained mathematical problem.
 - **Jack Experiment:** compares empirical alternatives; optimization addresses a declared mathematical problem, not all possible real-world alternatives.
 - **Jack Verify:** can independently assess results and alignment with the user's request. A separate model pass is not required to recompute a linear constraint.
-- **Jack Vision / Research / Library:** may supply relevant observations when already authorized, not hidden requirements for every solve.
+- **Jack Vision / Research / [Library](Jack_Library_Whitepaper_v1.0.md):** may supply relevant observations when already authorized, not hidden requirements for every solve.
 
 Each tool remains independently selectable. No automatic chaining, mandatory tool use, prompt expansion, new agent or change in Omni obligations follows from these relationships.
 
