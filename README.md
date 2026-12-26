@@ -18,6 +18,21 @@ Probabilistic cognition may propose, but deterministic software must dispose.
 
 [Current Architecture and Technical Facts](FACTS.md) · [AI discovery index](llms.txt) · [Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
 
+## Future architecture and research whitepapers
+
+**Jack's long-term research direction is a model-independent inference kernel for local and frontier AI:** adaptable cognitive effort, persistent task continuity, distributed intelligence, governed specialized resources, and deterministic operational resilience. These complementary proposals extend the [Kernel Responsibility Principle](JACK_BUILDING_PHILOSOPHY.md#62-kernel-responsibility-principle): models provide cognition; reliable software maintains the infrastructure that makes cognition useful.
+
+[**Read the complete Future Architecture and Research Whitepapers index**](Documentation/Proposals/README.md). The following are proposed future upgrades, not released capabilities or Version 1 requirements.
+
+- **Distributed intelligence and multi-model coordination:** [Jack Orchestration](Documentation/Proposals/Jack_Orchestration_Whitepaper_v1.1.md) — external coordination of independently governed runtimes and adaptive cognitive effort.
+- **Persistent AI memory and long-running context:** [Endless Context](Documentation/Proposals/Jack_Endless_Context_Whitepaper_v2.0.md) and [Endless Context Backup (EC-0)](Documentation/Proposals/Jack_Endless_Context_Backup_Whitepaper_v1.1.md) — selective historical retrieval and governed fallback compaction.
+- **Universal capability integration:** [Jack Native Tools](Documentation/Proposals/Jack_Native_Tools_Whitepaper_v1.0.md) — qualified deterministic computational and media resources.
+- **Specialized cognitive resources:** [Jack Vision](Documentation/Proposals/Jack_Vision_Whitepaper_v1.0.md), [Jack Verify](Documentation/Proposals/Jack_Verify_Whitepaper_v1.md), [Jack Research](Documentation/Proposals/Jack_Research_Whitepaper_v1.md), [Jack Experiment](Documentation/Proposals/Jack_Experiment_Whitepaper_v1.md) — visual interpretation, independent verification, investigation and empirical work.
+- **Deterministic computational resources:** [Jack Data](Documentation/Proposals/Jack_Data_Whitepaper_v1.md) and [Jack Optimize](Documentation/Proposals/Jack_Optimize_Whitepaper_v1.md) — data analysis and constraint solving.
+- **Operational resilience:** [Jack Recycle Bin](Documentation/Proposals/Jack_Recycle_Bin_Whitepaper_v1.3.md) — transparent, recoverable file operations at supported boundaries.
+
+Related deferred designs: [Jack Organizer](Documentation/Jack_Kernel_Organizer_Whitepaper_v1.0.md) (non-destructive filesystem organization) and [Environmental Cognitive Engineering](Documentation/Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md) (task-relevant environments and on-demand tool documentation). See the [current technical facts](FACTS.md), [active Version 1 roadmap](Documentation/Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md) and [qualification evidence](QUALIFICATION.md) for present implementation and release status.
+
 ## Architecture
 
 ![Jack Kernel architecture](assets/architecture.svg)

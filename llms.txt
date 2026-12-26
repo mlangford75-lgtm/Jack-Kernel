@@ -16,6 +16,30 @@ Jack is model-independent by design. Native execution control is limited to veri
 
 Development source and published packages have distinct qualification states. Historical descriptions are not current feature claims.
 
+## Future architecture and research whitepapers
+
+Jack's future architecture concerns distributed AI intelligence and multi-model orchestration, persistent AI memory and virtual context, independent specialized cognitive resources, governed deterministic computation and recoverable agent operations. These are research proposals, not implemented-feature or Version 1 acceptance claims. Read the [Kernel Responsibility Principle](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/JACK_BUILDING_PHILOSOPHY.md#62-kernel-responsibility-principle) and the complete [Future Architecture and Research Whitepapers index](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/README.md).
+
+- [Jack Orchestration — Distributed intelligence and multi-model orchestration](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Orchestration_Whitepaper_v1.1.md): External coordination of independently governed runtimes; adaptive allocation of effort, scope and cognitive resources; proposed authorized cross-instance handoffs.
+- [Endless Context — Persistent AI memory and virtual context](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Endless_Context_Whitepaper_v2.0.md): Persistent authorized history, deterministic indexing and selective retrieval into finite physical context.
+- [Endless Context Backup (EC-0) — Long-running task continuity](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Endless_Context_Backup_Whitepaper_v1.1.md): Governed session-history compaction when full Endless Context is unavailable; preserves qualified rolling Coder continuation and permits compatible thinking-off compaction.
+- [Jack Native Tools — Universal capability integration](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Native_Tools_Whitepaper_v1.0.md): Qualified, governed capability providers and compact typed evidence; distinct from arbitrary native harness execution.
+- [Jack Vision — Visual reasoning](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Vision_Whitepaper_v1.0.md): Optional reasoning-controlled visual inspection.
+- [Jack Verify — Independent verification](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Verify_Whitepaper_v1.md): Independent correctness and task-alignment checking, deterministic checks first.
+- [Jack Research — Source-grounded investigation](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Research_Whitepaper_v1.md): Scoped research, source-linked findings and on-demand cognitive effort.
+- [Jack Experiment — Empirical investigation](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Experiment_Whitepaper_v1.md): Bounded experiments with authorized providers and observed evidence.
+- [Jack Data — Data analysis](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Data_Whitepaper_v1.md): Qualified computation for tabular analysis, statistics and forecasting.
+- [Jack Optimize — Constraint solving](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Optimize_Whitepaper_v1.md): Qualified optimization providers, feasibility checks and truthful solver status.
+- [Jack Recycle Bin — File recovery and agent resilience](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Proposals/Jack_Recycle_Bin_Whitepaper_v1.3.md): Optional pre-execution shadow recovery for supported destructive file operations.
+
+Related deferred designs (outside the proposal directory):
+- [Jack Organizer](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Jack_Kernel_Organizer_Whitepaper_v1.0.md): Proposed non-destructive filesystem organization.
+- [Environmental Cognitive Engineering v1.1](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md): Deferred task environments, capability maps and on-demand guidance.
+
+## Reading and source freshness
+
+Use the current [Main branch](https://github.com/mlangford75-lgtm/Jack-Kernel/tree/main) and record the exact commit reviewed. If using a local clone, fetch origin/main and read that ref rather than an old checkout; if fetching is unavailable, disclose the snapshot date or commit. Read the proposal papers themselves for a long-term architecture review; historical Omni versions are not substitutes. For current runtime, published release and qualification claims, use the current technical references below. For the active finish line, use the [Version 1 roadmap](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/Documentation/Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md) and governing program.
+
 ## Current technical references
 
 - [Qualification and engineering evidence](https://github.com/mlangford75-lgtm/Jack-Kernel/blob/main/QUALIFICATION.md): Pinned tests, workflows, scoped live results and limitations.

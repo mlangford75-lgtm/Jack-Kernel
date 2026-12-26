@@ -6,6 +6,19 @@ All paths are relative to the repository root. Symbols are verified against the 
 
 ---
 
+## Future architecture and research navigation
+
+For long-term research rather than current implementation, start with the [Future Architecture and Research Whitepapers index](Documentation/Proposals/README.md). All entries below are proposed future upgrades; source and test navigation elsewhere in this map describes current or experimental implementation separately.
+
+- **Distributed intelligence and multi-model coordination:** [Jack Orchestration](Documentation/Proposals/Jack_Orchestration_Whitepaper_v1.1.md) — external coordination of independently governed runtimes and adaptive cognitive effort.
+- **Persistent AI memory and long-running context:** [Endless Context](Documentation/Proposals/Jack_Endless_Context_Whitepaper_v2.0.md) and [Endless Context Backup (EC-0)](Documentation/Proposals/Jack_Endless_Context_Backup_Whitepaper_v1.1.md) — selective historical retrieval and governed fallback compaction.
+- **Universal capability integration:** [Jack Native Tools](Documentation/Proposals/Jack_Native_Tools_Whitepaper_v1.0.md) — qualified deterministic computational and media resources.
+- **Specialized cognitive resources:** [Jack Vision](Documentation/Proposals/Jack_Vision_Whitepaper_v1.0.md), [Jack Verify](Documentation/Proposals/Jack_Verify_Whitepaper_v1.md), [Jack Research](Documentation/Proposals/Jack_Research_Whitepaper_v1.md), [Jack Experiment](Documentation/Proposals/Jack_Experiment_Whitepaper_v1.md) — visual interpretation, independent verification, investigation and empirical work.
+- **Deterministic computational resources:** [Jack Data](Documentation/Proposals/Jack_Data_Whitepaper_v1.md) and [Jack Optimize](Documentation/Proposals/Jack_Optimize_Whitepaper_v1.md) — data analysis and constraint solving.
+- **Operational resilience:** [Jack Recycle Bin](Documentation/Proposals/Jack_Recycle_Bin_Whitepaper_v1.3.md) — transparent, recoverable file operations at supported boundaries.
+
+Related deferred designs: [Organizer](Documentation/Jack_Kernel_Organizer_Whitepaper_v1.0.md) and [Environmental Cognitive Engineering v1.1](Documentation/Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md). The current [Orchestration Gateway v2](Documentation/Orchestration/ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md) is a separate existing control-plane contract, not the proposed distributed architecture.
+
 ## Agentic Memory
 
 - **Primary implementation:**

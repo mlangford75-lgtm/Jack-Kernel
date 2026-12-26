@@ -13,6 +13,12 @@ Start here before changing Jack Kernel. Keep context focused: read only the gove
 
 Historical documents under [Documentation/Historical-Build-Record/](Documentation/Historical-Build-Record/) are not active build instructions. Superseded whitepapers are not independently governing, except where their requirements are explicitly retained or incorporated by the active governing documents.
 
+## Architecture review and repository freshness
+
+For an external research review of Jack's long-term direction, start with the [Future Architecture and Research Whitepapers](Documentation/Proposals/README.md), the related deferred design links in that index, and [Building Philosophy §6.2](JACK_BUILDING_PHILOSOPHY.md#62-kernel-responsibility-principle). Read the individual relevant papers, not only their titles or historical Omni revisions. For current implementation and qualification, use [FACTS.md](FACTS.md), [QUALIFICATION.md](QUALIFICATION.md) and the governing entry points above. These are separate questions; proposals do not authorize implementation or release changes.
+
+When reviewing the current project, verify the current origin/main revision (for a clone, fetch and read origin/main without overwriting local changes), record its exact commit, and disclose if a cached snapshot or incomplete review is all that is available. Do not treat a missing file in an old checkout as proof of absence from the current repository.
+
 ## Permanent Engineering Rules
 
 - **Preserve working behavior:** Do not rewrite implemented behavior merely because qualification is open. Repair evidenced material defects or missing approved behavior, reuse existing infrastructure, and stop when the requirement has a defensible disposition.

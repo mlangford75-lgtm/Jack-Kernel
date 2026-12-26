@@ -16,6 +16,17 @@ Its security architecture is complementary by design. Jack governs mediated mode
 
 Probabilistic cognition may propose, but deterministic software must dispose.
 
+## Implementation, development and future architecture
+
+| Lifecycle | Source of record |
+| --- | --- |
+| Published package and Main development capabilities | [Release status](Documentation/RELEASE_STATUS.md), this document and [qualification evidence](QUALIFICATION.md); implementation does not imply completed qualification. |
+| Active Version 1 obligations | [Governing Build Documents](Documentation/Governing-Build-Documents/README.md) and [Version 1 roadmap](Documentation/Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md). |
+| Proposed future research and upgrades | [Future Architecture and Research Whitepapers](Documentation/Proposals/README.md). Distributed multi-runtime cognition, persistent AI memory and virtual context, governed compaction, universal capability integration, specialized cognitive and computational resources, and filesystem recoverability are future designs. The existing optional supervisor-to-Pi Gateway v2 is distinct from proposed distributed orchestration extensions. |
+| Related deferred designs | [Organizer](Documentation/Jack_Kernel_Organizer_Whitepaper_v1.0.md) and [Environmental Cognitive Engineering](Documentation/Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md). Neither is authorized for immediate production implementation by publication. |
+
+Future papers do not create new Version 1 release obligations. Read their status and capability constraints individually; do not infer implementation or measured benefits from a proposed design. Record the exact current Main commit for reviews and disclose stale or unavailable sources.
+
 ## Architectural ownership
 
 The model provides cognition; the harness provides interaction and native execution; Jack provides deterministic control over mediated requests, cognitive stages, context, evidence, represented tool release and commit authority. Jack is model-independent by design. Shared deterministic services reduce reliance on probabilistic cognition for operational infrastructure without requiring each harness to implement those services independently. Harness approvals and sandboxing remain harness-owned where supported; OS permissions and process isolation remain independently enforced. OpenAI-compatible HTTP is an integration mechanism, not the entirety of the architecture. Jack is not an operating-system kernel or a universal OS sandbox. Native executor control is limited to verified integration boundaries. See [runtime architecture](Documentation/CURRENT_RUNTIME_ARCHITECTURE.md) and [security status](CURRENT_SECURITY_STATUS.md).

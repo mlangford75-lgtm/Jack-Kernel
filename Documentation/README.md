@@ -2,6 +2,10 @@
 
 The central technical reference. Start with the [project overview](../README.md) or [quick start](../GETTING_STARTED.md). Main, published packages and experimental development have distinct qualification states.
 
+## Future architecture and research whitepapers
+
+[**Future Architecture and Research Whitepapers**](Proposals/README.md) is the dedicated entry point for Jack's long-term research: distributed cognition, persistent AI memory and virtual context, specialized cognitive resources, deterministic computation and recovery. It also links to the related deferred Organizer and Environmental Cognitive Engineering designs. These do not expand current Version 1 scope.
+
 ## Engineering governance
 
 [Jack Building Philosophy](../JACK_BUILDING_PHILOSOPHY.md) is the permanent engineering charter. [Governing Build Documents](Governing-Build-Documents/README.md) contains the active governing plans; completed programs are archived without retiring the charter.

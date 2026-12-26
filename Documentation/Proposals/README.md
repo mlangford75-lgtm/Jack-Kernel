@@ -1,6 +1,23 @@
-# Jack future upgrades — proposals and experimental whitepapers
+# Jack future architecture — research whitepapers and proposed upgrades
 
 This directory preserves proposed capabilities for engineering investigation and community review. A proposal is not a governing build document, a production release commitment, or authorization to expand the mandatory Omni program. The permanent [Jack Building Philosophy](../../JACK_BUILDING_PHILOSOPHY.md) and active [Omni Whitepaper](../Governing-Build-Documents/README.md) remain the governing authorities.
+
+## Architectural direction
+
+Jack is an independent inference kernel for local and frontier models, providing shared deterministic services between AI applications or agent harnesses and inference backends. The [Kernel Responsibility Principle](../../JACK_BUILDING_PHILOSOPHY.md#62-kernel-responsibility-principle) separates probabilistic cognition from operational infrastructure. These future papers explore complementary ways of extending that architecture; they are not a mandatory pipeline or a collection of features already implemented.
+
+| Research area | Complementary future capabilities |
+| --- | --- |
+| Distributed intelligence and adaptive cognitive effort | Orchestration: external coordination of independently governed runtimes and model-independent cognitive resources. |
+| Persistent AI memory and virtual context | Endless Context: authorized historical retrieval into finite context. EC-0: governed fallback compaction to maintain long-running task continuity where full retrieval is unavailable. |
+| Universal capability integration | Native Tools: a qualified capability surface for specialized providers without replacing the harness's native execution responsibilities. |
+| Specialized cognitive resources | Vision, Verify, Research and Experiment: visual interpretation, independent checking, source-grounded investigation and bounded empirical work. |
+| Deterministic computation | Data and Optimize: typed computational resources for analytics and constraint solving. |
+| Operational resilience | Recycle Bin: proposed transparent file recovery at supported operations. |
+
+The shared foundation is scoped authority, authenticated evidence and task continuity, role separation, actual receiving-context validation and recoverable work. Capabilities should be independently usable where qualified; no universal implementation or automatic dependency across all proposals is assumed. The existing optional [Orchestration Gateway v2](../Orchestration/ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md) is distinct from the future distributed orchestration paper.
+
+## Whitepapers in this directory
 
 | Proposal | Status |
 | --- | --- |
@@ -15,6 +32,13 @@ This directory preserves proposed capabilities for engineering investigation and
 | [Jack Optimize Whitepaper Version 1](Jack_Optimize_Whitepaper_v1.md) | Proposed optional constraint solving and optimization; independently checked feasibility and truthful solver status |
 | [Jack Recycle Bin Whitepaper v1.3 — Transparent Pre-Execution Shadow Recovery](Jack_Recycle_Bin_Whitepaper_v1.3.md) | Owner-directed post-Version 1 future upgrade candidate; optional recovery of deleted and overwritten files, feasibility and implementation approval pending; no Omni release obligation |
 | [Jack Orchestration Whitepaper v1.1 — Distributed Cognition, Deterministic Governance](Jack_Orchestration_Whitepaper_v1.1.md) | Post-Version 1 proposal for external coordination of independently governed runtimes; builds on existing optional Gateway v2, with future qualified cross-instance handoffs and adaptive cognitive resource selection |
+
+## Related deferred architecture outside this directory
+
+- [Jack Organizer Whitepaper v1.0](../Jack_Kernel_Organizer_Whitepaper_v1.0.md) — proposed non-destructive filesystem organization; implementation and qualification outstanding.
+- [Environmental Cognitive Engineering Whitepaper v1.1](../Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md) — deferred task environments, capability discovery and on-demand documentation; not an active Version 1 requirement.
+
+For the current runtime and release status, see [Technical Facts](../../FACTS.md), [Qualification](../../QUALIFICATION.md) and the [Version 1 roadmap](../Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md). When reviewing future architecture, verify the current Main commit and read the relevant whitepapers in full; disclose stale snapshots or partial coverage.
 
 **Future exploratory experiment:** [Endless Context §17.1 — stable turn identity and retired Agentic Memory retrieval](Jack_Endless_Context_Whitepaper_v2.0.md#171-exploratory-experiment--retrieve-retired-agentic-memory-through-stable-turn-identity). Prefer a Jack-owned deterministic baseline, with optional semantic discovery and AnythingLLM only as a comparison. No current release requirement or dependency is created.
 
