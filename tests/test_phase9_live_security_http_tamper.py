@@ -35,7 +35,8 @@ signals = Path(os.environ["JACK_PHASE9B_TEST_SIGNALS"])
 
 # Install a single synthetic, already released safe tool call before the
 # server starts. No production hook or post-seal mutation creates authority.
-arguments = {"path": "D:/Projects/Jack/safe.txt"}
+workspace = Path(json.loads(os.environ["JACK_PATH_POLICY_JSON"])["workspace_root"])
+arguments = {"path": str(workspace / "safe.txt")}
 call = {"id": "qualified-safe-read", "type": "function", "function": {
     "name": "read", "arguments": json.dumps(arguments)}}
 pending = jk.PendingToolResume(
@@ -144,7 +145,7 @@ def test_live_secure_http_detects_post_start_model_and_shared_auth_tamper(tmp_pa
         "JACK_RUNTIME_REGISTRY_DIR": str(tmp_path / "registry"),
         "JACK_AUTHORITY_LEDGER_DIR": str(tmp_path / "ledger"),
         "JACK_CONTEXT_MONITOR": "0",
-        "JACK_PATH_POLICY_JSON": '{"version":1,"workspace_root":"D:/Projects/Jack","never_paths":[]}',
+        "JACK_PATH_POLICY_JSON": json.dumps({"version": 1, "workspace_root": str(tmp_path / "workspace"), "never_paths": []}),
         "JACK_FORENSIC_ARCHIVE_MODE": "off",
         "JACK_BACKEND_PROFILE": "lmstudio",
         "JACK_BACKEND_MODEL": "test-model",
@@ -191,9 +192,9 @@ def test_live_secure_http_detects_post_start_model_and_shared_auth_tamper(tmp_pa
                 "protocol_version": 1,
                 "runtime_id": "phase9b-live-tamper", "lane_id": "phase9b-live-tamper",
                 "tool_call_id": "qualified-safe-read", "tool_name": "read",
-                "arguments": {"path": "D:/Projects/Jack/safe.txt"},
-                "executor_cwd": "D:/Projects/Jack", "executor_platform": "win32",
-                "command_dialect": "powershell",
+                "arguments": {"path": str(tmp_path / "workspace" / "safe.txt")},
+                "executor_cwd": str(tmp_path / "workspace"), "executor_platform": sys.platform,
+                "command_dialect": "powershell" if os.name == "nt" else "bash",
             }
             code, response = _http(base, "/jack/security/path-admission", post=True, payload=payload)
             assert code == 200 and json.loads(response)["outcome"] == "ALLOW", (code, response)

@@ -1129,10 +1129,18 @@ async def _stream(
 ) -> AsyncIterator[bytes]:
     catalog_token = _RESPONSE_TOOL_KINDS.set(kinds)
     try:
+        sequence_number = 0
+
+        def emit(kind: str, data: Dict[str, Any]) -> bytes:
+            nonlocal sequence_number
+            frame = _sse(kind, {**data, "sequence_number": sequence_number})
+            sequence_number += 1
+            return frame
+
         rid, created = f"resp_jack_{uuid.uuid4().hex}", int(time.time())
         stub = {"id": rid, "object": "response", "created_at": created, "status": "in_progress", "model": jk.CFG.virtual_model, "output": []}
-        yield _sse("response.created", {"response": stub})
-        yield _sse("response.in_progress", {"response": stub})
+        yield emit("response.created", {"response": stub})
+        yield emit("response.in_progress", {"response": stub})
         msg_id, rs_id = f"msg_{uuid.uuid4().hex}", f"rs_{uuid.uuid4().hex}"
         visible: List[str] = []; reasoning: List[str] = []; tool_acc: Dict[int, Dict[str, Any]] = {}; usage = None
         msg_index = rs_index = None
@@ -1168,20 +1176,21 @@ async def _stream(
                         if r:
                             if rs_index is None:
                                 rs_index = int(msg_index is not None)
-                                yield _sse("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
-                                yield _sse("response.content_part.added", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "part": {"type": "reasoning_text", "text": ""}})
+                                yield emit("response.output_item.added", {"output_index": rs_index, "item": {"id": rs_id, "type": "reasoning", "summary": [], "content": [], "status": "in_progress"}})
+                                yield emit("response.content_part.added", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "part": {"type": "reasoning_text", "text": ""}})
                             r = str(r); reasoning.append(r)
                             # Native reasoning already cleared for release by
                             # Jack is raw content, not an authored summary.
                             # Project it once, preserving Jack's A1/M ownership.
-                            yield _sse("response.reasoning_text.delta", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "delta": r})
+                            yield emit("response.reasoning_text.delta", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "delta": r})
                         c = delta.get("content")
                         if c:
                             if msg_index is None:
                                 msg_index = int(rs_index is not None)
-                                yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                                yield emit("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                                yield emit("response.content_part.added", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []}})
                             c = str(c); visible.append(c)
-                            yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": c, "logprobs": []})
+                            yield emit("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": c, "logprobs": []})
                         tool_fragments = delta.get("tool_calls") or []
                         for tc in tool_fragments:
                             if not isinstance(tc, dict): continue
@@ -1216,10 +1225,11 @@ async def _stream(
                 else:
                     if msg_index is None:
                         msg_index = int(rs_index is not None)
-                        yield _sse("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                        yield emit("response.output_item.added", {"output_index": msg_index, "item": {"id": msg_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                        yield emit("response.content_part.added", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []}})
                     notice = "\n\n" + notice
                     visible.append(notice)
-                    yield _sse("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
+                    yield emit("response.output_text.delta", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "delta": notice, "logprobs": []})
             elif security is None and any(
                     isinstance(cls, type) and isinstance(exc, cls)
                     for cls in (getattr(jk, "StructuredOutputIncomplete", None),
@@ -1258,7 +1268,7 @@ async def _stream(
                         )
                 failed = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": "failed",
                           "error": {"code": code, "message": message}, "model": jk.CFG.virtual_model, "output": []}
-                yield _sse("response.failed", {"response": failed, "error": failed["error"]}); return
+                yield emit("response.failed", {"response": failed, "error": failed["error"]}); return
 
         status, incomplete, error = _response_terminal(
             None if conflicting_terminal else terminal_reason, bool(tool_acc))
@@ -1273,26 +1283,32 @@ async def _stream(
             text = "".join(reasoning)
             item = {"id": rs_id, "type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": text}], "status": item_status}
             completed_items[rs_index] = item
-            yield _sse("response.reasoning_text.done", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "text": text})
-            yield _sse("response.content_part.done", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "part": {"type": "reasoning_text", "text": text}})
+            yield emit("response.reasoning_text.done", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "text": text})
+            yield emit("response.content_part.done", {"item_id": rs_id, "output_index": rs_index, "content_index": 0, "part": {"type": "reasoning_text", "text": text}})
         if msg_index is not None:
             text = "".join(visible)
             item = {"id": msg_id, "type": "message", "role": "assistant", "status": item_status, "content": [{"type": "output_text", "text": text, "annotations": []}]}
             completed_items[msg_index] = item
+            # SDK stream consumers need a closed text part before the item
+            # and successful response terminal. Do not invite structured
+            # parsing of an incomplete/failed document as a finished answer.
+            if status == "completed":
+                yield emit("response.output_text.done", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "text": text, "logprobs": []})
+            yield emit("response.content_part.done", {"item_id": msg_id, "output_index": msg_index, "content_index": 0, "part": item["content"][0]})
         for oi, item in sorted(completed_items.items()):
             output.append(item)
-            yield _sse("response.output_item.done", {"output_index": oi, "item": item})
+            yield emit("response.output_item.done", {"output_index": oi, "item": item})
         oi = len(output)
         for idx in sorted(tool_acc):
             item = _tool_item(tool_acc[idx], kinds); output.append(item)
-            yield _sse("response.output_item.done", {"output_index": oi, "item": item}); oi += 1
+            yield emit("response.output_item.done", {"output_index": oi, "item": item}); oi += 1
         final = {"id": rid, "object": "response", "created_at": created, "completed_at": int(time.time()), "status": status,
                  "error": error, "incomplete_details": incomplete, "model": jk.CFG.virtual_model, "output": output,
                  "output_text": "".join(visible), "usage": _usage(usage), "metadata": {}}
         payload = {"response": final}
         if error is not None:
             payload["error"] = error
-        yield _sse("response." + status, payload)
+        yield emit("response." + status, payload)
     finally:
         _RESPONSE_TOOL_KINDS.reset(catalog_token)
         if getattr(jk, "AGENTIC_MODE", False):
