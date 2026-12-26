@@ -1264,3 +1264,12 @@ def test_responses_forwards_keepalive_without_dropping_coalesced_events():
     assert [e["sequence_number"] for e in events] == list(range(len(events)))
     assert [e["delta"] for e in events if e["type"] == "response.output_text.delta"] == ["hello"]
     assert events[-1]["type"] == "response.completed"
+
+
+def test_responses_effort_lowering_requires_host_selection():
+    body = {"input": "Inspect", "reasoning": {"effort": "low", "summary": "detailed"}}
+    ordinary, _ = compat._chat_body(body)
+    delegated, _ = compat._chat_body(body, caller_reasoning_effort=True)
+    assert "reasoning_effort" not in ordinary
+    assert delegated == {**ordinary, "reasoning_effort": "low"}
+    assert "reasoning_effort" not in compat._chat_body({"input": "Inspect"}, caller_reasoning_effort=True)[0]

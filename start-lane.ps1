@@ -4,7 +4,7 @@ param(
     [string]$RuntimeId,
 
     [Parameter(Mandatory = $true)]
-    [ValidateSet("off", "medium", "x-high", "deep-reasoning", "deep-research", "Local Agentic (Preserve Thinking)", "agentic", "code-debugging", "code-debugging-deep")]
+    [ValidateSet("native", "off", "medium", "x-high", "deep-reasoning", "deep-research", "Local Agentic (Preserve Thinking)", "agentic", "code-debugging", "code-debugging-deep")]
     [string]$Mode,
 
     [ValidateSet("flash", "balanced", "thorough", "translated", "coder")]

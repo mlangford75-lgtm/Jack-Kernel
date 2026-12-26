@@ -1114,6 +1114,7 @@ _TRANSLATOR_LANGUAGE_ALIASES = {code.lower(): code for code in TRANSLATOR_LANGUA
 _TRANSLATOR_LANGUAGE_ALIASES.update({name.lower(): code for code, name in TRANSLATOR_LANGUAGES.items()})
 
 REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
+    "native": {"label": "Native (Harness)", "mode": "native", "answer": None, "disabled": False},
     "off": {"label": "Off", "mode": "native", "answer": "off", "disabled": False},
     "medium": {"label": "Medium", "mode": "native", "answer": "medium", "disabled": False},
     "high": {"label": "High", "mode": "native", "answer": "high", "disabled": False},
@@ -1217,14 +1218,16 @@ _reasoning_level = _REASONING_LEVEL_ALIASES.get(CFG.reasoning_level, CFG.reasoni
 if _reasoning_level == "low":
     raise RuntimeError("Low reasoning effort is retired. Select Off, Medium, High, or X-High instead.")
 if _reasoning_level not in REASONING_PROFILES:
-    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, high, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep; low, Translator, and One-Shot Max are unavailable")
+    raise RuntimeError("JACK_REASONING_LEVEL must be native, off, medium, high, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep; low, Translator, and One-Shot Max are unavailable")
 if _reasoning_level == "one-shot-max":
     raise RuntimeError("Coder One-Shot Max is retired. Select Coder with Flash, Balanced, or Thorough Architect instead.")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
     raise RuntimeError("JACK_REASONING_LEVEL=" + _reasoning_level + " is disabled (Translator: Coming Soon).")
 ACTIVE_REASONING_PROFILE = REASONING_PROFILES[_reasoning_level]
 NATIVE_MODE = ACTIVE_REASONING_PROFILE["mode"] == "native"
-if NATIVE_MODE and CFG.qwen_control_shape == "openai_standard":
+# Explicit operator delegation of effort only; other Native profiles remain overrides.
+NATIVE_HARNESS_REASONING = NATIVE_MODE and _reasoning_level == "native"
+if NATIVE_MODE and not NATIVE_HARNESS_REASONING and CFG.qwen_control_shape == "openai_standard":
     LOG.warning("Native reasoning selection %s is not transmitted in openai_standard mode; backend thinking defaults apply.", _reasoning_level)
 AGENTIC_MODE = ACTIVE_REASONING_PROFILE["mode"] == "agentic"
 
@@ -7231,6 +7234,7 @@ _JSON_OBJECT_OUTPUT: contextvars.ContextVar[Any] = contextvars.ContextVar(
 # Native stop sequences belong to the current caller request, not the task's
 # inference budget or checkpoint authority. Internal retries share this scope.
 _NATIVE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("jack_native_stop", default=None)
+_NATIVE_EFFORT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("jack_native_effort", default=None)
 
 
 def _native_json_object_compatible() -> bool:
@@ -11816,7 +11820,8 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
     strips system/developer transport messages after their context is captured.
     Jack owns reasoning profiles, native
     thinking, sampling, completion limits, backend/model selection, stage
-    topology, preserve_thinking, and Jack XML behavior.
+    topology, preserve_thinking, and Jack XML behavior. Only the explicitly
+    selected Native (Harness) profile delegates the request-local effort field.
     """
     if not isinstance(request_body, dict):
         raise HTTPException(status_code=400, detail="Request body must be a JSON object")
@@ -11877,8 +11882,14 @@ def sanitize_agent_request(request_body: Dict[str, Any]) -> Dict[str, Any]:
                 (isinstance(stop, list) and stop and all(isinstance(s, str) and s for s in stop))):
             raise HTTPException(status_code=400, detail="stop must be a nonempty string or list of nonempty strings")
         sanitized["stop"] = copy.deepcopy(stop)
+    if NATIVE_HARNESS_REASONING and request_body.get("reasoning_effort") is not None:
+        effort = request_body["reasoning_effort"]
+        if not isinstance(effort, str) or not effort.strip():
+            raise HTTPException(status_code=400, detail="reasoning_effort must be a nonempty string")
+        sanitized["reasoning_effort"] = effort
     ignored = sorted(k for k in request_body if k not in AGENT_REQUEST_ALLOWLIST
-                     and not (NATIVE_MODE and k == "stop"))
+                     and not (NATIVE_MODE and k == "stop")
+                     and not (NATIVE_HARNESS_REASONING and k == "reasoning_effort"))
     cognition = [k for k in ignored if k in AGENT_COGNITION_CONTROL_FIELDS]
     if cognition:
         LOG.info("Ignored calling-agent cognition controls: %s", ", ".join(cognition))
@@ -13356,6 +13367,23 @@ class OpenAICompatibleBackend:
     def _apply_qwen_controls(
         self, payload: Dict[str, Any], profile: StageProfile
     ) -> None:
+        if NATIVE_HARNESS_REASONING and profile.name == "Native answer":
+            # This setting delegates effort, not sampling, budgets, Preserve
+            # Thinking, model selection or security. Do not guess a template
+            # vocabulary or assert that native thinking is on/off.
+            effort = _NATIVE_EFFORT.get()
+            if effort is not None:
+                payload["reasoning_effort"] = effort
+            # Preserve the independent operator setting on existing local
+            # control shapes. Standard-wire and Ollama do not use these flags.
+            if (self.cfg.qwen_control_shape not in {"openai_standard", "ollama_openai"}
+                    and self.cfg.backend_profile != "ollama"):
+                if self.cfg.qwen_control_shape in {"template_kwargs", "hybrid"}:
+                    payload["chat_template_kwargs"] = {"preserve_thinking": bool(self.cfg.preserve_thinking)}
+                if self.cfg.qwen_control_shape in {"top_level", "hybrid"}:
+                    payload["preserve_thinking"] = bool(self.cfg.preserve_thinking)
+            return
+
         # Thinking-disabled stages request the backend's normal thinking-off
         # mode. Never inject a numeric zero reasoning budget: some backends
         # terminate before producing useful output. This is independent of
@@ -20458,6 +20486,7 @@ class JackQwenKernel:
         )
         format_token = _JSON_OBJECT_OUTPUT.set(False)
         native_stop_token = _NATIVE_STOP.set(None)
+        native_effort_token = _NATIVE_EFFORT.set(None)
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -20522,6 +20551,7 @@ class JackQwenKernel:
             finally:
                 _JSON_OBJECT_OUTPUT.reset(format_token)
                 _NATIVE_STOP.reset(native_stop_token)
+                _NATIVE_EFFORT.reset(native_effort_token)
                 _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
@@ -20532,6 +20562,7 @@ class JackQwenKernel:
         request_body = sanitize_agent_request(request_body)
         _JSON_OBJECT_OUTPUT.set(request_body.get("response_format", False))
         _NATIVE_STOP.set(request_body.get("stop") if NATIVE_MODE else None)
+        _NATIVE_EFFORT.set(request_body.get("reasoning_effort") if NATIVE_HARNESS_REASONING else None)
         messages = request_body.get("messages")
         async with self._semaphore, self._request_resume_scope(messages) as admitted:
             await self._activity_update(state="running")
@@ -20613,6 +20644,7 @@ class JackQwenKernel:
         )
         format_token = _JSON_OBJECT_OUTPUT.set(False)
         native_stop_token = _NATIVE_STOP.set(None)
+        native_effort_token = _NATIVE_EFFORT.set(None)
         scope_token = (
             _AGENTIC_DELAY_R2_SCOPE.set({
                 "stage1_frozen": False, "bridge_messages": [], "pending_state": None,
@@ -20694,6 +20726,7 @@ class JackQwenKernel:
             finally:
                 _JSON_OBJECT_OUTPUT.reset(format_token)
                 _NATIVE_STOP.reset(native_stop_token)
+                _NATIVE_EFFORT.reset(native_effort_token)
                 _SEQUENTIAL_TOOL_CALLS.reset(sequential_token)
                 _DYNAMIC_REASONING_TURN.reset(generation_token)
                 _TOOL_RECOVERY_PENDING.reset(pending_recovery_token)
@@ -20719,6 +20752,7 @@ class JackQwenKernel:
         request_body = sanitize_agent_request(request_body)
         _JSON_OBJECT_OUTPUT.set(request_body.get("response_format", False))
         _NATIVE_STOP.set(request_body.get("stop") if NATIVE_MODE else None)
+        _NATIVE_EFFORT.set(request_body.get("reasoning_effort") if NATIVE_HARNESS_REASONING else None)
         response_id = f"chatcmpl-jack-{uuid.uuid4().hex}"
         created = int(time.time())
 
@@ -23420,7 +23454,8 @@ def _runtime_identity_details() -> Dict[str, Any]:
         "authoritative_stage": authoritative_stage,
         "preserve_thinking": bool(CFG.preserve_thinking),
         "native_reasoning_control": (
-            ("not_transmitted" if CFG.qwen_control_shape == "openai_standard" else "requested_not_verified")
+            ("caller_requested_not_verified" if NATIVE_HARNESS_REASONING else
+             "not_transmitted" if CFG.qwen_control_shape == "openai_standard" else "requested_not_verified")
             if NATIVE_MODE else None
         ),
         "stage_controls": stage_controls,
@@ -25593,6 +25628,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print("  6) Coder (Qwen 3.6-4.0)")
     print("  7) Inspector (Read-only)")
     print("  8) Debugger")
+    print("  9) Native (Harness reasoning; backend default if omitted)")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
@@ -25605,7 +25641,7 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-8] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-9] [{current_label}]: ").strip().lower()
     if not choice:
         return
     mapping = {
@@ -25618,7 +25654,8 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         "8": "debugger", "debugger": "debugger", "debug": "debugger", "debugging": "debugger",
         "code-debugging": "code-debugging", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
-    mapping.update({"7": "inspector", "inspector": "inspector"})
+    mapping.update({"7": "inspector", "inspector": "inspector",
+                    "9": "native", "native": "native", "harness": "native"})
     selected = mapping.get(choice)
     if selected is None:
         print("Invalid selection; keeping current reasoning level.")

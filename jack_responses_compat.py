@@ -893,6 +893,7 @@ def _chat_body(
     managed_inspector: bool = False,
     allow_generic_namespaces: bool = True,
     allow_client_tool_search: bool = True,
+    caller_reasoning_effort: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
     tools, kinds = _tools(body.get("tools"), workspace_locked=workspace_locked,
                           managed_inspector=managed_inspector, diagnostics=diagnostics,
@@ -936,6 +937,12 @@ def _chat_body(
     # Kernel admission owns supported-format decisions and executable release.
     if "parallel_tool_calls" in body:
         chat["parallel_tool_calls"] = body["parallel_tool_calls"]
+    # Only a host-selected Native (Harness) session may lower the caller's
+    # effort. Summary/display requests do not acquire inference authority.
+    if caller_reasoning_effort:
+        reasoning = body.get("reasoning")
+        if isinstance(reasoning, dict) and "effort" in reasoning:
+            chat["reasoning_effort"] = reasoning["effort"]
     text_options = body.get("text")
     if isinstance(text_options, dict) and "format" in text_options:
         fmt = text_options["format"]
@@ -1399,6 +1406,7 @@ def register(jk: Any) -> None:
             # The report-only Debugger's existing tool exposure is unchanged.
             allow_generic_namespaces=not bool(getattr(jk, "CODE_DEBUGGING_MODE", False)),
             allow_client_tool_search=bool(getattr(jk, "_responses_client_tool_search_supported", lambda: False)()),
+            caller_reasoning_effort=bool(getattr(jk, "NATIVE_HARNESS_REASONING", False)),
         )
         # Fixed category/count metadata only; no raw request data. Headers
         # are advisory, not evidence of execution or a security denial.
@@ -1412,7 +1420,8 @@ def register(jk: Any) -> None:
                 log("Responses history projection limitations: %s",
                     compatibility_headers["X-Jack-Responses-Limitations"])
         # Reuse the existing public authority filter; Responses parameters cannot
-        # override Jack's model, reasoning, sampling, limits, or stage topology.
+        # override Jack's model, sampling, limits or stage topology; only the
+        # host-selected Native (Harness) mode delegates request-local effort.
         chat = jk.sanitize_agent_request(chat)
         executor_context = jk._phase4_executor_context_from_request(request)
         tas_owner_enforced = (

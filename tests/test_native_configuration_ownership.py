@@ -155,3 +155,88 @@ def test_specialized_agent_remains_unchanged(monkeypatch, tmp_path):
             "messages": [{"role": "user", "content": "Task"}], "stop": "END"})
     finally:
         asyncio.run(backend.close())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_native_harness_effort_reaches_backend_and_does_not_leak(monkeypatch, tmp_path, streamed):
+    import httpx
+    import jack_responses_compat as compat
+
+    monkeypatch.setenv("JACK_PRESERVE_THINKING", "0")
+    k = load(monkeypatch, tmp_path, reasoning_level="native")
+    backend = k.KERNEL.backend
+    async def resolve_model():
+        return "test-model"
+    monkeypatch.setattr(backend, "resolve_model", resolve_model)
+    wires = []
+
+    async def reply(request):
+        if request.url.path.endswith("/chat/completions"):
+            body = json.loads(request.content)
+            wires.append(body)
+            # Model fixture mimics a template that accepts high/low only.
+            if body.get("reasoning_effort", "high") not in {"high", "low"}:
+                return httpx.Response(400, json={"error": {"message": "Unsupported effort"}})
+            if body["stream"]:
+                event = {"id": "test", "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}]}
+                return httpx.Response(200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n")
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]})
+        return httpx.Response(404)
+
+    async def invoke(body):
+        if streamed:
+            return [part async for part in k.KERNEL.stream(body)]
+        return await k.KERNEL.run(body)
+
+    async def run():
+        await backend._client.aclose()
+        backend._client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        try:
+            common = {"messages": [{"role": "user", "content": "Return OK"}], "stream": streamed,
+                      "temperature": 99, "model": "untrusted-other-model",
+                      "chat_template_kwargs": {"enable_thinking": False}, "thinking_budget": 1}
+            # Exercise both direct Chat Completions and the Responses lowering.
+            response_body, _ = compat._chat_body({"input": "Return OK", "stream": streamed,
+                "reasoning": {"effort": "low", "summary": "detailed"}},
+                caller_reasoning_effort=k.NATIVE_HARNESS_REASONING)
+            await asyncio.gather(invoke({**common, "reasoning_effort": "high"}), invoke(response_body))
+            await invoke(common)
+            assert len(wires) == 3
+            assert {wires[0]["reasoning_effort"], wires[1]["reasoning_effort"]} == {"high", "low"}
+            assert "reasoning_effort" not in wires[2]
+            for wire in wires:
+                assert wire["model"] == "test-model"
+                assert wire["temperature"] != 99
+                assert "thinking_budget" not in wire
+                assert "enable_thinking" not in wire
+                assert "enable_thinking" not in wire.get("chat_template_kwargs", {})
+                assert "reasoning_effort" not in wire.get("chat_template_kwargs", {})
+                assert wire["chat_template_kwargs"]["preserve_thinking"] is False
+            assert k._NATIVE_EFFORT.get() is None
+        finally:
+            await backend.close()
+
+    asyncio.run(run())
+
+
+def test_native_harness_effort_only_delegates_the_requested_field(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, reasoning_level="native")
+    body = {"messages": [{"role": "user", "content": "Task"}]}
+    assert k.sanitize_agent_request({**body, "reasoning_effort": "backend-specific-level"})["reasoning_effort"] == "backend-specific-level"
+    assert "reasoning_effort" not in k.sanitize_agent_request({**body, "reasoning_effort": None})
+    for invalid in ("", [], {"effort": "low"}, 3):
+        with pytest.raises(k.HTTPException):
+            k.sanitize_agent_request({**body, "reasoning_effort": invalid})
+    identity = k._runtime_identity_details()
+    assert identity["native_reasoning_control"] == "caller_requested_not_verified"
+    assert identity["stage_controls"]["thesis"]["reasoning_effort"] is None
+
+    # Host-owned Coder and existing explicit Native Off/Medium/High/X-High
+    # remain protected by the same admission/parameter contract.
+    for level in ("off", "medium", "high", "x-high", "Local Agentic (Preserve Thinking)",
+                  "inspector", "code-debugging"):
+        explicit = load(monkeypatch, tmp_path, profile="balanced", reasoning_level=level)
+        assert not explicit.NATIVE_HARNESS_REASONING
+        assert "reasoning_effort" not in explicit.sanitize_agent_request({**body, "reasoning_effort": "low"})
