@@ -308,6 +308,22 @@ Sparse attention, grouped-query attention, RoPE scaling, KV quantization, cache 
 
 Manus's published engineering guidance [R3] supports investigating stable prefixes and external filesystem context, but neither its particular design nor another product's asserted internals are governing requirements. Measure actual prefill, time to first token, cache reuse and throughput. Logical separation of indexing and execution does not prove physical cache isolation.
 
+### 12.1 Three independent capacities and backend evolution
+
+Distinguish three capacities rather than treating advertised context length as the useful lifetime of a task:
+
+| Capacity | Responsibility |
+| --- | --- |
+| Physical context capacity | The inference backend's actual supported resident context and admission limits, including attention, KV cache and any compressed or recurrent state. |
+| Effective cognitive capacity | The model's demonstrated ability to use available information productively, supported by Jack's qualified cognitive architecture, context selection and adaptive reasoning. |
+| Accessible knowledge capacity | Endless Context's authorized, recoverable historical knowledge, bounded by actual retention, storage, retrieval and receiving-context constraints. |
+
+These capacities are related but not interchangeable. A smaller backend memory footprint does not establish exact recall, greater effective cognition or unlimited context. Conversely, accessible knowledge may exceed the physical window without requiring all retained information to be resident simultaneously.
+
+Jack should remain compatible with independently qualified conventional or quantized KV caches, sliding-window attention, recurrent or compressed memory, fast-weight contextual representations and hybrid exact/compressed mechanisms. Admission and continuation must depend on verified receiver capabilities and actual supported limits, not inferred internal state or compression ratios. Backend compression must not replace independently recoverable authorized evidence, task ownership, role separation or accounting. Where compression is insufficient or uncertain, use qualified exact retrieval or conventional fallback at legitimate boundaries; report unavailable evidence honestly.
+
+Future matched experiments may compare actual total GPU memory, concurrency, prefill and latency, delayed exact recall (including initially low-salience facts), task correctness and recovery. [Hybrid CLS-v2](https://github.com/Symbolia-Assurance/hybrid-cls-v2) is an exploratory backend research lead, not a verified Jack integration or performance claim. No particular neural architecture, weight adaptation mechanism, dependency, new subsystem or Version 1 obligation is adopted.
+
 ## 13. User selection and operational experience
 
 Offer an explicit setting, initially Off:

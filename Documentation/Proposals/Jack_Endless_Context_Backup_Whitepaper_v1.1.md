@@ -84,6 +84,8 @@ Let X be the actual loaded physical context of a working receiver, P its complet
 
 The December 17 F1 amendment sets Coder-Coder Flash, Balanced and Thorough's independent default output ceiling at 150% of X, with adaptive reasoning at most 99% of X, subject to qualification. Other profile ceilings and thinking switches remain unchanged. EC-0 does not create a pooled task budget, an additional output allowance or a higher physical context. It does not force rolling behavior on an unqualified receiver.
 
+The [three independent capacities defined in Endless Context §12.1](Jack_Endless_Context_Whitepaper_v2.0.md#121-three-independent-capacities-and-backend-evolution) also govern this fallback design. Backend compression or recurrent state may reduce physical memory costs without establishing effective cognition or recoverable historical knowledge. Use only verified receiving-capability and admission limits; do not derive compaction thresholds from compression ratios or treat opaque backend state as authenticated evidence. Preserve exact authorized evidence and existing continuation/accounting contracts independently. No new fallback trigger, backend dependency or release obligation is introduced.
+
 ### 4.2 Reserve and preparation calculations
 
 For a conventional compaction receiver, define:
