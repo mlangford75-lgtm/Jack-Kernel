@@ -617,10 +617,9 @@ def _find_canary_in_nonstream_result(
         "thinking",
         "tool_calls",
     ):
-        match = _find_canary_in_release_value(
-            canaries,
-            getattr(result, field, None),
-        )
+        value = getattr(result, field, None)
+        match = (_find_canary_in_tool_calls(canaries, value)
+                 if field == "tool_calls" else _find_canary_in_release_value(canaries, value))
 
         if match is not None:
             return match
@@ -1472,9 +1471,9 @@ async def _guarded_stream(
                             # JSON escaping can conceal a literal value from
                             # the serialized-text detector. Match decoded
                             # nested values as the non-stream gate does.
-                            match = _find_canary_in_release_value(canaries, arguments)
+                            match = _find_canary_in_evidence_value(canaries, arguments)
                             if match is not None:
-                                raise StreamingIRQCanaryInterrupt(match)
+                                detection = CanaryDetection(match, 0, 0, False)
                         if detection is None and arguments is not None:
                             argument_text = tool_argument_text(arguments)
                             detector = tool_canary_detectors.get(key)
@@ -1499,6 +1498,43 @@ async def _guarded_stream(
                             break
 
                     if stop_tool_scan:
+                        break
+
+            # Inspect JSON-decoded arguments at the existing normal release
+            # barrier. Replay only the already-buffered wire fragments, with
+            # the same identity and argument merge contract as the executor.
+            if canary_enabled and not detections and not tool_detections:
+                for ordinal, choice in enumerate(choices):
+                    if not isinstance(choice, dict) or choice.get("finish_reason") != "tool_calls":
+                        continue
+                    try:
+                        choice_index = int(choice.get("index", ordinal))
+                    except (TypeError, ValueError):
+                        choice_index = ordinal
+                    delta = choice.get("delta")
+                    current = delta.get("tool_calls") if isinstance(delta, dict) else None
+                    frames = list(pending_tool_frames.get(choice_index, ()))
+                    if isinstance(current, list):
+                        frames.append(current)
+                    identities: Dict[int, Optional[str]] = {}
+                    assembled: Dict[int, Dict[str, Any]] = {}
+                    for calls in frames:
+                        for call in calls:
+                            if not isinstance(call, dict):
+                                continue
+                            fn = call.get("function")
+                            if not isinstance(fn, dict):
+                                fn = {}
+                            index = resolve_tool_fragment_index(identities, call, fragment_count=len(calls))
+                            target = assembled.setdefault(index, {"function": {}})
+                            merge_tool_argument_fragment(target["function"], fn.get("arguments"))
+                    for index, call in assembled.items():
+                        match = _find_canary_in_tool_calls(canaries, [call])
+                        if match is not None:
+                            tool_detections.append((ordinal, index, choice_index, index,
+                                                    CanaryDetection(match, 0, 0, False)))
+                            break
+                    if tool_detections:
                         break
 
             # ------------------------------------------------
@@ -2099,6 +2135,25 @@ def _private_tool_proposal_values(calls: Any) -> List[Any]:
                 except (ValueError, TypeError, RecursionError):
                     pass
     return values
+
+
+def _find_canary_in_tool_calls(canaries: DeterministicCanarySet, calls: Any) -> Optional[CanaryMatch]:
+    """Inspect wire values and decoded argument keys/values, not protocol keys."""
+    match = _find_canary_in_release_value(canaries, calls)
+    if match is not None or not isinstance(calls, list) or canaries.count == 0:
+        return match
+    for call in calls:
+        fn = call.get("function") if isinstance(call, dict) else None
+        args = fn.get("arguments") if isinstance(fn, dict) else None
+        if isinstance(args, dict):
+            match = _find_canary_in_evidence_value(canaries, args)
+            if match is not None:
+                return match
+    for decoded in _private_tool_proposal_values(calls)[1:]:
+        match = _find_canary_in_evidence_value(canaries, decoded)
+        if match is not None:
+            return match
+    return None
 
 
 def _contains_reserved_recovery_marker(value: Any) -> bool:

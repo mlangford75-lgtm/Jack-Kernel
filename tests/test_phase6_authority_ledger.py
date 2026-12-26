@@ -358,3 +358,16 @@ def test_projection_head_degradation_clears_only_after_durable_replacement(tmp_p
         assert active.authority_frozen is False
     finally:
         active.close()
+
+
+def test_out_of_order_projection_loss_preserves_earliest_gap(tmp_path):
+    active = make(tmp_path)
+    active._complete_through_sequence = 3
+    active._mark_projection_lost(4)
+    active._mark_projection_lost(2)
+    status = active.projection_status()
+    assert (status.first_lost_sequence, status.last_lost_sequence) == (2, 4)
+    assert status.complete_through_sequence == 1
+    assert status.lost_projection_count == 2
+    assert not status.projection_complete
+    active.close()

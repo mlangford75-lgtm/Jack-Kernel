@@ -1158,6 +1158,11 @@ async def _stream(
                 )
             async with contextlib.aclosing(source_stream) as owned_stream:
                 async for chunk in owned_stream:
+                    # Preserve Jack's liveness signal without forwarding arbitrary
+                    # comment text or dropping coalesced data events.
+                    text = chunk.decode("utf-8", "replace") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
+                    if any(line.startswith(": jack-keepalive") for line in text.splitlines()):
+                        yield b": jack-keepalive\n\n"
                     for obj in _chat_events(chunk):
                         if not isinstance(obj, dict): continue
                         if isinstance(obj.get("usage"), dict): usage = obj["usage"]

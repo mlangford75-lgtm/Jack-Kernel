@@ -13976,6 +13976,8 @@ class OpenAICompatibleBackend:
                 current_payload = await meter.prepare_request(unencoded_payload, messages)
             response = await post_primary_or_retry(current_payload)
         except Exception as exc:
+            if isinstance(exc, DurableContinuationFenceUnavailable) or terminal_stream_failure(exc):
+                raise
             raise HTTPException(
                 status_code=502,
                 detail=_upstream_diagnostic(f"Backend request failed during {profile.name}: {exc}", safe=f"Backend request failed during {profile.name}"),
@@ -20332,6 +20334,8 @@ class JackQwenKernel:
                         answer = content
                     proposal_withheld = bool(message.get("tool_calls"))
             except Exception as error:
+                if isinstance(error, DurableContinuationFenceUnavailable) or public_security_failure(error) is not None:
+                    raise
                 LOG.warning("Tools-off recovery handoff generation unavailable: %s", type(error).__name__)
             finally:
                 if meter is not None and (reported is not None or not meter.accounting.reconciled):
@@ -20419,6 +20423,8 @@ class JackQwenKernel:
                                         meter.observe("output", str(function.get("arguments") or ""))
                                 # Tool-shaped deltas never leave the kernel.
             except Exception as error:
+                if isinstance(error, DurableContinuationFenceUnavailable) or public_security_failure(error) is not None:
+                    raise
                 LOG.warning("Tools-off streamed recovery handoff unavailable: %s", type(error).__name__)
             finally:
                 if meter is not None and (final_usage is not None or not meter.accounting.reconciled):

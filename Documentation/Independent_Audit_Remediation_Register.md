@@ -645,3 +645,46 @@ checkpoint. A and B are bounded dispositions, not applied patches. C is held
 for evidence; D authorizes no implementation. No runtime, role contracts,
 release status, governing requirement or main branch was changed by this
 documentation update.
+
+### X1 implementation checkpoint — December 26, 2026
+
+The five accepted corrections are implemented on experimental, as one
+candidate based on `fa3cbca68dc461059bbdeb6ea55637717f9c0b5d` (the runtime
+baseline remains `23fdfd3c76b92dbb3d856051b7b6b6a222dbcaf2`).
+This checkpoint supersedes only the implementation status of X1-01–X1-05.
+
+- **X1-01:** loss interval extrema and complete-through frontier corrected
+  under the existing durability lock.
+- **X1-02:** preserve typed terminal failures and the durable fence in the
+  nonstream dispatch catch; optional recovery summaries propagate classified
+  security/integrity failures and durable-fence loss in both transports.
+  Ordinary backend diagnostics and ordinary recovery behavior remain.
+- **X1-03:** release checks reuse the existing decoded-argument inspection,
+  duplicate-key decoding and fragment identity/merge primitives. Check the
+  buffered proposal before release and use the existing Canary settlement
+  and safe-prefix path. No executable argument rewriting.
+- **X1-04:** Inspector metadata tool admission and execution await existing
+  provider refresh, then check the authenticated active binding. Preserve
+  immediate invalidation during refresh and existing failure behavior; do not
+  retain stale metadata authorization.
+- **X1-05:** Responses forwards the fixed Jack keepalive comment without
+  changing event sequence or losing coalesced JSON data.
+
+Local Linux deterministic qualification: 138 passed across the ledger,
+nonstream/streaming Canary, backend retry and Responses suites; 105 passed
+across Phase 7 output/credential policy, universal tool recovery, Responses
+rearm and Phase 10 policy-consumer suites. The expanded backend dispatch
+classification case was also rerun independently. The Pi provider-binding
+Node harness (including metadata refresh concurrency) passed. These runs
+used the available Python 3.12 / pytest 9.2 / FastAPI 0.141.1 / HTTPX 0.28.1
+environment, not the exact pinned release dependency set; one third-party
+pytest deprecation warning. Tests used deterministic fixtures, not a live
+model or stock Pi/Codex session. No Windows, full combined release
+qualification, performance improvement, or promotion is claimed.
+
+X1-06–X1-09 remain open with their previous evidence and narrow conditions.
+Do not infer a resolved restricted-path gap, Inspector authority coverage,
+Agentic Memory defect or checkpoint-settlement qualification from these
+changes. C and D remain deferred/rejected. No changes to role-specific
+prompts, memory distillation, stage layout, context placement, model
+parameters, filesystem authority, integrity cadence or main.

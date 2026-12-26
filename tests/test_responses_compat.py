@@ -1242,3 +1242,25 @@ def test_parallel_accepted_search_reconciles_new_definitions_without_replacing_o
         assert json.dumps(state.tools) == frozen
     finally:
         compat._RESPONSE_TOOL_KINDS.reset(token)
+
+
+def test_responses_forwards_keepalive_without_dropping_coalesced_events():
+    from types import SimpleNamespace
+
+    async def source(_chat):
+        yield b': jack-keepalive\n\ndata: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}\n\n'
+        yield b"data: [DONE]\n\n"
+
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test-model"),
+                         KERNEL=SimpleNamespace(stream=source))
+
+    async def run():
+        return [chunk async for chunk in compat._stream(jk, {}, {})]
+
+    chunks = asyncio.run(run())
+    assert b": jack-keepalive\n\n" in chunks
+    events = [json.loads(line[6:]) for chunk in chunks
+              for line in chunk.decode().splitlines() if line.startswith("data: ")]
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    assert [e["delta"] for e in events if e["type"] == "response.output_text.delta"] == ["hello"]
+    assert events[-1]["type"] == "response.completed"

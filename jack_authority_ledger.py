@@ -595,13 +595,19 @@ class AuthorityLedger:
     def _mark_projection_lost(self, sequence: int) -> None:
         with self._durability_lock:
             self._projection_complete = False
-            if self._first_lost_sequence is None:
-                self._first_lost_sequence = int(sequence)
-                self._complete_through_sequence = min(
-                    self._complete_through_sequence,
-                    max(0, int(sequence) - 1),
-                )
-            self._last_lost_sequence = int(sequence)
+            seq = int(sequence)
+            self._first_lost_sequence = (
+                seq if self._first_lost_sequence is None
+                else min(self._first_lost_sequence, seq)
+            )
+            self._last_lost_sequence = (
+                seq if self._last_lost_sequence is None
+                else max(self._last_lost_sequence, seq)
+            )
+            self._complete_through_sequence = min(
+                self._complete_through_sequence,
+                max(0, self._first_lost_sequence - 1),
+            )
             self._lost_projection_count += 1
 
     def _writer_loop(self) -> None:

@@ -1313,3 +1313,44 @@ def test_chat_client_tool_delivery_compatibility(
             assert not k.KERNEL._pending_tool_resumes
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("kind", ["policy", "unavailable", "credential", "fence"])
+def test_recovery_summary_never_downgrades_owned_failure(monkeypatch, tmp_path, streamed, kind):
+    from jack_policy_integrity import PolicyIntegrityCompromised, PolicyIntegrityUnavailable
+    from jack_credential_guard import ProtectedCredentialInterrupt, CredentialMatch, CredentialClass
+    k = load(monkeypatch, tmp_path, mode="off")
+    failures = {
+        "policy": PolicyIntegrityCompromised(),
+        "unavailable": PolicyIntegrityUnavailable(),
+        "credential": ProtectedCredentialInterrupt(CredentialMatch(
+            "synthetic", CredentialClass.JACK_API, "synthetic", "release")),
+        "fence": k.DurableContinuationFenceUnavailable(),
+    }
+    failure = failures[kind]
+
+    async def fail_chat(*args, **kwargs):
+        raise failure
+
+    async def fail_stream(*args, **kwargs):
+        if False:
+            yield {}
+        raise failure
+
+    async def run():
+        monkeypatch.setattr(k.KERNEL, "_optional_recovery_summary_allowed", lambda _: True)
+        monkeypatch.setattr(k.KERNEL.backend, "chat", fail_chat)
+        monkeypatch.setattr(k.KERNEL.backend, "chat_stream", fail_stream)
+        exc = k.ToolRecoveryExhausted(
+            state=k.ToolRecoveryState(), history=[{"role": "user", "content": "Inspect source"}],
+            stage_key="extended_initial", secondary_system="", usage={})
+        with pytest.raises(type(failure)) as caught:
+            if streamed:
+                async for _ in k.KERNEL._tool_recovery_handoff_stream(exc):
+                    pass
+            else:
+                await k.KERNEL._tool_recovery_handoff_nonstream(exc)
+        assert caught.value is failure
+
+    asyncio.run(run())
