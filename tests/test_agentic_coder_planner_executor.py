@@ -89,7 +89,10 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert wire["chat_template_kwargs"]["enable_thinking"] is (selected != "flash")
                 assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
                 assert "Reasoning effort is set to" not in str(wire["messages"])
-                assert "thinking_budget" not in wire["chat_template_kwargs"]
+                if selected == "flash":
+                    assert wire["chat_template_kwargs"]["thinking_budget"] == 1
+                else:
+                    assert "thinking_budget" not in wire["chat_template_kwargs"]
                 if selected != "thorough":
                     assert wire["messages"][0]["content"].startswith(header + "\n\nYou are Architect")
                     assert k.CODER_PLANNER_THOROUGH_PREFIX not in str(wire["messages"])
@@ -192,7 +195,7 @@ def test_coder_force_preserve_thinking_with_global_setting_disabled(monkeypatch,
                 await backend._client.aclose()
     asyncio.run(run())
 
-def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_path):
+def test_one_token_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_path):
     from dataclasses import replace
 
     for chosen, selected_stages in (
@@ -207,14 +210,14 @@ def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_p
             profile = k.STAGES[key]
             backend._apply_qwen_controls(p, profile)
             if key in selected_stages:
-                assert "thinking_budget_tokens" not in p
-                assert "thinking_budget" not in p.get("chat_template_kwargs", {})
+                assert p["thinking_budget_tokens"] == 1
+                assert p["chat_template_kwargs"]["thinking_budget"] == 1
                 assert p["chat_template_kwargs"]["enable_thinking"] is False
             else:
                 assert "thinking_budget_tokens" not in p
                 assert "thinking_budget" not in p.get("chat_template_kwargs", {})
 
-    # A stage which enables thinking is never assigned a zero budget,
+    # A stage which enables thinking is never assigned a suppression budget,
     # even if its display name is a flash-stage name.
     k = load(monkeypatch, tmp_path, planner="flash")
     p = {"model": "gpt-oss-20b"}
@@ -222,6 +225,24 @@ def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_p
         p, replace(k.STAGES["coder_planner"], thinking=True)
     )
     assert "thinking_budget" not in p["chat_template_kwargs"]
+
+
+def test_reasoning_suppression_does_not_leak_to_other_backends(monkeypatch, tmp_path):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, planner="balanced")
+    profile = k.STAGES["extended_reflection"]
+    for provider, shape in (("custom", "openai_standard"), ("ollama", "ollama_openai"),
+                            ("custom", "template_kwargs")):
+        backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile=provider,
+                                                    qwen_control_shape=shape))
+        try:
+            payload = {"model": "test-model", "max_tokens": 4096}
+            backend._apply_qwen_controls(payload, profile)
+            assert "thinking_budget_tokens" not in payload
+            assert "thinking_budget" not in payload.get("chat_template_kwargs", {})
+            assert payload["max_tokens"] == 4096
+        finally:
+            asyncio.run(backend.close())
 
 
 def test_planner_internal_rejections_cannot_compete_with_user(monkeypatch, tmp_path):
