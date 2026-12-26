@@ -4,7 +4,7 @@ The central technical reference. Start with the [project overview](../README.md)
 
 ## Future architecture and research whitepapers
 
-[**Future Architecture and Research Whitepapers**](Proposals/README.md) is the dedicated entry point for Jack's long-term research: distributed cognition, persistent AI memory and virtual context, specialized cognitive resources, deterministic computation and recovery. It also links to the related deferred Organizer and Environmental Cognitive Engineering designs. These do not expand current Version 1 scope.
+[**Future Architecture and Research Whitepapers**](Proposals/README.md) is the dedicated entry point for Jack's long-term research: distributed cognition, persistent AI memory and virtual context, specialized cognitive resources, deterministic computation and recovery. It includes [Jack Evolution](Proposals/Jack_Evolution_Whitepaper_v1.0.md), a proposed frontier-assisted local-model improvement loop and verified reusable knowledge. It also links to the related deferred Organizer and Environmental Cognitive Engineering designs. These do not expand current Version 1 scope.
 
 ## Engineering governance
 
