@@ -4,6 +4,8 @@ Baseline: 9a6fe53d02c890698724929486365f0803cc775f
 Reviewed branch head before this change: fd53d7bae30d67fbf452f6921815a2e271ceb7e0
 Draft PR: #179. Main is not a target. No item is closed solely on static analysis.
 
+**Latest disposition:** [December 26 X+1 audit closure addendum](#december-26-2026--x1-audit-closure-addendum) records the bounded correction scope, conditional findings and withdrawals. Earlier entries are retained as historical evidence; the addendum controls disposition of the December 26 findings, not the governing release requirements.
+
 | Finding | Disposition at this revision | Required acceptance evidence |
 |---|---|---|
 | M-1 | Core ownership candidate: exact acquired checkpoint, settlement under semaphore, adapters no longer scan messages; outer release-barrier terminal propagation still needs qualification | Exact owner, queued cancellation, terminal retirement, normal recovery, both APIs |
@@ -477,3 +479,169 @@ Main remains unchanged. Security is the goal, not brittleness.
 
 No approval to elevate Responses API caller-instruction authority, change
 verification cadence, retire legacy modes, or merge Main is implied.
+
+
+## December 26, 2026 — X+1 audit closure addendum
+
+**Status:** Documentation-only disposition; implementation and qualification remain open.
+**Audited runtime:** `23fdfd3c76b92dbb3d856051b7b6b6a222dbcaf2`,
+`experimental/responses-raw-reasoning`. Main at the time of recording:
+`012e68543dc6601619827b4886b8b2bac2bdff92`.
+**Source:** Four successive owner-supplied independent runtime audit responses
+(December 26, 2026), reconciled against the audited source and owner instructions.
+The external reviewer had the runtime-only bundle, not the complete governing
+record or an execution environment. Reviewer assertions of reproduction are
+not independent live qualification.
+
+### Authority and finish line
+
+This is a bounded disposition of findings, not a new Omni amendment, feature
+program, release approval, or permission to rewrite working behavior. Follow
+the [permanent Building Philosophy](../JACK_BUILDING_PHILOSOPHY.md),
+[active Omni v1.7](Governing-Build-Documents/Jack_Kernel_Omni_Whitepaper_v1.7.md)
+and [Version 1 roadmap](Governing-Build-Documents/Roadmap_To_Open_Source_Version_1.0.md).
+Existing mandatory obligations, including R13, Dynamic Reasoning, PCA, BCI,
+qualified rolling generation and independent budget controls, remain binding.
+Unsupported backends retain honest conventional fallback; falling back is not
+closure of a required qualification. Do not create new release gates for
+unmeasured opportunities or waive an existing gate through this record.
+
+The owner directs that only consequential corrections and meaningful,
+low-risk improvements proceed. Work on the authorized experimental branch
+first; do not promote, merge or change main without separate owner authority.
+
+### Protected cognitive and operational contracts
+
+Jack's agent design has deliberately been engineered to prevent role collapse.
+Role separation is an invariant, not an incidental implementation detail.
+Protect the actual applicable profile contracts:
+
+- Architect owns its planning role and receives only its qualified capabilities;
+  Coder retains independent judgment, task execution and answer authority.
+  Preserve the authenticated original user task, Architect plan provenance,
+  applicable role-local inputs and exclusions, and working tool separation.
+- Inspector remains read-only/report-only under its approved contract.
+  Debugger retains its dedicated independent pass responsibilities.
+- Agentic Stage 2 distills only its authorized current-turn native reasoning;
+  preserve frozen A1, source isolation, authenticated M/E/A1 relationships
+  and the distinct thinking settings of each stage. No new execution or
+  answer authority, historical reasoning injection, or revival of retired modes.
+- Preserve K8 eligibility and next-turn retirement boundaries, unique evidence,
+  authenticated tool receipts, accepted effects, durable ownership and recovery,
+  model-independent continuity, ACG, native execution semantics and all qualified
+  security and harness boundaries.
+- Do not move, fold differently, merge, simplify or reassign role-specific
+  instructions, system-message placement, context projection, model parameters
+  or stage responsibilities just to reduce code, token use or prefill time.
+  A later experiment must demonstrate a material benefit and protect role
+  isolation, useful cognition, native template compatibility, authority and
+  frozen artifacts on the affected profiles before adoption.
+
+### A — accepted correction scope (open; recheck current implementation first)
+
+These are accepted for narrow implementation on experimental after a focused
+baseline check. Acceptance of scope is not acceptance of the reviewer's
+illustrative patch, proof of live exploitability, or completion.
+
+| ID | Active boundary and evidence | Smallest sufficient correction | Targeted acceptance and risk |
+|---|---|---|---|
+| X1-01 | [jack_authority_ledger.py](../jack_authority_ledger.py), `AuthorityLedger._mark_projection_lost`. Local synthetic out-of-order loss reproduction showed inaccurate range/frontier; source confirms first loss recorded only once and last overwritten. | Maintain minimum first loss, maximum last loss and clamp complete-through to before the earliest loss under the existing lock. Preserve counts, projection semantics and durability. | Later sequence lost before earlier disk failure; correct range, frontier and loss count, no false completeness. Very low risk; first correction. |
+| X1-02 | [jack_kernel.py](../jack_kernel.py), `OpenAICompatibleBackend.chat`, `_tool_recovery_handoff_nonstream`, `_tool_recovery_handoff_stream`. Broad exception handlers source-confirmed; end-to-end downstream consequences require focused reproduction. Relates to existing M-5/M-10 and R13 terminal/durable obligations. | Preserve owned terminal security/integrity and durable-fence classification; use existing typed failure mapping. Keep honest ordinary transport errors and recoverable handoffs. Do not enlarge the exception hierarchy or change cognition. | Inject hard interrupts, policy-integrity loss and stale-fence failure at actual dispatch and recovery boundaries; check buffered/streamed dispositions, accepted evidence, no further unauthorized continuation or stale journal writes. A stream already started cannot retroactively change HTTP status: require the existing terminal SSE contract, not a fabricated 403/503. Low–medium risk. |
+| X1-03 | [jack_evidence_guard.py](../jack_evidence_guard.py), `_find_canary_in_nonstream_result`, `_guarded_stream`. Local synthetic nonstream release-helper test missed escaped argument value. Existing upstream private-recovery screening mitigates some secured paths; no demonstrated full secured-host bypass. | Reuse `_private_tool_proposal_values` and `_find_canary_in_evidence_value` or their equivalent existing semantics; inspect actual JSON-decoded argument values and keys at release, including fragmented arguments, without changing executable argument bytes. Use existing interrupt and settlement path; preserve safe prefix, authorized siblings and credential policy. | Synthetic canaries only; decoded escape/key/value and duplicate-key cases, buffered and fragmented stream, normal/malformed arguments, no leaked tool frames or lost safe prefix. Qualify secured composition and applicable standalone boundary; no claim of a full exploit from helper tests. Medium risk limited to release checks. |
+| X1-04 | [Pi/jack-kernel.ts](../Pi/jack-kernel.ts), `refreshProvider`, Inspector metadata execution and tool-call hook. Source-confirmed refresh window; live incidence not established. Extends historical M-8 only where the active defect persists. | Await the existing in-flight identity refresh on the metadata path, re-check current binding before use; retain invalidation on identity change or verification failure. Do not keep stale authorization live or change provider selection. | Delayed refresh with same identity, identity change, failed refresh, normal read-only metadata and existing recall/tool paths; stock Pi smoke on affected mode. Low–medium risk. |
+| X1-05 | [jack_responses_compat.py](../jack_responses_compat.py), `_stream` / `_chat_events`. Source-confirmed omission of upstream SSE comments; client timeout consequence inferred, not measured. | Forward existing keepalive comments as comments only, without disturbing Responses event order, sequence, reasoning or tool identity; no additional timer or inference. | Mixed/fragmented/coalesced frames and long prefill smoke; no lost data, duplicate terminal events, sequence changes or extra authoritative release. Verify security composition and stock Codex on relevant branch. Low risk; operational improvement, not an independent release gate. |
+
+### B — conditional consequential corrections (open; reproduce first)
+
+| ID | Finding and disposition | Narrow acceptance boundary |
+|---|---|---|
+| X1-06 | [jack_path_policy.py](../jack_path_policy.py), `extract_command_paths`, `authorize_command_tool_call`, `_bash_segment_targets`, `extract_native_patch_targets`. Local synthetic represented-path check admitted a glob beneath explicit NEVER while the literal target hard-interrupted. Correct proven positive restricted targets only. Bare `cd` / `cd -`, anchor expansion and indented patch move destinations are separate hypotheses. | Reuse the existing represented-path policy and verified executor namespace/home/cwd. Check a provable static prefix after qualified anchor resolution, without pretending the remaining dynamic expression is known. Preserve default Windows read distinctions, unlocked ordinary commands and authorized siblings. Verify actual supported patch grammar before broadening parser. Test positive NEVER, soft workspace denial and benign POSIX/Windows/Git Bash/PowerShell patterns, uncertain variables and traversal. No host-home guesses, shell rewriting, arbitrary parser expansion or OS sandbox claim. Medium–high risk if generalized. |
+| X1-07 | [jack_phase9b_enforcement.py](../jack_phase9b_enforcement.py), `_http_authority_scopes`, `_selected_required_routes`, `install`; [jack_kernel.py](../jack_kernel.py), `_jack_inspector_mcp`, `_inspector_local_pending_execute`. Source review identified two Inspector MCP route/reader coverage candidates and an HTTP exception-to-tool-error downgrade. | Verify missing effective route/callable coverage in secured composition, preserve hard interrupts and authority failures through existing public mapping, retain recoverable MCP errors and pending-authority interruption. Confirm pre/post-read security and route/callable tamper behavior, normal read-only Inspector and Coder planning, no arbitrary file read API. Keep current lock scope: do not unlock around disk reads without a separately proven consequential defect and an equivalent ownership protocol. No blanket route registry or new Inspector authority. |
+| X1-08 | [jack_kernel.py](../jack_kernel.py), `_agentic_deduplicate_host_memory_suffix`, `_stream_impl`, `_complete_commit`. Source flags potential memory/wire hash mismatch after redundant suffix removal and streaming/nonstream settlement divergence. No reproduced complete two-turn authentication failure in this record. | Reproduce exact committed-wire mismatch with owned M and frozen A1 across two real request boundaries. Correct only inconsistent canonical formatting or proven failure classification; preserve exact authenticated memory bytes as required. No broad whitespace stripping, unified commit refactor or Stage 2 redesign solely for cleanup. Verify role isolation, streaming/buffered parity, next-turn M/E/A1 and K8 with original evidence. High regression sensitivity. |
+| X1-09 | [jack_kernel.py](../jack_kernel.py), `_request_resume_scope`, `_agentic_phase3g_settle_scope`, `_rearm_pending_tool_resume`. Source suggests premature checkpoint rearm on qualified admission failure and stranding on journal errors. Admission case depends on active qualified controls; no reproduced durable two-boot failure here. | Reproduce each applicable defect under actual ownership and durable settlement. Preserve accepted tool evidence, stale-boot fence and exact-once effects; use the existing continuation protocol. Do not unconditionally rearm in a finally block after ambiguous journal publication. Test valid retry, journal failure and stale ownership separately, plus frozen A1 and no duplicate execution. High regression sensitivity. |
+
+### C — deferred investigations; no new Version 1 release gate
+
+- **Orchestration carry attribution:** [jack_credential_guard.py](../jack_credential_guard.py),
+  `_orchestration_stream_key` / `_orchestration_stream_project`. Shared channel keys could
+  mix held prefixes from different content blocks. Reproduce corruption on a
+  qualified active path before considering a narrow correction. Do not split
+  protection continuity just to improve attribution; prove protection for
+  relevant cross-block, split-fragment, normal completion, abort and replay
+  behavior. Existing orchestration requirements remain binding.
+- **Source-integrity cost (P-1 / W5-02 / Audit 3 §3.2):** Phase 8 and Phase 9B
+  overlap in the active wrapper chain. Local isolated Linux hashing of
+  `jack_kernel.py` had median approximately 2.87 ms; not a full sweep,
+  Windows measurement or live task benchmark. The reviewer's illustrative
+  7→5 and 11→8 sweep counts are call-graph projections, not measured speedups.
+  Preserve current verification timing, executable identity checks and all
+  admission/release boundaries. Synchronous adjacency is not proof of security
+  equivalence (external writers and periodic verification remain possible).
+  Only revisit on material measured cost and independent equivalence evidence.
+- **Coder multi-turn cache (P-2):** [jack_kernel.py](../jack_kernel.py),
+  `_stage_messages_for_profile`, `_coder_project_executor_request`,
+  `_fold_model_facing_system_messages`. Source confirms the current plan can be
+  folded into the leading system message for template compatibility; potential
+  lost prefix reuse is inferred, not measured. Preserve established cognitive
+  separation, role-local instruction placement, user-task binding and the
+  qualified single-system projection. Any later experiment must compare actual
+  prefix reuse, prefill and completed task quality on matched profiles/backends,
+  including weaker models, without changing role authority or enabling role
+  collapse. No optimization authorization or promised speedup.
+- **Managed Windows child teardown:** conditional failure-path concern; no
+  live reproduction recorded. Revisit only with evidenced owned-child leakage
+  and qualified termination ownership. No process killing by name, port or
+  unverified PID.
+- **Other hygiene/performance leads:** loop-shadow allocations, journal index,
+  async-generator closing, Debugger instruction pinning, launcher mode lists and
+  Windows ctypes behavior. No demonstrated consequential active defect here.
+  Revisit only on material evidence; no opportunistic unrelated changes.
+  Credential coverage for future token/template probes must be addressed at
+  the actual qualified adapter boundary within existing Omni obligations,
+  before enabling that interface, not via an optional speculative subsystem.
+
+### D — withdrawn or rejected recommendations
+
+- No BoundaryRegistry, wholesale wrapper restructuring, forced decomposition
+  of `jack_kernel.py`, CLI extraction or new typed hierarchy solely for style.
+- No weakening or skipping source checks, no blanket route completeness
+  framework, no universal shell parser or guessed executor/tool authority.
+- No bare exact-token probe masquerading as the 95% compaction decision.
+  Preserve the receiving-input diagnostic and distinct extended-generation
+  contracts; do not defer mandatory Dynamic Reasoning work to Version 1.1.
+- No K8 allowlist expansion based on guessed Codex tool names, speculative
+  mutator-name heuristics, revival or repair of retired Ultra, Translated,
+  legacy modes or other obsolete profiles solely for the audit.
+- No blanket commit-path refactor, prompt rewrite, altered system-message
+  placement, altered cognitive responsibility or new supervisory inference.
+- Earlier incorrect glob-prefix patches, unmeasured speedup estimates and
+  claims that every proposed patch has negligible risk are not accepted.
+  No historical audit evidence is deleted.
+
+### Bounded implementation and closure
+
+1. Re-read the current authorized candidate and verify that X1-01 through X1-05
+   still apply; reuse previous evidence where equivalent. Implement X1-01,
+   X1-02 and X1-03 first as independent corrections, then X1-04 and X1-05.
+2. Triage X1-06 and X1-07 as security/integrity candidates and X1-08/X1-09 as
+   continuity candidates. A reproduced material defect belongs in existing
+   mandatory closure; if not demonstrated, record the tested limits and
+   disposition without patching on speculation. Do not let optional
+   optimization delay already authorized mandatory work.
+3. For each correction record baseline SHA, root cause, changed behavior,
+   code/test scope, exact qualification result, remaining uncertainty and
+   rollback checkpoint. Preserve normal useful work and independently check
+   protected outcomes. Use existing focused tests and qualification harnesses,
+   synthetic restricted targets and credentials, exact candidate and actual
+   supported stock harnesses as relevant. No test-count target, blanket retest
+   campaign, weakened assertions or fabricated completion.
+4. Existing combined acceptance on a pinned release candidate remains
+   mandatory; separate implementation evidence from live qualification
+   and owner-controlled promotion. Stop the general audit expansion and
+   return to the existing Omni build order once these dispositions are recorded.
+
+**Current completion:** all X1-01–X1-09 entries are open at this documentation
+checkpoint. A and B are bounded dispositions, not applied patches. C is held
+for evidence; D authorizes no implementation. No runtime, role contracts,
+release status, governing requirement or main branch was changed by this
+documentation update.
