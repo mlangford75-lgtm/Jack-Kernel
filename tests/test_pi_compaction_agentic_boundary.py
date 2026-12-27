@@ -179,7 +179,12 @@ def test_k8_real_commit_and_next_turn_boundary(monkeypatch, tmp_path, flash):
     incoming = active + [{"role": "assistant", "content": visible},
                          {"role": "user", "content": "next request"}]
     original = copy.deepcopy(incoming)
-    projected = k.compact_incoming_history(incoming)
+    token = k._CONTEXT_RETIREMENT_COUNTS.set((0, 0))
+    try:
+        projected = k.compact_incoming_history(incoming)
+        assert k._CONTEXT_RETIREMENT_COUNTS.get()[1] == 2  # call + result
+    finally:
+        k._CONTEXT_RETIREMENT_COUNTS.reset(token)
     assert incoming == original
     assert not any(m.get("role") == "tool" for m in projected)
     if flash:

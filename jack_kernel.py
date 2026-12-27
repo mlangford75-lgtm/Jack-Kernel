@@ -9436,6 +9436,7 @@ def _coder_retire_planner_reasoning(history: List[Dict[str, Any]]) -> int:
             if isinstance(value, str):
                 retired += len(value)
     LOG.info("Coder Architect R1 retired after specification capture: chars=%d", retired)
+    _observe_context_retirement(reasoning_chars=retired)
     return retired
 
 
@@ -11503,6 +11504,10 @@ def _compact_agentic_completed_capsules(
         max(0, retained_tool_messages - final_tool_messages),
         pruned_reasoning_chars,
     )
+    _observe_context_retirement(
+        reasoning_chars=pruned_reasoning_chars,
+        tool_messages=max(0, retained_tool_messages - final_tool_messages),
+    )
     if AGENTIC_CONTEXT_ACCOUNTING_ENABLED:
         LOG.info(
             "Agentic context projection: authenticated_pairs=%d safe_unprojected_messages=%d opaque_unattributable_messages=%d; retained_users=%d committed_capsules=%d",
@@ -11738,6 +11743,7 @@ def compact_incoming_history(messages: List[Dict[str, Any]], *,
             removed_xml_snapshots,
             1 if (SELF_ADVERSARIAL_MODE and latest_xml is not None) else 0,
         )
+    _observe_context_retirement(reasoning_chars=removed_reasoning_chars)
     return compact
 
 
@@ -12315,6 +12321,26 @@ def _observe_projected_tool_inventory(profile, tools, payload):
 
 
 
+# Numeric-only observation of committed projection operations. This state is
+# request-local and immutable; it is never part of a model payload or authority.
+_CONTEXT_RETIREMENT_COUNTS: contextvars.ContextVar[Optional[Tuple[int, int]]] = (
+    contextvars.ContextVar("jack_context_retirement_counts", default=None)
+)
+
+
+def _observe_context_retirement(*, reasoning_chars: int = 0, tool_messages: int = 0) -> None:
+    """Observe existing retirement counts, without scanning or changing history."""
+    try:
+        current = _CONTEXT_RETIREMENT_COUNTS.get()
+        if current is not None:
+            _CONTEXT_RETIREMENT_COUNTS.set((
+                current[0] + reasoning_chars, current[1] + tool_messages,
+            ))
+    except Exception:
+        # Observability cannot affect the existing retirement disposition.
+        pass
+
+
 def _context_count(value: Any) -> Optional[int]:
     return value if type(value) is int and value >= 0 else None
 
@@ -12401,9 +12427,12 @@ class OpenAICompatibleBackend:
             # may be reused. A different endpoint has no proven capacity.
             take = getattr(meter, "take_context_measurement", None)
             rendered = take(payload) if primary and callable(take) else None
+            retired = _CONTEXT_RETIREMENT_COUNTS.get()
             await _publish_backend_context(
                 stage_name=stage_name,
                 backend_context_dispatch={
+                    **({"retirement": {"reasoning_chars": retired[0], "tool_messages": retired[1]}}
+                       if retired is not None else {}),
                     "model": str(model),
                     "capacity": self.working_context_length if primary else None,
                     "capacity_source": self.working_context_source if primary else "unverified_auxiliary",
@@ -15411,6 +15440,7 @@ class JackQwenKernel:
                 LOG.warning("Optional tool inventory storage unavailable (%s)", type(exc).__name__)
         inventory_token = _PROJECTED_TOOL_INVENTORY.set(inventory)
         context_sink_token = _BACKEND_CONTEXT_SINK.set(self._activity_update)
+        retirement_token = _CONTEXT_RETIREMENT_COUNTS.set((0, 0))
         try:
             yield
         except BaseException as original:
@@ -15443,6 +15473,7 @@ class JackQwenKernel:
                     "cognition result preserved"
                 )
         finally:
+            _CONTEXT_RETIREMENT_COUNTS.reset(retirement_token)
             _BACKEND_CONTEXT_SINK.reset(context_sink_token)
             _PROJECTED_TOOL_INVENTORY.reset(inventory_token)
             if inventory is not None:
@@ -27038,7 +27069,12 @@ def _launch_context_monitor_failsoft(actual_port: int) -> bool:
                         "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
             if key in os.environ
         }
+        host = str(RUNTIME_ENDPOINT_STATE.get("actual_host") or CFG.host).lower()
+        if host not in {"127.0.0.1", "localhost", "0.0.0.0", "::1", "::"}:
+            LOG.info("Optional context monitor skipped for non-loopback listener")
+            return False
         child_env.update({
+            "JACK_CONTEXT_MONITOR_HOST": "::1" if host in {"::1", "::"} else "127.0.0.1",
             "JACK_CONTEXT_MONITOR_PORT": str(actual_port),
             "JACK_CONTEXT_MONITOR_RUNTIME_ID": RUNTIME_ID,
             "JACK_CONTEXT_MONITOR_TOKEN": CFG.api_key,

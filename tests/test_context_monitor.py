@@ -197,6 +197,13 @@ def test_windows_monitor_is_detached_and_does_not_inherit_backend_credentials(mo
     assert "JACK_BACKEND_API_KEY" not in kwargs["env"]
     assert kwargs["stdin"] == k.subprocess.DEVNULL
     assert kwargs["stdout"] == k.subprocess.DEVNULL
+    monkeypatch.setitem(k.RUNTIME_ENDPOINT_STATE, "actual_host", "::")
+    assert k._launch_context_monitor_failsoft(8123) is True
+    assert launched[-1][1]["env"]["JACK_CONTEXT_MONITOR_HOST"] == "::1"
+    monkeypatch.setitem(k.RUNTIME_ENDPOINT_STATE, "actual_host", "192.0.2.10")
+    previous = len(launched)
+    assert k._launch_context_monitor_failsoft(8123) is False
+    assert len(launched) == previous
 
 
 def test_monitor_start_failure_cannot_stop_jack(monkeypatch, tmp_path):
@@ -364,3 +371,84 @@ def test_primary_display_preserves_real_usage_without_claiming_occupancy():
 
     payload["telemetry_status"] = "degraded"
     assert m.primary_reading(m.interpret_status(payload))["tokens"] is None
+
+
+def test_active_monitor_displays_runtime_history_separately_and_live_bytes():
+    m = monitor()
+    sample = {"tokens": 16000, "source": "backend_usage", "observed_at_unix": 500.0}
+    old = {"model": "old-model", "capacity": 32000, "capacity_verified": True, "route_bound": True,
+           "total": sample}
+    current = {"model": "new-model", "capacity": 64000, "capacity_verified": True,
+               "route_bound": True, "retirement": {"reasoning_chars": 120, "tool_messages": 2}}
+    active = {"request_id": "selected", "transport": "stream", "backend_request_active": True,
+              "context_measurement": current,
+              "backend_stream_bytes": {"reasoning": 31, "content": 7, "tool_arguments": 0}}
+    payload = {"requests": [active], "last_request": {"request_id": "other", "last_context_measurement": old},
+               "telemetry_status": "ok"}
+    reading = m.interpret_status(payload, request_id="selected")
+    assert reading["historical_scope"] == "runtime"
+    assert reading["historical_model"] == "old-model"
+    assert reading["input"] is None and reading["occupied"] is None and reading["available"] is None
+    assert reading["stream_bytes"] == active["backend_stream_bytes"]
+    assert reading["retirement"] == current["retirement"]
+    prior = m.primary_reading(reading)
+    assert prior["label"].startswith("Last completed runtime inference")
+    assert prior["capacity"] == 32000 and prior["fraction"] is None
+    assert prior["bar_basis"] == "logical_observed" and prior["bar_fraction"] == .5
+
+    current["total"] = {**sample, "tokens": 72000}
+    primary = m.primary_reading(m.interpret_status(payload))
+    assert primary["fraction"] is None and primary["bar_fraction"] == 1.0
+    assert "exceed" in primary["detail"]
+    current["occupied"] = {**sample, "tokens": 32000, "source": "native_active_sequence"}
+    primary = m.primary_reading(m.interpret_status(payload))
+    assert primary["bar_basis"] == "physical_occupied" and primary["fraction"] == .5
+    payload["telemetry_status"] = "degraded"
+    reading = m.interpret_status(payload)
+    assert not reading["stream_bytes"] and reading["retirement"] is None
+    assert m.primary_reading(reading)["bar_fraction"] is None
+
+
+def test_legacy_history_and_ipv6_loopback():
+    m = monitor()
+    reading = m.interpret_status({"last_request": {"backend_total_tokens": 123}})
+    assert reading["historical_legacy"] == ("request total", 123)
+    env = {"JACK_CONTEXT_MONITOR_PORT": "8010", "JACK_CONTEXT_MONITOR_RUNTIME_ID": "test",
+           "JACK_CONTEXT_MONITOR_HOST": "::1", "JACK_CONTEXT_MONITOR_TOKEN": "local"}
+    assert m._status_url_and_token(env) == ("http://[::1]:8010/jack/runtime/status", "local", "test")
+    for invalid in ("localhost", "0.0.0.0", "example.com", "::", "127.0.0.1:1234"):
+        with pytest.raises(ValueError, match="loopback"):
+            m._status_url_and_token({**env, "JACK_CONTEXT_MONITOR_HOST": invalid})
+
+
+def test_retirement_observation_is_request_local_and_binds_to_dispatch(monkeypatch, tmp_path):
+    k = kernel(monkeypatch, tmp_path)
+    backend = k.BACKEND
+    async def run(retired):
+        async with k.KERNEL._activity_request_scope("stream"):
+            history = [{"role": "user", "content": "earlier"},
+                       {"role": "assistant", "content": "answer", "reasoning_content": "x" * retired},
+                       {"role": "user", "content": "current"}]
+            projected = k.compact_incoming_history(history)
+            assert "reasoning_content" not in projected[1]
+            assert history[1]["reasoning_content"] == "x" * retired
+            assert k._CONTEXT_RETIREMENT_COUNTS.get() == (retired, 0)
+            await asyncio.sleep(0)
+            await backend._observe_context_dispatch("test-model", primary=True,
+                payload={"messages": projected}, meter=None, stage_name="Stage 1")
+            ident = k.KERNEL.activity._current_request_id.get()
+            status = (await k.KERNEL.activity.snapshot())["requests"]
+            entry = next(x for x in status if x["request_id"] == ident)
+            assert entry["context_measurement"]["retirement"] == {
+                "reasoning_chars": retired, "tool_messages": 0}
+            assert "x" * retired not in json.dumps(entry["context_measurement"])
+            from jack_phase11_privacy import PrivacyBoundary
+            credential_policy = types.SimpleNamespace(credentials=[types.SimpleNamespace(value="x" * retired)])
+            canary_policy = types.SimpleNamespace(canaries=types.SimpleNamespace(_patterns=[]))
+            assert PrivacyBoundary(credential_policy, canary_policy).permits_diagnostic(
+                entry["context_measurement"]["retirement"])
+            await asyncio.sleep(0)
+    async def exercise():
+        await asyncio.gather(run(51), run(83))
+        assert k._CONTEXT_RETIREMENT_COUNTS.get() is None
+    asyncio.run(exercise())

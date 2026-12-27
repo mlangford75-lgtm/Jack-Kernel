@@ -28,6 +28,7 @@ MUTED = "#9CB0C2"
 ACCENT = "#55C7DC"
 GOOD = "#77C4A3"
 WARN = "#EAC078"
+LOGICAL = "#4C7A96"
 
 
 def _nonnegative(value: Any) -> Optional[int]:
@@ -136,8 +137,27 @@ def interpret_status(
     historical = (history_owner or {}).get("last_context_measurement")
     if not isinstance(historical, dict) and not active_backend:
         historical = (history_owner or {}).get("context_measurement")
-    if not isinstance(historical, dict):
-        historical = {}
+    historical_scope = "request" if active is not None else "runtime"
+    if not isinstance(historical, dict) or not any(
+        _sample(historical, key) is not None for key in ("input", "generated", "total")
+    ):
+        # The last completed runtime request may be a concurrent sibling.
+        # Present it separately, with its own capacity and model, never as
+        # current usage or as history of the selected task.
+        prior_measurement = (last_request or {}).get("last_context_measurement")
+        if not isinstance(prior_measurement, dict):
+            prior_measurement = (last_request or {}).get("context_measurement")
+        historical = prior_measurement if isinstance(prior_measurement, dict) else {}
+        historical_scope = "runtime"
+    retirement_owner = (active or last_request or {}).get("context_measurement")
+    retirement = (retirement_owner or {}).get("retirement") if isinstance(retirement_owner, dict) else None
+    if not isinstance(retirement, dict) or any(
+        _nonnegative(retirement.get(key)) is None for key in ("reasoning_chars", "tool_messages")
+    ):
+        retirement = None
+    stream = (active or {}).get("backend_stream_bytes")
+    stream_bytes = ({key: _nonnegative(stream.get(key)) for key in ("reasoning", "content", "tool_arguments")}
+                    if active_backend and (active or {}).get("transport") == "stream" and isinstance(stream, dict) else {})
     if measurement.get("route_bound") is True:
         actual_capacity = _nonnegative(measurement.get("capacity")) or None
         actual_source = str(measurement.get("capacity_source") or "unknown")
@@ -159,6 +179,8 @@ def interpret_status(
     request_total = _sample(measurement, "total")
     if reason == "degraded":
         occupied = current_input = generated = request_total = None
+        retirement = None
+        stream_bytes = {}
     available = (actual_capacity - occupied["tokens"]
                  if occupied is not None and capacity_verified and actual_capacity is not None else None)
     return {
@@ -179,6 +201,7 @@ def interpret_status(
         "request_id": (active or {}).get("request_id"),
         "request_count": len(requests),
         "attempt": measurement.get("attempt"),
+        "route_bound": measurement.get("route_bound") is True,
         "active_backend": active_backend,
         "receiving_model": str(measurement.get("model") or payload.get("backend_model") or "Not yet resolved"),
         "working_capacity": actual_capacity,
@@ -189,6 +212,9 @@ def interpret_status(
         "generated": generated,
         "request_total": request_total,
         "available": available,
+        "retirement": retirement,
+        "stream_bytes": stream_bytes,
+        "historical_scope": historical_scope,
         "historical_input": _sample(historical, "input"),
         "historical_generated": _sample(historical, "generated"),
         "historical_total": _sample(historical, "total"),
@@ -197,6 +223,7 @@ def interpret_status(
         "historical_model": historical.get("model"),
         "historical_capacity": _nonnegative(historical.get("capacity")) or None,
         "historical_capacity_verified": historical.get("capacity_verified") is True,
+        "historical_route_bound": historical.get("route_bound") is True,
         "historical_capacity_source": historical.get("capacity_source"),
         "historical_legacy": last if active is None and not historical else None,
     }
@@ -211,7 +238,8 @@ def primary_reading(reading: Dict[str, Any]) -> Dict[str, Any]:
     """
     if reading["telemetry"] == "degraded":
         return {"label": "Context measurement unavailable", "tokens": None,
-                "capacity": None, "fraction": None, "detail": "Telemetry degraded"}
+                "capacity": None, "fraction": None, "bar_basis": None, "bar_fraction": None,
+                "detail": "Telemetry degraded"}
     occupied = reading["occupied"]
     capacity = reading["working_capacity"]
     if occupied is not None:
@@ -219,29 +247,44 @@ def primary_reading(reading: Dict[str, Any]) -> Dict[str, Any]:
                     if capacity and reading["capacity_verified"] else None)
         return {"label": "Retained active context · tokens", "tokens": occupied["tokens"],
                 "capacity": capacity, "fraction": fraction,
-                "detail": "Last observed physical occupancy"}
+                "bar_basis": "physical_occupied" if fraction is not None else None,
+                "bar_fraction": fraction, "detail": "Last observed physical occupancy"}
     for key, label in (("request_total", "Current inference · request total"),
                        ("input", "Current inference · input"),
                        ("generated", "Current inference · generated")):
         sample = reading[key]
         if sample is not None:
+            ratio = (sample["tokens"] / capacity if key != "generated" and capacity
+                     and reading["capacity_verified"] and reading.get("route_bound") else None)
             return {"label": label, "tokens": sample["tokens"], "capacity": capacity,
-                    "fraction": None, "detail": "Reported tokens; retained occupancy unavailable"}
+                    "fraction": None, "bar_basis": "logical_observed" if ratio is not None else None,
+                    "bar_fraction": min(1.0, ratio) if ratio is not None else None,
+                    "detail": ("Observed tokens exceed loaded window; occupancy unverified"
+                               if ratio is not None and ratio > 1 else
+                               "Observed logical tokens; physical occupancy unverified")}
     for key, label in (("historical_total", "Previous inference · request total"),
                        ("historical_input", "Previous inference · input"),
                        ("historical_generated", "Previous inference · generated")):
         sample = reading[key]
         if sample is not None:
+            prior_capacity = reading["historical_capacity"]
+            ratio = (sample["tokens"] / prior_capacity if key != "historical_generated"
+                     and prior_capacity and reading["historical_capacity_verified"]
+                     and reading.get("historical_route_bound") else None)
+            if reading["status"] == "active" and reading.get("historical_scope") == "runtime":
+                label = label.replace("Previous inference", "Last completed runtime inference")
             return {"label": label, "tokens": sample["tokens"],
-                    "capacity": reading["historical_capacity"], "fraction": None,
-                    "detail": "Historical usage; retained occupancy unavailable"}
+                    "capacity": prior_capacity, "fraction": None,
+                    "bar_basis": "logical_observed" if ratio is not None else None,
+                    "bar_fraction": min(1.0, ratio) if ratio is not None else None,
+                    "detail": "Historical logical tokens; physical occupancy unverified"}
     if reading["historical_legacy"]:
         kind, value = reading["historical_legacy"]
         return {"label": "Previous inference · " + kind, "tokens": value,
-                "capacity": None, "fraction": None,
+                "capacity": None, "fraction": None, "bar_basis": None, "bar_fraction": None,
                 "detail": "Historical usage; receiving capacity not recorded"}
     return {"label": "Retained active context · tokens", "tokens": None,
-            "capacity": capacity, "fraction": None,
+            "capacity": capacity, "fraction": None, "bar_basis": None, "bar_fraction": None,
             "detail": ("Awaiting backend token counts" if reading["active_backend"]
                        else "No active inference or previous measurement")}
 
@@ -257,7 +300,11 @@ def _status_url_and_token(environ: Dict[str, str]) -> Tuple[str, str, str]:
     runtime_id = str(environ.get("JACK_CONTEXT_MONITOR_RUNTIME_ID") or "").strip()
     if not runtime_id:
         raise ValueError("Monitor runtime identity is required")
-    return f"http://127.0.0.1:{port}/jack/runtime/status", (
+    host = environ.get("JACK_CONTEXT_MONITOR_HOST", "127.0.0.1")
+    if host not in ("127.0.0.1", "::1"):
+        raise ValueError("Monitor host must be loopback")
+    authority = "[::1]" if host == "::1" else host
+    return f"http://{authority}:{port}/jack/runtime/status", (
         str(environ.get("JACK_CONTEXT_MONITOR_TOKEN") or "")
     ), runtime_id
 
@@ -293,8 +340,8 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
 
     root = tk.Tk()
     root.title("Jack — LLM Context Monitor")
-    root.geometry("640x540")
-    root.minsize(580, 500)
+    root.geometry("700x620")
+    root.minsize(650, 600)
     root.configure(bg=BACKGROUND)
     root.attributes("-topmost", False)
 
@@ -326,8 +373,12 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     generated_label = label(pad, "Generated: —  ·  Request total: —", 11)
     generated_label.pack(anchor="w", pady=3)
     history_label = label(pad, "Previous inference: —", 10, MUTED)
+    history_label.configure(wraplength=600, justify="left")
     history_label.pack(anchor="w", pady=3)
+    retirement_label = label(pad, "Retirement: —", 10, MUTED)
+    retirement_label.pack(anchor="w", pady=3)
     stage_label = label(pad, "Stage: —", 10)
+    stage_label.configure(wraplength=600, justify="left")
     stage_label.pack(anchor="w", pady=3)
     source_label = label(pad, "Capacity source: unknown", 10, MUTED)
     source_label.pack(anchor="w", pady=3)
@@ -346,6 +397,7 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     request_labels: Dict[str, str] = {}
     width = 480
     latest_fraction = 0.0
+    bar_color = ACCENT
 
     def paint(event=None):
         nonlocal width
@@ -355,7 +407,7 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
         bar.create_rectangle(0, 0, width, 15, fill=SURFACE, outline=SURFACE)
         if latest_fraction > 0:
             bar.create_rectangle(0, 0, int(width * latest_fraction), 15,
-                                 fill=ACCENT, outline=ACCENT)
+                                 fill=bar_color, outline=bar_color)
     bar.bind("<Configure>", paint)
 
     source_names = {
@@ -379,7 +431,7 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
         return f"{max(0, int(time.time() - sample['observed_at_unix']))}s ago"
 
     def render(reading: Dict[str, Any]) -> None:
-        nonlocal latest_fraction
+        nonlocal latest_fraction, bar_color
         occupied = reading["occupied"]
         current_input = reading["input"]
         generated = reading["generated"]
@@ -391,7 +443,8 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
         primary_label.configure(text=primary["label"])
         usage_text.configure(text=f"{format_number(primary['tokens'])} / {format_number(primary['capacity'])}")
         status_text.configure(text=primary["detail"])
-        latest_fraction = primary["fraction"] or 0.0
+        latest_fraction = primary["bar_fraction"] or 0.0
+        bar_color = ACCENT if primary["bar_basis"] == "physical_occupied" else LOGICAL
         paint()
         detail.configure(text=f"Loaded capacity: {format_number(capacity)}  ·  Physical free: {format_number(reading['available'])}")
         input_label.configure(text=f"Current input: {count(current_input)}  ·  {provenance(current_input)}")
@@ -408,10 +461,21 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
             history = f"Previous inference: {kind} {format_number(value)}"
         else:
             history = "Previous inference: —"
+        if reading["status"] == "active" and reading["historical_scope"] == "runtime":
+            history = history.replace("Previous inference", "Last completed runtime inference")
+        if reading["historical_model"] and (prior or prior_input or prior_generated):
+            history += f" · {str(reading['historical_model'])[:48]}"
         history_label.configure(text=history)
+        retired = reading["retirement"]
+        retirement_label.configure(text=(f"Request retirement: {retired['reasoning_chars']:,} reasoning chars · "
+                                         f"{retired['tool_messages']:,} tool exchange messages"
+                                         if retired is not None else "Retirement: —"))
+        stream = reading["stream_bytes"]
+        stream_suffix = (" · " + format_number(sum(stream.values())) + " bytes streamed"
+                         if stream and all(v is not None for v in stream.values()) else "")
         attempt = reading["attempt"]
         stage_label.configure(text=f"Activity: {reading['status']} · {reading['stage']} · {reading['phase']}"
-                                   + (f" · call {attempt}" if attempt is not None else ""))
+                                   + (f" · call {attempt}" if attempt is not None else "") + stream_suffix)
         source_label.configure(text=f"Capacity: {reading['working_capacity_source']} "
                                     + ("(observed loaded capacity)" if verified else "(not verified physical capacity)"))
         fresh_label.configure(text=f"Occupancy observation: {age(occupied)}  |  Input: {age(current_input)}")
@@ -477,6 +541,9 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
                     status_text.configure(text="Current occupancy unavailable (telemetry offline)")
                     input_label.configure(text="Current input: —")
                     generated_label.configure(text="Generated: —  ·  Request total: —")
+                    retirement_label.configure(text="Retirement: —")
+                    stage_label.configure(text="Activity: offline")
+                    history_label.configure(text="Previous inference: —")
                     detail.configure(text="Loaded capacity: —  ·  Physical free: —")
                     fresh_label.configure(text="Occupancy observation: unavailable")
                     connectivity.configure(text=f"Telemetry offline ({payload}) · Jack unaffected", fg=WARN)
