@@ -35,14 +35,8 @@ def main():
     xhigh = load("x-high")
     deep = load("deep-research")
 
-    assert "low" not in off.REASONING_PROFILES
-    try:
-        load("low")
-    except RuntimeError as exc:
-        assert "Low reasoning effort is retired" in str(exc)
-    else:
-        raise AssertionError("Retired Low must not start")
-
+    for level in ("low", "minimal", "on", "none", "max"):
+        assert load(level).NATIVE_MODE
     assert off.STAGES["thesis"].thinking is False
     assert off.STAGES["thesis"].reasoning_effort is None
     p = qwen_payload(off, "thesis")
@@ -92,7 +86,7 @@ def main():
 
     kernel_source = SRC.read_text(encoding="utf-8")
     assert "Jack Kernel 2.x" not in kernel_source
-    assert "Low reasoning effort is retired" in kernel_source
+    assert "Low reasoning effort is retired" not in kernel_source
 
     print("Jack Kernel release reasoning-profile and Pi BOM regression tests: PASS")
 

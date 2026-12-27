@@ -248,3 +248,150 @@ def test_inventory_observes_actual_dispatch_in_both_transports(monkeypatch, tmp_
     for stream in (False, True):
         asyncio.run(exercise(stream))
     assert seen == [False, True]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("source", ["llamacpp_props", "llamacpp_template_guard", "lmstudio_catalog"])
+def test_discovered_effort_applies_to_actual_agentic_requests(monkeypatch, tmp_path, stream, source):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, model="model")
+    family = "lmstudio" if source == "lmstudio_catalog" else "llamacpp"
+    seen = []
+    requests = []
+
+    def mock(req):
+        requests.append((req.method, req.url.path))
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "model"}]})
+        if req.url.path == "/api/v1/models":
+            return httpx.Response(200, json={"models": [{
+                "type": "llm", "key": "model", "loaded_instances": [{"id": "model"}],
+                "capabilities": {"reasoning": {"allowed_options": ["high", "low", "off"]}}
+            }]})
+        if req.url.path == "/props":
+            props = {"model_alias": "model"}
+            if source == "llamacpp_props":
+                props["chat_template_caps"] = {"reasoning_effort_levels": ["low", "high"],
+                                               "reasoning_effort_rejected": ["xhigh"]}
+            else:
+                props["chat_template"] = """{%- set resolved_reasoning_effort = reasoning_effort|default('high') %}{%- if resolved_reasoning_effort not in ('high', 'low') %}{{- raise_exception('bad') }}{%- endif %}"""
+            return httpx.Response(200, json=props)
+        assert req.url.path == "/v1/chat/completions"
+        seen.append(json.loads(req.content))
+        if stream:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                text='data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
+
+    async def run():
+        backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile=family))
+        await backend._client.aclose()
+        backend._client = httpx.AsyncClient(transport=httpx.MockTransport(mock))
+        try:
+            stage = k.STAGES["extended_initial"]
+            for profile in (stage, replace(stage, thinking=False, reasoning_effort=None)):
+                kwargs = dict(messages=task_history(), secondary_system="", profile=profile,
+                              tools=[], tool_choice="none")
+                if stream:
+                    async for _ in backend.chat_stream(**kwargs):
+                        pass
+                else:
+                    await backend.chat(**kwargs)
+            assert backend._reasoning_capabilities[2] == source
+        finally:
+            await backend.close()
+    asyncio.run(run())
+    assert seen[0]["chat_template_kwargs"]["reasoning_effort"] == "high"
+    if source != "llamacpp_template_guard":
+        assert seen[0]["reasoning_effort"] == "high"
+    else:
+        assert "reasoning_effort" not in seen[0]
+    assert seen[1]["chat_template_kwargs"]["enable_thinking"] is False
+    assert seen[1]["chat_template_kwargs"]["thinking_budget"] == 1
+    assert seen[1].get("max_tokens") != 1
+    assert sum(path == "/props" for _, path in requests) == (family == "llamacpp")
+    assert sum(method == "POST" for method, _ in requests) == 2
+
+
+def test_reasoning_equivalence_order_and_unknown_levels(monkeypatch, tmp_path):
+    k = load(monkeypatch, tmp_path, model="model")
+    resolve = k._resolve_reasoning_equivalent
+    assert resolve(("low", "high"), "medium") == "high"
+    assert resolve(("low", "medium", "high"), "medium") == "medium"
+    assert resolve(("high", "max"), "xhigh") == "max"
+    assert resolve(("low", "high", "xhigh", "ultra"), "xhigh", maximum=True) == "ultra"
+    assert resolve(("low", "high", "xhigh", "ultra"), "xhigh") == "xhigh"
+    assert resolve(("low", "high", "xhigh", "ultra"), "max") == "ultra"
+    assert resolve(("off", "on"), "max") is None
+    assert resolve(("none", "low", "auto"), "max") == "low"
+    assert k._reasoning_options(["ultra", "low"], ordered=False) is None
+    assert k._reasoning_options(["low", "low"], ordered=True) is None
+    assert k._explicit_template_reasoning_options("Supported types are high and low") is None
+
+
+def test_discovery_refresh_replaces_or_invalidates_capabilities(monkeypatch, tmp_path):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, model="model")
+    props = {"model_alias": "model", "chat_template_caps": {"reasoning_effort_levels": ["low", "high"]}}
+    def mock(req):
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "model"}]})
+        assert req.url.path == "/props"
+        return httpx.Response(200, json=props)
+    async def run():
+        backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile="llamacpp"))
+        await backend._client.aclose()
+        backend._client = httpx.AsyncClient(transport=httpx.MockTransport(mock))
+        try:
+            assert await backend.resolve_model() == "model"
+            for expected, options in (("high", None), ("max", ["low", "max"]), ("xhigh", ["low", "low"])):
+                if options is not None:
+                    props["chat_template_caps"]["reasoning_effort_levels"] = options
+                    await backend.refresh_loaded_model()
+                p = {"model": "model"}
+                backend._apply_qwen_controls(p, k.STAGES["extended_initial"])
+                assert p["chat_template_kwargs"]["reasoning_effort"] == expected
+            assert backend._reasoning_capabilities is None
+        finally:
+            await backend.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode,agent,planner,stage_key", [
+    ("agentic", "balanced", "balanced", "extended_initial"),
+    ("agentic", "coder", "balanced", "coder_planner"),
+    ("agentic", "coder", "balanced", "extended_initial"),
+    ("inspector", "balanced", "balanced", "extended_initial"),
+    ("code-debugging", "balanced", "balanced", "debug_intake"),
+    ("code-debugging-deep", "balanced", "balanced", "debug_summary"),
+    ("max", "balanced", "balanced", "thesis"),
+    ("xhigh", "balanced", "balanced", "thesis"),
+    ("none", "balanced", "balanced", "thesis"),
+    ("on", "balanced", "balanced", "thesis"),
+])
+def test_shared_equivalence_keeps_engineered_profiles(monkeypatch, tmp_path, mode, agent, planner, stage_key):
+    from test_agentic_coder_planner_executor import load as load_mode
+    k = load_mode(monkeypatch, tmp_path, profile=agent, planner=planner, reasoning_level=mode)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    stage = k.STAGES[stage_key]
+    before = (stage.thinking, stage.reasoning_effort, stage.prompt, stage.allow_tools, stage.max_tokens)
+    try:
+        backend._reasoning_capabilities = ("test-model", ("low", "high"), "lmstudio_catalog")
+        p = {"model": "test-model", "max_tokens": 2048}
+        backend._apply_qwen_controls(p, stage)
+        if stage.thinking:
+            assert p["chat_template_kwargs"]["reasoning_effort"] == "high"
+            assert p["reasoning_effort"] == "high"
+            assert "thinking_budget" not in p["chat_template_kwargs"]
+        else:
+            assert p["chat_template_kwargs"]["enable_thinking"] is False
+            assert p["chat_template_kwargs"]["thinking_budget"] == 1
+            assert p.get("reasoning_effort") in {None, "none"}
+        assert before == (stage.thinking, stage.reasoning_effort, stage.prompt, stage.allow_tools, stage.max_tokens)
+        assert p["max_tokens"] == 2048
+        stale = {"model": "different-model"}
+        backend._apply_qwen_controls(stale, stage)
+        if stage.reasoning_effort == "xhigh":
+            assert stale["reasoning_effort"] == "xhigh"
+    finally:
+        asyncio.run(backend.close())

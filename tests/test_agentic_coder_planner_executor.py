@@ -502,10 +502,10 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     monkeypatch.setattr(k, "_cli_input", lambda _: next(answers))
     k._edit_reasoning(cfg)
     assert "  1) Flash (Default)" in output and "  2) Balanced" in output and "  3) Thorough" in output
-    assert "  6) Coder (Qwen 3.6-4.0)" in output
-    assert "  7) Inspector (Read-only)" in output
-    assert "  8) Debugger" in output
-    assert "  2) Medium" in output and "  3) High" in output
+    assert "  3) Coder (Qwen 3.6-4.0)" in output
+    assert "  4) Inspector (Read-only)" in output
+    assert "  5) Debugger" in output
+    assert "  1) Native Reasoning" in output and "  2) Agentic" in output
     assert not any("Low (Disabled)" in row or "9) Debugger" in row for row in output)
     assert not any("One-Shot Max" in row for row in output)
     assert "If Coder reaches its maximum output allowance, Extension starts one fresh" in output
@@ -540,12 +540,15 @@ def test_native_high_and_debugger_effort_menu(monkeypatch, tmp_path):
         choices = iter(answers)
         monkeypatch.setattr(k, "_cli_input", lambda _: next(choices))
         k._edit_reasoning(cfg)
-    for choice, expected in (("1", "off"), ("2", "medium"), ("3", "high"), ("4", "x-high"), ("high", "high")):
-        choose(choice)
+    for i, level in enumerate(k._NATIVE_REASONING_OPTIONS, 1):
+        choose("1", str(i))
+        expected = "x-high" if level == "xhigh" else level
         assert cfg["reasoning_level"] == expected
         assert k._config_to_env(cfg)["JACK_REASONING_LEVEL"] == expected
-    choose("low")
+    choose("high")
     assert cfg["reasoning_level"] == "high"
+    choose("low")
+    assert cfg["reasoning_level"] == "low"
     choose("8", "")
     assert cfg["reasoning_level"] == "code-debugging"
     choose("8", "2")

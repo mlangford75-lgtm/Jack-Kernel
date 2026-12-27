@@ -1113,11 +1113,18 @@ TRANSLATOR_LANGUAGES: Dict[str, str] = {
 _TRANSLATOR_LANGUAGE_ALIASES = {code.lower(): code for code in TRANSLATOR_LANGUAGES}
 _TRANSLATOR_LANGUAGE_ALIASES.update({name.lower(): code for code, name in TRANSLATOR_LANGUAGES.items()})
 
+# Native settings use model terminology; x-high remains the saved legacy ID.
+_NATIVE_REASONING_OPTIONS = ("off", "on", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+_REASONING_RANK = {name: index for index, name in enumerate(("minimal", "low", "medium", "high", "xhigh", "max"))}
+
 REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
-    "off": {"label": "Off", "mode": "native", "answer": "off", "disabled": False},
-    "medium": {"label": "Medium", "mode": "native", "answer": "medium", "disabled": False},
-    "high": {"label": "High", "mode": "native", "answer": "high", "disabled": False},
-    "x-high": {"label": "X-High (Default)", "mode": "native", "answer": "xhigh", "disabled": False},
+    name if name != "xhigh" else "x-high": {
+        "label": name, "mode": "native",
+        "answer": "off" if name in {"off", "none"} else name, "disabled": False,
+    }
+    for name in _NATIVE_REASONING_OPTIONS
+}
+REASONING_PROFILES.update({
     "one-shot-max": {"label": "Coder One-Shot Max (Retired)", "mode": "agentic", "answer": "xhigh", "pass1": "xhigh", "disabled": True},
     "ultra": {"label": "Ultra", "mode": "ultra_review", "answer": "xhigh", "disabled": False},
     # Preserve legacy TAS under its actual name rather than conflating it with Ultra.
@@ -1172,7 +1179,7 @@ REASONING_PROFILES: Dict[str, Dict[str, Any]] = {
         "debugging": "xhigh",
         "disabled": False,
     },
-}
+})
 
 # Accepted aliases for reasoning-level input.
 _REASONING_LEVEL_ALIASES = {
@@ -1201,7 +1208,6 @@ _REASONING_LEVEL_ALIASES = {
     "translate": "translator",
     "translation": "translator",
     "extreme": "ultra",
-    "max": "ultra",
     "debug": "code-debugging",
     "debugging": "code-debugging",
     "code_debugging": "code-debugging",
@@ -1214,10 +1220,8 @@ _REASONING_LEVEL_ALIASES = {
     "debug-deep": "code-debugging-deep",
 }
 _reasoning_level = _REASONING_LEVEL_ALIASES.get(CFG.reasoning_level, CFG.reasoning_level)
-if _reasoning_level == "low":
-    raise RuntimeError("Low reasoning effort is retired. Select Off, Medium, High, or X-High instead.")
 if _reasoning_level not in REASONING_PROFILES:
-    raise RuntimeError("JACK_REASONING_LEVEL must be off, medium, high, x-high, deep-reasoning (legacy), deep-research, Local Agentic (Preserve Thinking), inspector, code-debugging, code-debugging-deep; low, Translator, and One-Shot Max are unavailable")
+    raise RuntimeError("JACK_REASONING_LEVEL must be off, on, none, minimal, low, medium, high, xhigh, max or a supported Jack agent; Translator and One-Shot Max are unavailable")
 if _reasoning_level == "one-shot-max":
     raise RuntimeError("Coder One-Shot Max is retired. Select Coder with Flash, Balanced, or Thorough Architect instead.")
 if REASONING_PROFILES[_reasoning_level].get("disabled"):
@@ -5366,7 +5370,7 @@ STAGES: Dict[str, StageProfile] = {
         "Ultra native pass" if ULTRA_REVIEW_MODE else "Native answer",
         THESIS_PROMPT,
         ACTIVE_REASONING_PROFILE["answer"] != "off",
-        None if ACTIVE_REASONING_PROFILE["answer"] == "off" else ACTIVE_REASONING_PROFILE["answer"],
+        None if ACTIVE_REASONING_PROFILE["answer"] in {"off", "on"} else ACTIVE_REASONING_PROFILE["answer"],
         True,
         None,
         None,
@@ -12049,6 +12053,66 @@ def _ollama_working_context(payload: Any, model_id: str) -> Tuple[int, str]:
               item.get("digest"), item.get("details")])) if ctx else (0, "")
 
 
+def _reasoning_options(values: Any, *, ordered: bool) -> Optional[Tuple[str, ...]]:
+    """Accept only declared options; unknown labels require a declared order."""
+    if not isinstance(values, list) or len(values) > 32 or any(
+            not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", v)
+            for v in values):
+        return None
+    if len({v.casefold() for v in values}) != len(values):
+        return None
+    if ordered:
+        return tuple(values)
+    if any(v not in {*_REASONING_RANK, "on", "off", "none"} for v in values):
+        return None
+    return tuple(sorted(values, key=lambda v: _REASONING_RANK.get(v, -1)))
+
+
+def _explicit_template_reasoning_options(template: Any) -> Optional[Tuple[str, ...]]:
+    """Older llama-server: recognize only a literal rejection guard, not prose."""
+    if not isinstance(template, str):
+        return None
+    template = re.sub(r"\{#.*?#\}", "", template, flags=re.S)
+    guards = re.findall(
+        r"\{%-?\s*if\s+([A-Za-z_][A-Za-z0-9_]*)\s+not\s+in\s+"
+        r"(\[[^\]\n]{1,300}\]|\([^()\n]{1,300}\))\s*-?%\}"
+        r"\s*\{\{-?\s*raise_exception\s*\(", template)
+    candidates = []
+    for variable, literal in guards:
+        if variable == "reasoning_effort" or re.search(
+                r"\{%-?\s*set\s+" + re.escape(variable) +
+                r"\s*=\s*reasoning_effort\s*\|\s*default\(\s*['\"][A-Za-z0-9_-]+['\"]\s*\)\s*-?%\}",
+                template):
+            candidates.append(literal)
+    if len(candidates) != 1:
+        return None
+    import ast
+    try:
+        values = ast.literal_eval(candidates[0])
+        return _reasoning_options(list(values) if isinstance(values, tuple) else values, ordered=False)
+    except (ValueError, SyntaxError):
+        return None
+
+
+def _resolve_reasoning_equivalent(options: Tuple[str, ...], intent: Optional[str],
+                                  *, maximum: bool = False) -> Optional[str]:
+    active = tuple(v for v in options if v.lower() not in
+                   {"off", "none", "on", "auto", "default", "false", "true"})
+    if not active:
+        return None  # Boolean-only/no distinct categorical levels.
+    if maximum or intent == "max":
+        return active[-1]
+    if intent in active:
+        return intent
+    rank = _REASONING_RANK.get(intent or "medium", _REASONING_RANK["medium"])
+    known = [v for v in active if v.lower() in _REASONING_RANK]
+    if known:
+        return min(known, key=lambda v: (abs(_REASONING_RANK[v.lower()] - rank),
+                                         -_REASONING_RANK[v.lower()]))
+    # Only the server's explicit ordering supplies a relative equivalence.
+    return active[(rank * (len(active) - 1) + 2) // 5]
+
+
 def _parse_lmstudio_v1_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if not isinstance(payload, dict):
@@ -12085,6 +12149,11 @@ def _parse_lmstudio_v1_loaded_llms(payload: Any) -> List[Dict[str, Any]]:
                 "working_context_length": _positive_context(config.get("context_length")),
                 "working_context_signature": _rolling_metadata_signature(
                     "lmstudio_v1", [key, instance_id, config, model.get("format"), model.get("capabilities")]),
+                "reasoning_options": (
+                    _reasoning_options(model["capabilities"]["reasoning"].get("allowed_options"), ordered=False)
+                    if isinstance(model.get("capabilities"), dict)
+                    and isinstance(model["capabilities"].get("reasoning"), dict) else None
+                ),
                 "supports_vision": (
                     model["capabilities"]["vision"]
                     if isinstance(model.get("capabilities"), dict)
@@ -12309,6 +12378,7 @@ class OpenAICompatibleBackend:
         self._logical_sequence_limit: int = 0
         self._supports_vision: Optional[bool] = None
         self._model_metadata_checked: bool = False
+        self._reasoning_capabilities: Optional[Tuple[str, Tuple[str, ...], str]] = None
         self._client = httpx.AsyncClient(timeout=cfg.backend_timeout_seconds)
         self._model_lock = asyncio.Lock()
         # Bounded, content-free prompt fingerprints, not caches or replay state.
@@ -12621,6 +12691,7 @@ class OpenAICompatibleBackend:
         )
 
     async def _resolve_lmstudio_model(self) -> str:
+        self._reasoning_capabilities = None
         candidates, source_url = await self._lmstudio_loaded_models()
         configured = self._configured_model
 
@@ -12664,6 +12735,10 @@ class OpenAICompatibleBackend:
         if not resolved:
             raise HTTPException(status_code=502, detail=f"LM Studio loaded-model metadata from {source_url} had no usable model ID")
         self._resolved_model = resolved
+        self._reasoning_capabilities = None
+        options = selected.get("reasoning_options")
+        if options is not None:
+            self._reasoning_capabilities = (resolved, options, "lmstudio_catalog")
         try:
             self._detected_context_length = int(selected.get("context_length") or 0)
         except Exception:
@@ -12695,6 +12770,7 @@ class OpenAICompatibleBackend:
                 self._set_working_context(0, "")
                 self._supports_vision = None
                 self._model_metadata_checked = False
+                self._reasoning_capabilities = None
                 raise
             if previous != (resolved, self._detected_context_length):
                 self._agentic_previous_prompt_by_stage.clear()
@@ -12733,7 +12809,8 @@ class OpenAICompatibleBackend:
         self._supports_vision = None
 
     async def resolve_model(self, *, refresh: bool = False) -> str:
-        if not refresh and self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
+        if (not refresh and not self._model_lock.locked() and self._resolved_model
+                and (self.cfg.backend_context_length or self._model_metadata_checked)):
             return self._resolved_model
         async with self._model_lock:
             if not refresh and self._resolved_model and (self.cfg.backend_context_length or self._model_metadata_checked):
@@ -12743,6 +12820,7 @@ class OpenAICompatibleBackend:
                 return await self._resolve_lmstudio_model()
 
             url = f"{self.cfg.backend_base_url}/models"
+            self._reasoning_capabilities = None
             previous = self._resolved_model
             previous_context = self.context_length
             previous_identity = self._rolling_identity()
@@ -12810,8 +12888,9 @@ class OpenAICompatibleBackend:
 
             if previous != self._resolved_model:
                 self._invalidate_discovered_context()
-            self._model_metadata_checked = True
             selected_item = next((item for item in data if item["id"] == self._resolved_model), {})
+            if self.cfg.backend_profile == "llamacpp" and self.cfg.qwen_control_shape != "openai_standard":
+                await self._discover_llamacpp_reasoning(self._resolved_model, ids)
             self._detected_context_length = self._extract_context_length(selected_item)
             self._detected_context_source = "backend_model_metadata"
             context, signature = _llamacpp_working_context(selected_item)
@@ -12837,8 +12916,42 @@ class OpenAICompatibleBackend:
                 self._agentic_previous_prompt = None
                 self._cache_byte_probe = CacheBytePrefixProbe()
                 self._stage1_cache_stabilizer = Stage1CacheStabilizer()
+            self._model_metadata_checked = True
             LOG.info("Resolved backend model: %s", self._resolved_model)
             return self._resolved_model
+
+    async def _discover_llamacpp_reasoning(self, model: str, ids: List[str]) -> None:
+        """Read the selected server's template capabilities; never run inference."""
+        # Router catalogs may contain unloaded models. Do not query a model
+        # selector that could load one, or bind global props to an ambiguous ID.
+        if ids != [model]:
+            return
+        root = _openai_base_to_server_root(self.cfg.backend_base_url)
+        try:
+            r = await self._client.get(root + "/props", headers=self._headers(),
+                                       timeout=3.0, follow_redirects=False)
+            r.raise_for_status()
+            props = r.json()
+            if not isinstance(props, dict):
+                return
+            if props.get("model_alias", model) != model and props.get("model_path") != model:
+                return
+            caps = props.get("chat_template_caps")
+            if not isinstance(caps, dict) or "reasoning_effort_levels" not in caps:
+                options = _explicit_template_reasoning_options(props.get("chat_template"))
+                if options is not None:
+                    self._reasoning_capabilities = (model, options, "llamacpp_template_guard")
+                return
+            options = _reasoning_options(caps.get("reasoning_effort_levels"), ordered=True)
+            rejected = caps.get("reasoning_effort_rejected", [])
+            if (options is None or not isinstance(rejected, list)
+                    or any(not isinstance(v, str) for v in rejected)
+                    or set(options).intersection(rejected)):
+                return
+            self._reasoning_capabilities = (model, options, "llamacpp_props")
+            LOG.info("Discovered backend reasoning levels: %s", options)
+        except (httpx.HTTPError, ValueError, TypeError):
+            LOG.debug("Backend reasoning capability discovery unavailable")
 
     def _sampling_for_profile(self, profile: StageProfile) -> Dict[str, Any]:
         # An Agentic profile changes *only* native thinking stages. Samplers are
@@ -13372,8 +13485,11 @@ class OpenAICompatibleBackend:
         if self.cfg.backend_profile == "ollama" or self.cfg.qwen_control_shape == "ollama_openai":
             if not profile.thinking:
                 payload["reasoning_effort"] = "none"
+            elif NATIVE_MODE and _reasoning_level == "on" and profile.name == "Native answer":
+                payload["reasoning_effort"] = "high"
             elif profile.reasoning_effort:
                 payload["reasoning_effort"] = {
+                    "minimal": "low",
                     "xhigh": "max",
                     "medium": "medium",
                     "low": "low",
@@ -13413,12 +13529,26 @@ class OpenAICompatibleBackend:
                 "same-stage reasoning preservation forced for %s tool continuation",
                 profile.name,
             )
-        if profile.thinking and profile.reasoning_effort:
-            kwargs["reasoning_effort"] = profile.reasoning_effort
-
+        intent = profile.reasoning_effort
+        model = str(payload.get("model") or "")
+        caps = self._reasoning_capabilities
+        discovered = caps is not None and caps[0] == model
+        # Engineered xhigh denotes the strongest available reasoning; an
+        # explicitly selected Native xhigh retains its exact level if offered.
+        legacy_intent = "xhigh" if intent == "max" else intent
         native_control = self._model_native_reasoning_template_control(
-            str(payload.get("model") or ""), profile
-        )
+            model, replace(profile, reasoning_effort=legacy_intent))
+        if native_control is not None:
+            discovered = False  # Preserve explicitly configured/established template controls.
+        if discovered and profile.thinking:
+            intent = _resolve_reasoning_equivalent(
+                caps[1], intent, maximum=(intent == "xhigh" and not NATIVE_MODE))
+        elif intent == "max":
+            # No verified maximum: keep the previously established xhigh wire.
+            intent = "xhigh"
+        if profile.thinking and intent:
+            kwargs["reasoning_effort"] = intent
+
         if native_control is not None:
             key, value = native_control
             # Do not send a contradictory Qwen-style effort to a model whose
@@ -13427,6 +13557,14 @@ class OpenAICompatibleBackend:
             kwargs[key] = value
             LOG.info("Native reasoning control for model %s: %s=%s",
                      payload.get("model"), key, value)
+
+        if discovered and caps[2] == "llamacpp_props":
+            # Current llama-server accepts a request-local top-level effort,
+            # overriding its startup default. Keep native template flags too.
+            if profile.thinking and intent:
+                payload["reasoning_effort"] = intent
+            elif not profile.thinking:
+                payload["reasoning_effort"] = "none"
 
         shape = self.cfg.qwen_control_shape
         if shape in {"template_kwargs", "hybrid"} or (
@@ -13438,11 +13576,11 @@ class OpenAICompatibleBackend:
             payload["preserve_thinking"] = effective_preserve
             if (
                 profile.thinking
-                and profile.reasoning_effort
+                and intent
                 and native_control is None
                 and self.cfg.backend_profile != "lmstudio"
             ):
-                payload["reasoning_effort"] = profile.reasoning_effort
+                payload["reasoning_effort"] = intent
 
         # LM Studio's OpenAI-compatible path needs an explicit top-level
         # reasoning_effort value to override a reasoning model's default. The
@@ -13454,14 +13592,15 @@ class OpenAICompatibleBackend:
                 # LM Studio's generic top-level reasoning_effort is a different
                 # control and may be unsupported or ignored by this model.
                 return
-            if profile.thinking and profile.reasoning_effort:
-                effort = profile.reasoning_effort
-                if effort not in {"minimal", "low", "medium", "high", "xhigh"}:
+            if profile.thinking and intent:
+                effort = intent
+                if not discovered and effort not in {"minimal", "low", "medium", "high", "xhigh"}:
                     raise RuntimeError(
                         f"Unsupported LM Studio reasoning effort for stage {profile.name}: {effort}"
                     )
                 payload["reasoning_effort"] = effort
-            elif not profile.thinking:
+            elif not profile.thinking and (
+                    not discovered or any(v in {"off", "none"} for v in caps[1])):
                 payload["reasoning_effort"] = "none"
 
     def _apply_tool_policy(
@@ -13875,6 +14014,13 @@ class OpenAICompatibleBackend:
             payload["response_format"] = copy.deepcopy(output_contract)
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
+        if (cache_decision.alternate_endpoint and self._reasoning_capabilities
+                and self._reasoning_capabilities[0] == model):
+            # A primary model's discovered capabilities do not qualify another
+            # server. Keep this request on the known endpoint; ordinary slot
+            # routing and unqualified legacy behavior are unaffected.
+            cache_decision = replace(cache_decision, base_url=cache_decision.primary_base_url,
+                                     alternate_endpoint=False, reason="reasoning_capability_primary")
         self._cache_router.apply_hint(payload, cache_decision)
         LOG.info("Jack cache routing: %s", self._cache_router.diagnostic(cache_decision))
         self._agentic_cache_prefix_probe(stage_messages, payload, profile)
@@ -14485,7 +14631,7 @@ def _dynamic_reasoning_stage(cfg: Any, stage_key: Optional[str] = None,
         elif stage_key in {None, "extended_initial"}:
             role, enabled = "one_shot_execute", True
     elif mode == "native" and stage_key in {None, "thesis"}:
-        role, enabled = "native", level != "off"
+        role, enabled = "native", level not in {"off", "none"}
     elif mode == "agentic" and agent != "translated":
         if stage_key == "extended_reflection":
             if agent == "flash":
@@ -23430,6 +23576,12 @@ def _runtime_identity_details() -> Dict[str, Any]:
             if NATIVE_MODE else None
         ),
         "stage_controls": stage_controls,
+        "backend_reasoning_capabilities": (
+            {"model": BACKEND._reasoning_capabilities[0],
+             "levels": list(BACKEND._reasoning_capabilities[1]),
+             "source": BACKEND._reasoning_capabilities[2]}
+            if isinstance(BACKEND, OpenAICompatibleBackend) and BACKEND._reasoning_capabilities else None
+        ),
         "coder_planner_profile": CFG.coder_planner_profile if AGENTIC_CODER_MODE else None,
         "inspector_local_mcp": _inspector_local_mcp_enabled(),
         "responses_client_tool_search": _responses_client_tool_search_supported(),
@@ -24813,9 +24965,6 @@ def _load_cli_config() -> Dict[str, Any]:
             cfg["backend_profile"] = _normalize_backend_profile(str(cfg.get("backend_profile", "lmstudio")))
             legacy_reasoning = str(cfg.get("reasoning_level", "x-high")).strip().lower()
             migrated_reasoning = _REASONING_LEVEL_ALIASES.get(legacy_reasoning, legacy_reasoning)
-            if migrated_reasoning == "low":
-                # Low is retired; retain the existing saved-configuration migration to Medium.
-                migrated_reasoning = "medium"
             if migrated_reasoning in REASONING_PROFILES and not REASONING_PROFILES[migrated_reasoning].get("disabled"):
                 cfg["reasoning_level"] = migrated_reasoning
             # Jack stages require assistant-role history, so LM Studio uses the
@@ -25591,19 +25740,16 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
     print()
     print("Jack Kernel reasoning level")
     print()
-    print("  1) Off")
-    print("  2) Medium")
-    print("  3) High")
-    print("  4) X-High (Default)")
-    print("  5) Agentic")
-    print("  6) Coder (Qwen 3.6-4.0)")
-    print("  7) Inspector (Read-only)")
-    print("  8) Debugger")
+    print("  1) Native Reasoning")
+    print("  2) Agentic")
+    print("  3) Coder (Qwen 3.6-4.0)")
+    print("  4) Inspector (Read-only)")
+    print("  5) Debugger")
 
     print()
     current = str(cfg.get("reasoning_level", "x-high")).lower()
     current = _REASONING_LEVEL_ALIASES.get(current, current)
-    if current == "low" or current not in REASONING_PROFILES or REASONING_PROFILES[current].get("disabled"):
+    if current not in REASONING_PROFILES or REASONING_PROFILES[current].get("disabled"):
         current = "x-high"
     current_label = (
         "Coder (Qwen 3.6-4.0)"
@@ -25611,21 +25757,34 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         and str(cfg.get("agentic_profile", "balanced")).lower() == "coder"
         else REASONING_PROFILES[current]["label"]
     )
-    choice = _cli_input(f"Select level [1-8] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select level [1-5] [{current_label}]: ").strip().lower()
     if not choice:
         return
     mapping = {
-        "1": "off", "off": "off", "flash": "off",
-        "2": "medium", "medium": "medium", "standard": "medium",
-        "3": "high", "high": "high",
-        "4": "x-high", "x-high": "x-high", "xhigh": "x-high", "default": "x-high", "recommended": "x-high",
-        "5": "Local Agentic (Preserve Thinking)", "agentic": "Local Agentic (Preserve Thinking)",
-        "6": "coder", "coder": "coder",
-        "8": "debugger", "debugger": "debugger", "debug": "debugger", "debugging": "debugger",
+        "1": "native-menu", "native": "native-menu", "off": "off", "flash": "off",
+        "medium": "medium", "standard": "medium",
+        "high": "high",
+        "x-high": "x-high", "xhigh": "x-high", "default": "x-high", "recommended": "x-high",
+        "2": "Local Agentic (Preserve Thinking)", "agentic": "Local Agentic (Preserve Thinking)",
+        "3": "coder", "6": "coder", "coder": "coder",
+        "5": "debugger", "8": "debugger", "debugger": "debugger", "debug": "debugger", "debugging": "debugger",
         "code-debugging": "code-debugging", "code-debugging-deep": "code-debugging-deep", "code debugging deep": "code-debugging-deep", "debugging deep": "code-debugging-deep", "deep debugging": "code-debugging-deep",
     }
-    mapping.update({"7": "inspector", "inspector": "inspector"})
+    mapping.update({"4": "inspector", "7": "inspector", "inspector": "inspector"})
+    mapping.update({level: _REASONING_LEVEL_ALIASES.get(level, level)
+                    for level in _NATIVE_REASONING_OPTIONS})
     selected = mapping.get(choice)
+    if selected == "native-menu":
+        print("\nNative Reasoning")
+        for index, level in enumerate(_NATIVE_REASONING_OPTIONS, 1):
+            print(f"  {index}) {level}")
+        native_choice = _cli_input("Select native reasoning [1-9]: ").strip().lower()
+        if not native_choice:
+            return
+        native_choices = {str(i): level for i, level in enumerate(_NATIVE_REASONING_OPTIONS, 1)}
+        native_choice = native_choices.get(native_choice, native_choice)
+        selected = (_REASONING_LEVEL_ALIASES.get(native_choice, native_choice)
+                    if native_choice in _NATIVE_REASONING_OPTIONS else None)
     if selected is None:
         print("Invalid selection; keeping current reasoning level.")
         return
