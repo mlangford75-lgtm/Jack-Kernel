@@ -780,3 +780,107 @@ def test_backend_chat_preserves_owned_security_and_durable_failure():
             raise AssertionError("durable fence was suppressed")
 
     asyncio.run(run())
+
+
+def test_llamacpp_live_telemetry_is_optional_and_route_scoped(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    import pytest
+
+    fields = {"return_progress", "timings_per_token"}
+    original = {"messages": [{"role": "user", "content": "unchanged"}],
+                "temperature": 0.7, "stream": True}
+    packets = [
+        {"choices": [], "prompt_progress": {"total": 28, "cache": 0, "processed": 8}},
+        *[{"choices": [{"delta": {"content": "x"}, "finish_reason": None}],
+           "timings": {"prompt_n": 28, "cache_n": 0, "predicted_n": n}}
+          for n in range(1, 151)],
+        {"choices": [{"delta": {}, "finish_reason": "stop"}],
+         "usage": {"prompt_tokens": 28, "completion_tokens": 150, "total_tokens": 178}},
+    ]
+
+    class Wire(Client):
+        def __init__(self, errors=()):
+            super().__init__()
+            self.errors = list(errors)
+            self.requests = []
+
+        def build_request(self, method, url, **kwargs):
+            return (url, kwargs["json"])
+
+        async def send(self, request, **kwargs):
+            self.requests.append(request)
+            if self.errors:
+                status, message = self.errors.pop(0)
+                return Response(status, message)
+            return Response(200, lines=[line for packet in packets
+                                        for line in ("data: " + json.dumps(packet), "")]
+                            + ["data: [DONE]", ""])
+
+    async def exercise(profile, enabled, errors=(), auxiliary=False, qualified=False):
+        backend = m.OpenAICompatibleBackend(replace(
+            m.CFG, backend_profile=profile, context_monitor_enabled=enabled))
+        await backend._client.aclose()
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        primary = backend.cfg.backend_base_url.rstrip("/")
+        decision = SimpleNamespace(base_url=primary + "/aux" if auxiliary else primary,
+                                   primary_base_url=primary, alternate_endpoint=auxiliary)
+        monkeypatch.setattr(backend, "_build_stage_request", lambda **_: (dict(original), decision))
+        backend._client = client = Wire(errors)
+        samples = []
+
+        async def sink(**kwargs):
+            if kwargs.get("backend_context_sample"):
+                samples.append(kwargs["backend_context_sample"])
+
+        async def prepare(payload, messages):
+            return payload
+
+        meter = SimpleNamespace(applied_output=1, require_receiving_accounting=lambda: None,
+                                requires_primary_route=lambda: True, prepare_request=prepare)
+        token = m._BACKEND_CONTEXT_SINK.set(sink)
+        meter_token = m._DYNAMIC_REASONING_TURN.set(meter if qualified else None)
+        try:
+            args = dict(messages=original["messages"], secondary_system="",
+                        profile=m.STAGES["extended_initial"])
+            if errors and errors[0][1] == "unknown model":
+                with pytest.raises(m.HTTPException):
+                    [chunk async for chunk in backend.chat_stream(**args)]
+                assert len(client.requests) == 1
+                return client.requests, samples
+            result = [chunk async for chunk in backend.chat_stream(**args)]
+            assert result == packets  # No change to stream or cognitive output.
+            if errors and not auxiliary:
+                assert backend._unsupported_stream_telemetry == fields
+                [chunk async for chunk in backend.chat_stream(**args)]
+                assert not fields.intersection(client.requests[-1][1])
+            for _, payload in client.requests:
+                assert {k: v for k, v in payload.items() if k not in fields} == original
+            return client.requests, samples
+        finally:
+            m._DYNAMIC_REASONING_TURN.reset(meter_token)
+            m._BACKEND_CONTEXT_SINK.reset(token)
+
+    async def run():
+        requests, samples = await exercise("llamacpp", True)
+        assert requests[0][1] == {**original, "return_progress": True, "timings_per_token": True}
+        assert samples[0]["prefill_processed"] == (8, "backend_prompt_progress")
+        assert samples[-1]["total"] == (178, "backend_usage")
+        assert len(samples) < len(packets)
+        requests, _ = await exercise("llamacpp", True, [
+            (400, "unknown parameter return_progress"), (400, "unsupported timings_per_token")])
+        assert [fields.intersection(payload) for _, payload in requests] == [
+            fields, {"timings_per_token"}, set(), set()]
+        for profile, enabled, qualified in (("lmstudio", True, False),
+                                            ("llamacpp", False, False),
+                                            ("llamacpp", True, True)):
+            requests, _ = await exercise(profile, enabled, qualified=qualified)
+            assert not fields.intersection(requests[0][1])
+        requests, _ = await exercise("llamacpp", True, auxiliary=True)
+        assert not fields.intersection(requests[0][1])
+        requests, _ = await exercise("llamacpp", True, [(404, "")], auxiliary=True)
+        assert not fields.intersection(requests[0][1]) and fields <= requests[1][1].keys()
+        await exercise("llamacpp", True, [(400, "unknown model")])
+
+    asyncio.run(run())

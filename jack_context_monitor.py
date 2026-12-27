@@ -175,10 +175,13 @@ def interpret_status(
     # Do not fabricate current counts from a stale completed request, even
     # when the backend provides nothing until EOS.
     current_input = _sample(measurement, "input")
+    prefill_processed = _sample(measurement, "prefill_processed")
+    cached_input = _sample(measurement, "cached_input")
     generated = _sample(measurement, "generated")
     request_total = _sample(measurement, "total")
     if reason == "degraded":
         occupied = current_input = generated = request_total = None
+        prefill_processed = cached_input = None
         retirement = None
         stream_bytes = {}
     available = (actual_capacity - occupied["tokens"]
@@ -209,6 +212,8 @@ def interpret_status(
         "capacity_verified": capacity_verified,
         "occupied": occupied,
         "input": current_input,
+        "prefill_processed": prefill_processed,
+        "cached_input": cached_input,
         "generated": generated,
         "request_total": request_total,
         "available": available,
@@ -369,6 +374,7 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
     detail = label(pad, "Available context: —", 10, MUTED)
     detail.pack(anchor="w", pady=(7, 8))
     input_label = label(pad, "Current input: —", 11)
+    input_label.configure(wraplength=600, justify="left")
     input_label.pack(anchor="w", pady=3)
     generated_label = label(pad, "Generated: —  ·  Request total: —", 11)
     generated_label.pack(anchor="w", pady=3)
@@ -447,7 +453,15 @@ def create_window(*, url: str, token: str, runtime_id: str) -> None:
         bar_color = ACCENT if primary["bar_basis"] == "physical_occupied" else LOGICAL
         paint()
         detail.configure(text=f"Loaded capacity: {format_number(capacity)}  ·  Physical free: {format_number(reading['available'])}")
-        input_label.configure(text=f"Current input: {count(current_input)}  ·  {provenance(current_input)}")
+        input_text = f"Current input: {count(current_input)}  ·  {provenance(current_input)}"
+        prefill = reading["prefill_processed"]
+        cached = reading["cached_input"]
+        if (prefill and current_input and current_input["source"] == "backend_prompt_progress"
+                and prefill["observed_at_unix"] == current_input["observed_at_unix"]):
+            input_text += f"  ·  Prefill: {count(prefill)}/{count(current_input)}"
+        if cached:
+            input_text += f"  ·  Reported cached input: {count(cached)}"
+        input_label.configure(text=input_text)
         generated_label.configure(text=f"Generated: {count(generated)}  ·  Request total: {count(total)}")
         prior = reading["historical_total"]
         prior_input = reading["historical_input"]

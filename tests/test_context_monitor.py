@@ -235,6 +235,14 @@ def test_context_measurement_tracks_real_dispatches_and_never_equates_usage_with
                 assert first["input"]["source"] == "qualified_rendered_input"
                 assert meter._context_measurement is None
 
+                await backend._observe_context_packet(
+                    {"prompt_progress": {"total": 1000, "cache": 200, "processed": 400}},
+                    model="test-model", primary=True)
+                reading = m.interpret_status(await tracker.snapshot(), request_id=ident)
+                assert reading["prefill_processed"]["tokens"] == 400
+                assert reading["cached_input"]["tokens"] == 200
+                assert reading["occupied"] is None and reading["available"] is None
+
                 # Ordinary usage snapshots may exceed the physical context
                 # under rolling generation. They remain cumulative counts.
                 for completion in (120000, 150000):
@@ -274,6 +282,7 @@ def test_context_measurement_tracks_real_dispatches_and_never_equates_usage_with
                 assert reading["working_capacity"] is None
                 assert reading["occupied"] is None and reading["input"] is None
                 assert reading["generated"] is None and reading["request_total"] is None
+                assert reading["prefill_processed"] is None and reading["cached_input"] is None
                 assert reading["historical_total"]["tokens"] == 151000
             finally:
                 k._BACKEND_CONTEXT_SINK.reset(token)
@@ -285,9 +294,13 @@ def test_context_measurement_tracks_real_dispatches_and_never_equates_usage_with
     }) == {}
     assert k._backend_context_counts({"prompt_progress": {"total": 20, "cache": 5, "processed": 7}}) == {
         "input": (20, "backend_prompt_progress"),
+        "prefill_processed": (7, "backend_prompt_progress"),
+        "cached_input": (5, "backend_prompt_progress"),
     }
+    assert k._backend_context_counts({"prompt_progress": {"total": 5, "cache": 2, "processed": 6}}) == {}
     assert k._backend_context_counts({"timings": {"prompt_n": 12, "cache_n": 8, "predicted_n": 4}}) == {
         "input": (20, "backend_timings"), "generated": (4, "backend_timings"),
+        "cached_input": (8, "backend_timings"),
     }
 
 

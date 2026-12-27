@@ -12217,6 +12217,9 @@ def _match_loaded_lmstudio_model(candidates: List[Dict[str, Any]], configured: s
     return [item for item in candidates if wanted == str(item.get("model_key") or "")]
 
 
+_LLAMA_STREAM_TELEMETRY_FIELDS = ("return_progress", "timings_per_token")
+
+
 def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tuple[str, ...]:
     """Only retry a specifically rejected optional, semantics-neutral field.
 
@@ -12224,6 +12227,7 @@ def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tup
     configured sampling policy. Never strip a nonzero min_p.
     """
     allowed = {"id_slot", "stream_options"}
+    allowed.update(field for field in _LLAMA_STREAM_TELEMETRY_FIELDS if payload.get(field) is True)
     min_p = payload.get("min_p")
     if type(min_p) in (int, float) and min_p == 0:
         allowed.add("min_p")
@@ -12270,7 +12274,7 @@ def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tup
             found.append(field)
     # A single explicit rejection can name a coordinated list of fields.
     # Match the whole clause, not unrelated mentions or echoed assignments.
-    known = r"(?<![\w])['\"\x60]?(?:id_slot|min_p|stream_options)['\"\x60]?(?![\w])"
+    known = r"(?<![\w])['\"\x60]?(?:id_slot|min_p|stream_options|return_progress|timings_per_token)['\"\x60]?(?![\w])"
     separator = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
     names = known + r"(?:" + separator + known + r")+"
     rejection = r"(?:unknown|unsupported|unrecognized|unexpected|not supported|not allowed|not permitted|extra forbidden)"
@@ -12368,6 +12372,8 @@ def _backend_context_counts(packet: Any) -> Dict[str, Tuple[int, str]]:
                                     for k in ("total", "cache", "processed"))
         if None not in (total, cached, processed) and cached <= processed <= total:
             counts.setdefault("input", (total, "backend_prompt_progress"))
+            counts["prefill_processed"] = (processed, "backend_prompt_progress")
+            counts["cached_input"] = (cached, "backend_prompt_progress")
     timings = packet.get("timings")
     if isinstance(timings, dict):
         prompt, cached, predicted = (_context_count(timings.get(k))
@@ -12375,6 +12381,7 @@ def _backend_context_counts(packet: Any) -> Dict[str, Tuple[int, str]]:
         if None not in (prompt, cached, predicted):
             counts.setdefault("input", (prompt + cached, "backend_timings"))
             counts.setdefault("generated", (predicted, "backend_timings"))
+            counts.setdefault("cached_input", (cached, "backend_timings"))
     return counts
 
 
@@ -12403,6 +12410,7 @@ class OpenAICompatibleBackend:
         self._rolling_context_origin: str = "unknown"
         self._logical_sequence_limit: int = 0
         self._supports_vision: Optional[bool] = None
+        self._unsupported_stream_telemetry: set[str] = set()
         self._model_metadata_checked: bool = False
         self._reasoning_capabilities: Optional[Tuple[str, Tuple[str, ...], str]] = None
         self._client = httpx.AsyncClient(timeout=cfg.backend_timeout_seconds)
@@ -14289,6 +14297,19 @@ class OpenAICompatibleBackend:
             if url == primary_url:
                 payload = await meter.prepare_request(payload, messages)
 
+        def with_live_telemetry(current_payload: Dict[str, Any]) -> Dict[str, Any]:
+            # Only the observed primary llama.cpp route may negotiate these
+            # optional counters. Never alter an independently measured wire.
+            if (url != primary_url or self.cfg.backend_profile != "llamacpp"
+                    or not self.cfg.context_monitor_enabled
+                    or _BACKEND_CONTEXT_SINK.get() is None
+                    or (meter is not None and meter.applied_output is not None)):
+                return current_payload
+            return {**current_payload, **{
+                field: True for field in _LLAMA_STREAM_TELEMETRY_FIELDS
+                if field not in self._unsupported_stream_telemetry
+            }}
+
         async def send_stream(current_payload: Dict[str, Any], *, allow_aux_fallback: bool = False) -> httpx.Response:
             self._note_durable_backend_dispatch(current_payload, meter, profile)
             _observe_projected_tool_inventory(profile, tools, current_payload)
@@ -14309,7 +14330,7 @@ class OpenAICompatibleBackend:
                     f"Backend streaming request failed during {profile.name}: {exc}",
                     safe=f"Backend streaming request failed during {profile.name}")) from exc
 
-        current_payload = payload
+        current_payload = with_live_telemetry(payload)
         try:
             response = await send_stream(current_payload, allow_aux_fallback=True)
         except httpx.ConnectError:
@@ -14320,6 +14341,7 @@ class OpenAICompatibleBackend:
             url = primary_url
             if meter is not None:
                 current_payload = await meter.prepare_request(unencoded_payload, messages)
+            current_payload = with_live_telemetry(current_payload)
             response = await send_stream(current_payload)
         if (cache_decision.alternate_endpoint and url != primary_url and
                 (response.status_code == 404 or
@@ -14330,11 +14352,12 @@ class OpenAICompatibleBackend:
             url = primary_url
             if meter is not None:
                 current_payload = await meter.prepare_request(unencoded_payload, messages)
+            current_payload = with_live_telemetry(current_payload)
             response = await send_stream(current_payload)
         # Use the same field-specific, bounded compatibility rules as chat.
         # A removed stream_options field affects usage reporting, not SSE.
         vision_retried = False
-        for _ in range(3):
+        for _ in range(3 + sum(field in current_payload for field in _LLAMA_STREAM_TELEMETRY_FIELDS)):
             if response.status_code != 400:
                 break
             if meter is not None and meter.applied_output is not None:
@@ -14371,6 +14394,9 @@ class OpenAICompatibleBackend:
                 )
             current_payload = {key: value for key, value in current_payload.items()
                                if key not in rejected}
+            if url == primary_url:
+                self._unsupported_stream_telemetry.update(
+                    field for field in rejected if field in _LLAMA_STREAM_TELEMETRY_FIELDS)
             if "id_slot" in rejected:
                 self._cache_router.disable_unsupported_hint()
             LOG.warning("Explicit optional streaming field rejection; retrying with only %s removed",
@@ -14399,6 +14425,9 @@ class OpenAICompatibleBackend:
         cache_usage_reported = False
         terminal_seen = False
         rolling_usage = None
+        live_telemetry = any(field in current_payload for field in _LLAMA_STREAM_TELEMETRY_FIELDS)
+        last_context_publish = None
+        seen_progress = seen_timings = False
         try:
             async for event_name, payload_text in iter_backend_sse_payloads(response.aiter_lines()):
                 data_text = payload_text.strip()
@@ -14428,7 +14457,21 @@ class OpenAICompatibleBackend:
                         self._agentic_log_optional_backend_cache_usage(chunk, profile)
                         or cache_usage_reported
                     )
-                await self._observe_context_packet(chunk, model=model, primary=url == primary_url)
+                # Avoid publishing per-token timing updates under load. First
+                # observations, final usage and terminal chunks are never skipped.
+                progress = isinstance(chunk.get("prompt_progress"), dict)
+                timings = isinstance(chunk.get("timings"), dict)
+                if live_telemetry and (progress or timings):
+                    now = time.monotonic()
+                    if (chunk.get("usage") or terminal_seen or (progress and not seen_progress)
+                            or (timings and not seen_timings) or last_context_publish is None
+                            or now - last_context_publish >= 0.35):
+                        await self._observe_context_packet(chunk, model=model, primary=url == primary_url)
+                        last_context_publish = now
+                        seen_progress |= progress
+                        seen_timings |= timings
+                else:
+                    await self._observe_context_packet(chunk, model=model, primary=url == primary_url)
                 yield chunk
             if not terminal_seen:
                 raise BackendStreamInterrupted("Backend stream disconnected before terminal finish.")
@@ -15281,7 +15324,8 @@ class RuntimeActivityTracker:
                 })
                 measured_at = time.time()
                 for key, record in backend_context_sample.items():
-                    if key not in ("input", "generated", "total", "occupied", "capacity"):
+                    if key not in ("input", "generated", "total", "occupied", "capacity",
+                                   "prefill_processed", "cached_input"):
                         continue
                     value, source = record
                     if _context_count(value) is None:
