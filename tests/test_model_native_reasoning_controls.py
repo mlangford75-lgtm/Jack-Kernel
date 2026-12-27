@@ -395,3 +395,72 @@ def test_shared_equivalence_keeps_engineered_profiles(monkeypatch, tmp_path, mod
             assert stale["reasoning_effort"] == "xhigh"
     finally:
         asyncio.run(backend.close())
+
+
+@pytest.mark.parametrize("provider,shape", [
+    ("lmstudio", "template_kwargs"), ("lmstudio", "top_level"),
+    ("llamacpp", "template_kwargs"), ("llamacpp", "top_level"),
+    ("jan", "template_kwargs"), ("custom", "template_kwargs"),
+    ("custom", "top_level"), ("custom", "hybrid"),
+])
+@pytest.mark.parametrize("stream", [False, True])
+def test_thinking_off_budget_survives_actual_dispatch(monkeypatch, tmp_path, provider, shape, stream):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, model="model")
+    monkeypatch.setattr(k, "CFG", replace(k.CFG, backend_profile=provider, qwen_control_shape=shape))
+    monkeypatch.setitem(k.STAGES, "extended_initial", replace(
+        k.STAGES["extended_initial"], thinking=False, reasoning_effort=None, max_tokens=4096))
+    p = asyncio.run(payload(k, stream=stream))
+    assert p["max_tokens"] == 4096
+    if provider == "llamacpp":
+        assert p["thinking_budget_tokens"] == 1
+    if shape in {"template_kwargs", "hybrid"} or provider == "lmstudio":
+        assert p["chat_template_kwargs"]["thinking_budget"] == 1
+    if shape in {"top_level", "hybrid"} and provider not in {"lmstudio", "llamacpp"}:
+        assert p["thinking_budget"] == 1
+
+
+def test_llamacpp_categorical_without_off_uses_budget_not_invalid_effort(monkeypatch, tmp_path):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, model="model")
+    backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile="llamacpp"))
+    try:
+        backend._reasoning_capabilities = ("model", ("low", "high"), "llamacpp_props")
+        profile = replace(k.STAGES["extended_initial"], thinking=False, reasoning_effort=None)
+        p = {"model": "model", "max_tokens": 4096}
+        backend._apply_qwen_controls(p, profile)
+        assert p["thinking_budget_tokens"] == 1
+        assert p["chat_template_kwargs"]["thinking_budget"] == 1
+        assert p["chat_template_kwargs"]["enable_thinking"] is False
+        assert "reasoning_effort" not in p
+        assert "reasoning_effort" not in p["chat_template_kwargs"]
+        assert p["max_tokens"] == 4096
+    finally:
+        asyncio.run(backend.close())
+
+
+@pytest.mark.parametrize("mode,agent,planner", [
+    ("off", "balanced", "balanced"), ("none", "balanced", "balanced"),
+    ("agentic", "flash", "balanced"), ("agentic", "balanced", "balanced"),
+    ("agentic", "coder", "flash"), ("agentic", "coder", "balanced"),
+    ("inspector", "flash", "balanced"), ("inspector", "balanced", "balanced"),
+])
+def test_all_engineered_off_stages_get_budget_without_downgrading_on_stages(
+        monkeypatch, tmp_path, mode, agent, planner):
+    from test_agentic_coder_planner_executor import load as load_mode
+    k = load_mode(monkeypatch, tmp_path, profile=agent, planner=planner, reasoning_level=mode)
+    backend = k.OpenAICompatibleBackend(k.CFG)
+    try:
+        backend._reasoning_capabilities = ("test-model", ("low", "high"), "lmstudio_catalog")
+        for profile in k.STAGES.values():
+            p = {"model": "test-model", "max_tokens": 4096}
+            backend._apply_qwen_controls(p, profile)
+            assert p["max_tokens"] == 4096
+            flags = p["chat_template_kwargs"]
+            assert flags["enable_thinking"] is profile.thinking
+            if profile.thinking:
+                assert "thinking_budget" not in flags
+            else:
+                assert flags["thinking_budget"] == 1
+    finally:
+        asyncio.run(backend.close())

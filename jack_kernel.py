@@ -12411,6 +12411,7 @@ class OpenAICompatibleBackend:
         self._logical_sequence_limit: int = 0
         self._supports_vision: Optional[bool] = None
         self._unsupported_stream_telemetry: set[str] = set()
+        self._warned_missing_reasoning_budget = False
         self._model_metadata_checked: bool = False
         self._reasoning_capabilities: Optional[Tuple[str, Tuple[str, ...], str]] = None
         self._client = httpx.AsyncClient(timeout=cfg.backend_timeout_seconds)
@@ -13506,15 +13507,18 @@ class OpenAICompatibleBackend:
     def _apply_qwen_controls(
         self, payload: Dict[str, Any], profile: StageProfile
     ) -> None:
-        # Thinking-disabled stages request the backend's normal thinking-off
-        # mode. On the existing local budget-capable adapters, also request a
-        # one-token native reasoning budget: zero has caused empty completions.
+        # One host-owned rule for every thinking-off stage, including Flash
+        # and memory passes: request native OFF and a separate one-token
+        # budget wherever the selected control adapter can express it.
         # Never use the total completion allowance to suppress reasoning.
 
         # Explicit standard-wire mode is not a promise that an arbitrary
         # provider supports local native thinking controls. Do not translate
         # those controls into guessed provider parameters or retry on rejection.
         if self.cfg.qwen_control_shape == "openai_standard":
+            if not profile.thinking and not self._warned_missing_reasoning_budget:
+                LOG.warning("Thinking-off requested but standard wire has no native OFF or reasoning-budget control")
+                self._warned_missing_reasoning_budget = True
             return
 
         # Ollama's OpenAI-compatible API maps reasoning_effort onto its native
@@ -13522,6 +13526,11 @@ class OpenAICompatibleBackend:
         if self.cfg.backend_profile == "ollama" or self.cfg.qwen_control_shape == "ollama_openai":
             if not profile.thinking:
                 payload["reasoning_effort"] = "none"
+                # Ollama's compatibility API has no established independent
+                # reasoning-token budget; do not guess a total-output cap.
+                if not self._warned_missing_reasoning_budget:
+                    LOG.warning("Ollama native OFF requested; independent one-token budget unavailable")
+                    self._warned_missing_reasoning_budget = True
             elif NATIVE_MODE and _reasoning_level == "on" and profile.name == "Native answer":
                 payload["reasoning_effort"] = "high"
             elif profile.reasoning_effort:
@@ -13555,9 +13564,9 @@ class OpenAICompatibleBackend:
             "enable_thinking": profile.thinking,
             "preserve_thinking": effective_preserve,
         }
-        if not profile.thinking and self.cfg.backend_profile in {"lmstudio", "llamacpp"}:
-            # Best effort for templates supporting a separate native budget.
-            # Preserve supplied reasoning and the stage's output allowance.
+        if not profile.thinking:
+            # The selected template control shape, not a model-name or agent
+            # allowlist, defines where the separate budget is transmitted.
             kwargs["thinking_budget"] = 1
             if self.cfg.backend_profile == "llamacpp":
                 payload["thinking_budget_tokens"] = 1
@@ -13600,7 +13609,9 @@ class OpenAICompatibleBackend:
             # overriding its startup default. Keep native template flags too.
             if profile.thinking and intent:
                 payload["reasoning_effort"] = intent
-            elif not profile.thinking:
+            elif not profile.thinking and any(v in {"off", "none"} for v in caps[1]):
+                # Categorical models with only positive levels cannot accept
+                # "none". The independent native budget is the fallback.
                 payload["reasoning_effort"] = "none"
 
         shape = self.cfg.qwen_control_shape
@@ -13611,6 +13622,13 @@ class OpenAICompatibleBackend:
         if shape in {"top_level", "hybrid"}:
             payload["enable_thinking"] = profile.thinking
             payload["preserve_thinking"] = effective_preserve
+            if not profile.thinking:
+                # The explicitly selected top-level control shape must not
+                # drop the budget just because no template kwargs are emitted.
+                if self.cfg.backend_profile == "lmstudio":
+                    payload.setdefault("chat_template_kwargs", {})["thinking_budget"] = 1
+                elif self.cfg.backend_profile != "llamacpp":
+                    payload["thinking_budget"] = 1
             if (
                 profile.thinking
                 and intent

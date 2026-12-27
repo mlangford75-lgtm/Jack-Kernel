@@ -227,7 +227,7 @@ def test_one_token_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, 
     assert "thinking_budget" not in p["chat_template_kwargs"]
 
 
-def test_reasoning_suppression_does_not_leak_to_other_backends(monkeypatch, tmp_path):
+def test_reasoning_suppression_respects_selected_control_shape(monkeypatch, tmp_path):
     from dataclasses import replace
     k = load(monkeypatch, tmp_path, planner="balanced")
     profile = k.STAGES["extended_reflection"]
@@ -239,7 +239,10 @@ def test_reasoning_suppression_does_not_leak_to_other_backends(monkeypatch, tmp_
             payload = {"model": "test-model", "max_tokens": 4096}
             backend._apply_qwen_controls(payload, profile)
             assert "thinking_budget_tokens" not in payload
-            assert "thinking_budget" not in payload.get("chat_template_kwargs", {})
+            if shape == "template_kwargs":
+                assert payload["chat_template_kwargs"]["thinking_budget"] == 1
+            else:
+                assert "thinking_budget" not in payload.get("chat_template_kwargs", {})
             assert payload["max_tokens"] == 4096
         finally:
             asyncio.run(backend.close())
