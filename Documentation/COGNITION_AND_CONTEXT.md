@@ -6,10 +6,12 @@ This guide describes Main. Inspector and One-Shot Max development and qualificat
 
 | Selection | Behavior |
 | --- | --- |
-| Off | Direct inference, native thinking off |
-| Low | Disabled |
-| Medium | Direct native Medium reasoning |
-| X-High | Direct native X-High reasoning (default) |
+| `off`, `none` | Native thinking off |
+| `on` | Native thinking on |
+| `minimal`, `low`, `medium`, `high`, `xhigh` | Direct native inference using supported effort equivalents; `xhigh` remains the default |
+| `max` | Highest declared supported reasoning level |
+
+Jack owns reasoning settings for Native and engineered agents. Loaded-model capability discovery resolves compatible controls without changing the engineered stage contracts. Actual enforcement depends on the backend; see [qualification evidence](../QUALIFICATION.md#reasoning-control-qualification-december-27-2026).
 
 ### Agentic
 
@@ -20,7 +22,6 @@ Agentic separates substantive reasoning and execution from long-horizon working-
 | Flash | Off | Deterministic host commit; no second model inference |
 | Balanced (default) | On | Thinking-off memory inference |
 | Thorough | On | Thinking-on memory inference |
-| Translated | On, plus translation extension | Thinking-on memory inference |
 
 The current retrospective receives only the current turn's native reasoning, including observations the model itself recorded. It receives no separately supplied raw tool evidence, receipts, prior memory, user request or frozen answer; Coder distills Coder-Coder reasoning only. Canonical user request and frozen answer ownership remain host-controlled; neither is replayed as a new task into the memory request. Stage 2 uses its own dedicated instructions, cannot execute tools or revise the completed answer, and does not inherit prior native Stage-2 reasoning. The host projects authenticated working knowledge into later turns, preserving consequential evidence and retiring redundant cognition.
 

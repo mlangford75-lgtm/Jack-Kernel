@@ -152,6 +152,24 @@ def test_forced_choice_fallback_is_still_isolated(monkeypatch, tmp_path, stream)
     assert "tools" not in payload and "tool_choice" not in payload
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_balanced_memory_budget_preserves_source_and_output(monkeypatch, tmp_path, stream):
+    k = load(monkeypatch, tmp_path, profile="balanced")
+    stage1 = capture(k, stage="extended_initial", stream=stream)
+    stage2 = capture(k, stage="extended_reflection", stream=stream)
+    assert stage1["chat_template_kwargs"]["enable_thinking"] is True
+    assert "thinking_budget" not in stage1["chat_template_kwargs"]
+    assert stage2["chat_template_kwargs"]["enable_thinking"] is False
+    assert stage2["chat_template_kwargs"]["thinking_budget"] == 1
+    assert stage2["reasoning_effort"] == "none"
+    assert stage2.get("max_tokens") == k.STAGES["extended_reflection"].max_tokens
+    assert stage2.get("max_tokens") != 1
+    assert "tools" not in stage2 and "tool_choice" not in stage2
+    assert_memory_wire(k, stage2["messages"], user="Make a clock.",
+                       answer="Made the clock.",
+                       reasoning="Current R1 obeyed the caller where applicable.")
+
+
 def test_builder_cannot_promote_caller_into_actual_review_stage(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path)
     assert k.build_stage_system_prompt(CALLER, k.STAGES["extended_reflection"], []) == k.AGENTIC_36_STAGE2_PROMPT

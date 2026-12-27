@@ -162,6 +162,24 @@ def test_stream_emits_live_reasoning_text_tool_call_and_required_completed_event
     assert compat._messages({"input": [reasoning_item, {"role": "user", "content": "next"}]}) == [
         {"role": "user", "content": "next"}]
     assert "response.output_text.delta" in kinds
+    # An incremental client must be able to open and append to each text
+    # part without looking ahead to the final response snapshot.
+    text_part = next(e for e in events if e["type"] == "response.content_part.added"
+                     and e["part"]["type"] == "output_text")
+    text_delta = next(e for e in events if e["type"] == "response.output_text.delta")
+    text_done = next(e for e in events if e["type"] == "response.output_text.done")
+    text_closed = next(e for e in events if e["type"] == "response.content_part.done"
+                       and e["part"]["type"] == "output_text")
+    assert text_part["part"]["text"] == ""
+    assert text_delta["delta"] == text_done["text"] == text_closed["part"]["text"] == "OK"
+    assert all(e["item_id"] == text_part["item_id"]
+               and e["output_index"] == text_part["output_index"]
+               and e["content_index"] == 0 for e in (text_delta, text_done, text_closed))
+    assert events.index(text_part) < events.index(text_delta) < events.index(text_done) < events.index(text_closed)
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    # No pre-admission tool events: only the existing completed tool boundary.
+    assert not any(e["type"] == "response.output_item.added"
+                   and e["item"]["type"] == "function_call" for e in events)
     assert kinds[-1] == "response.completed"
     completed = events[-1]["response"]
     assert completed["output_text"] == "OK"
@@ -678,7 +696,13 @@ def test_omni_responses_preserves_partial_output_without_false_success(reason, s
                 for line in chunk.decode().splitlines() if line.startswith("data: ")]
     events = asyncio.run(run())
     assert events[-1]["type"] == "response." + status
-    assert not any(event["type"] == "response.completed" for event in events)
+    assert not any(event["type"] in {"response.completed", "response.output_text.done"} for event in events)
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    opened = next(e for e in events if e["type"] == "response.content_part.added")
+    closed = next(e for e in events if e["type"] == "response.content_part.done")
+    assert opened["item_id"] == closed["item_id"]
+    assert closed["part"]["text"] == partial
+    assert "not-admitted" not in json.dumps(events)
     for value in (plain, events[-1]["response"]):
         assert value["status"] == status
         assert value["output_text"] == partial
@@ -1218,3 +1242,25 @@ def test_parallel_accepted_search_reconciles_new_definitions_without_replacing_o
         assert json.dumps(state.tools) == frozen
     finally:
         compat._RESPONSE_TOOL_KINDS.reset(token)
+
+
+def test_responses_forwards_keepalive_without_dropping_coalesced_events():
+    from types import SimpleNamespace
+
+    async def source(_chat):
+        yield b': jack-keepalive\n\ndata: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}\n\n'
+        yield b"data: [DONE]\n\n"
+
+    jk = SimpleNamespace(CFG=SimpleNamespace(virtual_model="test-model"),
+                         KERNEL=SimpleNamespace(stream=source))
+
+    async def run():
+        return [chunk async for chunk in compat._stream(jk, {}, {})]
+
+    chunks = asyncio.run(run())
+    assert b": jack-keepalive\n\n" in chunks
+    events = [json.loads(line[6:]) for chunk in chunks
+              for line in chunk.decode().splitlines() if line.startswith("data: ")]
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    assert [e["delta"] for e in events if e["type"] == "response.output_text.delta"] == ["hello"]
+    assert events[-1]["type"] == "response.completed"

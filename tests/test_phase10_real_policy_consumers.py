@@ -5,6 +5,7 @@ the existing path gate, protected output closures, and backend transport.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -168,6 +169,9 @@ def test_phase10c_candidate_real_path_release_and_admission(tmp_path):
     script = r'''
 import dataclasses
 import json
+import os
+import sys
+from pathlib import Path
 import jack_kernel as jk
 from jack_phase10_path_enforcement import install
 from jack_policy_integrity import PolicyIntegrityCompromised
@@ -182,8 +186,10 @@ def call(path):
         "name": "write", "arguments": json.dumps({
             "path": path, "content": "safe"})}}
 
-safe = call(r"D:\Projects\Jack\result.txt")
-outside = call(r"D:\Outside\result.txt")
+workspace = Path(json.loads(os.environ["JACK_PATH_POLICY_JSON"])["workspace_root"])
+safe = call(str(workspace / "result.txt"))
+outside_path = str(workspace.parent / "outside" / "result.txt")
+outside = call(outside_path)
 allowed, errors = jk._phase4_partition_structured_tool_calls([safe])
 assert len(allowed) == 1 and not errors
 allowed, errors = jk._phase4_partition_structured_tool_calls([outside])
@@ -193,9 +199,9 @@ payload = {
     "protocol_version": jk.PHASE4_EXECUTOR_ADMISSION_PROTOCOL_VERSION,
     "runtime_id": jk.RUNTIME_ID, "lane_id": jk.LANE_ID,
     "tool_call_id": "candidate", "tool_name": "write",
-    "arguments": {"path": r"D:\Outside\result.txt", "content": "safe"},
-    "executor_cwd": r"D:\Projects\Jack", "executor_platform": "win32",
-    "command_dialect": "powershell",
+    "arguments": {"path": outside_path, "content": "safe"},
+    "executor_cwd": str(workspace), "executor_platform": sys.platform,
+    "command_dialect": "powershell" if os.name == "nt" else "bash",
 }
 # Removing the optional holder would bypass the legacy partition's None branch.
 jk._RUNTIME_PATH_POLICY = None
@@ -235,7 +241,7 @@ jk._JACK_AUTHORITY_LEDGER.close()
         "JACK_FORENSIC_ARCHIVE_MODE": "off",
         "JACK_BACKEND_MODEL": "test-model",
         "JACK_BACKEND_PROFILE": "lmstudio",
-        "JACK_PATH_POLICY_JSON": '{"version":1,"workspace_root":"D:/Projects/Jack","never_paths":[]}',
+        "JACK_PATH_POLICY_JSON": json.dumps({"version": 1, "workspace_root": str(tmp_path / "workspace"), "never_paths": []}),
     })
     result = subprocess.run(
         [sys.executable, "-c", script], cwd=_ROOT, env=env,
@@ -325,6 +331,8 @@ jk._JACK_AUTHORITY_LEDGER.close()
 def test_phase10_credential_resource_registry_binding_is_terminal(tmp_path):
     script = r'''
 import json
+import os
+from pathlib import Path
 import jack_kernel as jk
 import jack_credential_resource_guard as resource
 from jack_phase10_path_enforcement import install
@@ -337,7 +345,7 @@ assert resource._RESOURCE_POLICIES[key] is policy
 install(jk)
 call = {"id": "candidate", "type": "function", "function": {
     "name": "write", "arguments": json.dumps({
-        "path": r"D:\Projects\Jack\safe.txt", "content": "safe"})}}
+        "path": str(Path(json.loads(os.environ["JACK_PATH_POLICY_JSON"])["workspace_root"]) / "safe.txt"), "content": "safe"})}}
 allowed, errors = jk._phase4_partition_structured_tool_calls([call])
 assert allowed and not errors
 resource._RESOURCE_POLICIES.pop(key)
@@ -362,7 +370,7 @@ jk._JACK_AUTHORITY_LEDGER.close()
         "JACK_FORENSIC_ARCHIVE_MODE": "off",
         "JACK_BACKEND_MODEL": "test-model",
         "JACK_BACKEND_PROFILE": "lmstudio",
-        "JACK_PATH_POLICY_JSON": '{"version":1,"workspace_root":"D:/Projects/Jack","never_paths":[]}',
+        "JACK_PATH_POLICY_JSON": json.dumps({"version": 1, "workspace_root": str(tmp_path / "workspace"), "never_paths": []}),
     })
     result = subprocess.run(
         [sys.executable, "-c", script], cwd=_ROOT, env=env,

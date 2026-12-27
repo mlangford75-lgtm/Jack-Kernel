@@ -740,3 +740,43 @@ def test_omni_native_json_object_contract_is_request_local_and_verified(monkeypa
             research._JSON_OBJECT_OUTPUT.reset(token)
 
     asyncio.run(run())
+
+
+def test_backend_chat_preserves_owned_security_and_durable_failure():
+    from jack_policy_integrity import PolicyIntegrityCompromised, PolicyIntegrityUnavailable
+    from jack_credential_guard import ProtectedCredentialInterrupt, CredentialMatch, CredentialClass
+
+    async def run():
+        backend = m.OpenAICompatibleBackend(m.CFG)
+        backend._resolved_model = "test-model"
+        backend._model_metadata_checked = True
+        await backend._client.aclose()
+
+        credential = ProtectedCredentialInterrupt(CredentialMatch(
+            "synthetic", CredentialClass.JACK_API, "synthetic", "release"))
+        for failure in (PolicyIntegrityCompromised(), PolicyIntegrityUnavailable(), credential):
+            class Client:
+                async def post(self, *args, **kwargs):
+                    raise failure
+            backend._client = Client()
+            try:
+                await backend.chat(messages=[{"role": "user", "content": "x"}],
+                                   secondary_system="", profile=m.STAGES["extended_initial"])
+            except Exception as caught:
+                assert caught is failure
+            else:
+                raise AssertionError("owned failure was suppressed")
+
+        fence = m.DurableContinuationFenceUnavailable()
+        def fail_dispatch(*args, **kwargs):
+            raise fence
+        backend._note_durable_backend_dispatch = fail_dispatch
+        try:
+            await backend.chat(messages=[{"role": "user", "content": "x"}],
+                               secondary_system="", profile=m.STAGES["extended_initial"])
+        except m.DurableContinuationFenceUnavailable as caught:
+            assert caught is fence
+        else:
+            raise AssertionError("durable fence was suppressed")
+
+    asyncio.run(run())

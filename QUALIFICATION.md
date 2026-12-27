@@ -38,6 +38,24 @@ These results are already documented in the repository. Raw local captures and r
 
 Sources: [historical qualification record](Documentation/Historical-Build-Record/Omni_v1.6_Qualification_History_2026-12-16.md), sections 15.1 and subsequent promotion/K8/R07 records; [R13 register](Documentation/Governing-Build-Documents/Omni_R13_Failure_Path_Register.md), December 24 entries.
 
+## Reasoning control qualification — December 27, 2026
+
+Candidate [`4f07fa60`](https://github.com/mlangford75-lgtm/Jack-Kernel/commit/4f07fa60b483209feb209ec893a11a835e9d7993), experimental/responses-raw-reasoning. Operator-supplied live qualification summary, not independently reproduced here. Windows, RTX 5070 Ti (16 GB), LM Studio, three installed models advertising boolean reasoning capabilities. The production campaign used the secured Jack entrypoint and a transparent outbound capture proxy, not imported helper payloads.
+
+| Model / context / concurrency | Initial production passes (180 s client cap) | Eventual passes after targeted reruns |
+| --- | ---: | ---: |
+| ling-3.0-tiny / 131,072 / 12 | 40/40 | 40/40 |
+| qwen3.5-9b-mtp / 262,144 / 12 | 37/40 | 40/40 |
+| jack-v.3-sub-agent-mtp / 32,768 / 4 | 36/40 | 38/40 |
+| Total | 113/120 | 118/120 |
+
+- All 237 captured backend calls returned HTTP 200 in the initial production campaign. All 69 thinking-off calls sent `enable_thinking=false` plus `reasoning_effort="none"` and reported zero reasoning tokens; 168 thinking-on calls sent `enable_thinking=true` with no categorical effort string. All 60 Stage-2 calls excluded tools. These observations do not independently establish semantic memory correctness or K8 retirement.
+- Five of seven 600 s targeted reruns passed. One Jack Debugger task encountered the capture proxy's 180 s per-call timeout (HTTP 502); one Deep Debugger task exceeded the 600 s client cap. Both remain incomplete; the report identifies no confirmed Jack defect, not proof of absence.
+- A separate 900-task live helper/direct-backend exercise had 900 HTTP 200 results, 832 correct, 330/330 thinking-off clean, 570/570 thinking-on reasoned. The operator attributed 48 failures to driver output ceilings and 20 to model errors; a separate 90-task diagnostic showed why LM Studio needs `reasoning_effort="none"` rather than relying on the template flag alone. This was not a production Jack campaign and is not combined with the 120-task denominator.
+- One persistent Jack process reportedly handled a Qwen-to-Ling loaded-model reload successfully; both advertised boolean controls. All nine Native labels were source-verified, not interactively qualified. The reported production campaign did not test stock interactive Pi, Codex CLI or AnythingLLM on this commit; earlier runs on other revisions do not requalify it. Live llama.cpp, Spark-X2.6-1.7B, Ollama and categorical multi-level reasoning models remain untested. No claim of universal backend control or final Omni acceptance.
+
+Evidence identifiers (operator-local, not published raw data): `FINAL_REPORT.md`, `TARGETED_QUAL_REPORT_4f07fa60.md`, `prod_120_results.jsonl`, `backend_traces.jsonl`, `timeout_reruns_600s.jsonl`, `test_single_process_reload.py`. The original and rerun denominators are retained; no full campaign repetition is required merely to increase the count. Remaining coverage belongs to the existing applicable Omni qualification, not a new workstream.
+
 ## Exploratory campaigns and publication limits
 
 Large private local-model campaigns informed development, including the December 15 Pi campaigns at 845a7008 and a452709c. The historical qualification record explicitly withdraws numerical aggregate campaign claims pending a reviewed publishable evidence bundle. This index does not reinstate those figures, publish private logs, or infer causal gains. Existing evidence may be reviewed and published with exact configuration, runner, input manifest, original and rerun records, metric definitions and privacy screening. No additional broad campaign is required merely to increase test counts.

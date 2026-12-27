@@ -623,6 +623,7 @@ export default async function (pi) {
       parameters: schema,
       defaultActive: false,
       async execute(toolCallId, params, signal, onUpdate, ctx) {
+        if (providerRefresh) await providerRefresh;
         const selected = metadataBinding;
         if (!selected || selected !== activeRuntimeBinding ||
             String(ctx?.model?.provider || "") !== PROVIDER_NAME || signal?.aborted ||
@@ -1288,9 +1289,11 @@ export default async function (pi) {
         return {block: true, reason: "Historical evidence recall is unavailable for this session."};
       }
     }
-    if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered &&
-        (!metadataBinding || metadataBinding !== activeRuntimeBinding)) {
-      return { block: true, reason: "Jack metadata inspection is unavailable for this session." };
+    if (toolName === INSPECTOR_METADATA_TOOL && metadataRegistered) {
+      if (providerRefresh) await providerRefresh;
+      if (!metadataBinding || metadataBinding !== activeRuntimeBinding) {
+        return { block: true, reason: "Jack metadata inspection is unavailable for this session." };
+      }
     }
     const nativeAtProposal = toolName === "edit" && nativeEditEnabled() &&
       editToolOrigin() === "builtin";

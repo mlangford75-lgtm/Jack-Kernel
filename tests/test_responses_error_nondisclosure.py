@@ -208,6 +208,27 @@ def test_terminal_operational_loop_preserves_incomplete_notice_without_releasing
     assert "call_pending" not in output and CANARY not in output
     assert diagnostics == [("Jack Responses stream outcome: %s", name)]
 
+    class NoticeOnlyKernel:
+        async def stream(self, _body):
+            if False:
+                yield b""
+            raise loop_type(CANARY)
+
+    original_kernel = jk.KERNEL
+    jk.KERNEL = NoticeOnlyKernel()
+    notice_only = asyncio.run(collect())
+    notice_frames = [json.loads(line[6:]) for line in notice_only.splitlines()
+                     if line.startswith("data: ")]
+    notice_part = next(e for e in notice_frames if e["type"] == "response.content_part.added")
+    notice_delta = next(e for e in notice_frames if e["type"] == "response.output_text.delta")
+    assert notice_frames.index(notice_part) < notice_frames.index(notice_delta)
+    assert notice_part["item_id"] == notice_delta["item_id"]
+    assert "Task incomplete" in notice_delta["delta"]
+    assert notice_frames[-1]["type"] == "response.failed"
+    assert not any(e["type"] == "response.output_text.done" for e in notice_frames)
+    assert CANARY not in notice_only
+    jk.KERNEL = original_kernel
+
     # A strict partial document must not acquire a prose suffix. The error
     # retains the operational notice while exact text remains incomplete.
     async def collect_structured():

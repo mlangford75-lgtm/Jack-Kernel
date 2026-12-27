@@ -1374,3 +1374,23 @@ def test_split_tool_name_canary_never_releases_proposal():
     chunks, exc = collect_until_canary_interrupt(source, canaries=make_canaries(secret))
     assert isinstance(exc, guard.StreamingIRQCanaryInterrupt)
     assert streamed_tool_indexes(chunks) == []
+
+
+def test_escaped_fragmented_tool_canary_uses_existing_hard_interrupt():
+    secret = "SYNTHETIC-RELEASE-CANARY"
+    canaries = make_canaries(secret)
+
+    async def source(_body):
+        yield event({"content": "safe text", "tool_calls": [
+            {"index": 0, "id": "call", "function": {
+                "name": "write", "arguments": r'{"\u00'}}
+        ]})
+        yield event({"tool_calls": [{"index": 0, "function": {
+            "arguments": '53' + secret[1:] + '":1}'}}]}, finish_reason="tool_calls")
+        yield b"data: [DONE]\n\n"
+
+    chunks, exc = collect_until_canary_interrupt(source, canaries=canaries)
+    assert isinstance(exc, guard.StreamingIRQCanaryInterrupt)
+    assert visible_text(chunks) == "safe text"
+    assert streamed_tool_indexes(chunks) == []
+    assert streamed_finish_reasons(chunks) == []

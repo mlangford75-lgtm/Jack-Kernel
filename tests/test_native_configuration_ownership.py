@@ -44,6 +44,13 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
         assert payload["chat_template_kwargs"]["enable_thinking"] is (effort != "off")
         assert payload["chat_template_kwargs"]["preserve_thinking"] is False
         assert payload["reasoning_effort"] == {"off": "none", "x-high": "xhigh"}.get(effort, effort)
+        if effort == "off":
+            assert payload["chat_template_kwargs"]["thinking_budget"] == 1
+        else:
+            assert "thinking_budget" not in payload["chat_template_kwargs"]
+        assert payload.get("max_tokens") == k.STAGES["thesis"].max_tokens
+        assert "thinking_budget_tokens" not in payload
+
     finally:
         k._NATIVE_STOP.reset(token)
         asyncio.run(backend.close())

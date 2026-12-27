@@ -95,7 +95,7 @@ Cognition programs are independent of the selected harness. The **3 — Agents**
 
 | Program | Purpose | Status |
 | --- | --- | --- |
-| **Native Reasoning** | Direct native reasoning controls, including thinking-off; supported controls depend on backend capabilities. Low is retired. | Main |
+| **Native Reasoning** | Nine Native settings: `off`, `on`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; effective controls depend on backend capabilities. | Main |
 | **Agentic** | Task execution and frozen answer, followed by working memory. Flash, Balanced and Thorough. Translated is retired. | Main |
 | **Inspector** | Read-only investigation, research and analysis with deterministic authority and corrective guidance. Flash, Balanced and Thorough. | [Main](Documentation/INSPECTOR.md) |
 | **Coder** | Read-only Architect designs; Coder independently implements, verifies and answers. | Main |

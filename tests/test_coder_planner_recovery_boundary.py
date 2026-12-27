@@ -2,7 +2,7 @@
 import ast
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "jack_kernel.py"
@@ -28,7 +28,7 @@ def _load_isolated(*names):
                     isinstance(target, ast.Name) and target.id in constants
                     for target in node.targets))]
     assert {node.name for node in selected if isinstance(node, ast.FunctionDef)} == wanted
-    namespace = {"Any": Any, "Dict": Dict, "List": List, "Optional": Optional,
+    namespace = {"Any": Any, "Dict": Dict, "List": List, "Optional": Optional, "Tuple": Tuple,
                  "json": json, "AGENTIC_CODER_MODE": True,
                  "ForensicConflict": RuntimeError}
     exec(compile(ast.fix_missing_locations(ast.Module(

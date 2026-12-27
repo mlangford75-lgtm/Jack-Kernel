@@ -144,8 +144,9 @@ for dialect in ("bash", "powershell"):
             assert "exact protected credential resource" in decision.reason
 
 # Model-input isolation owns disposition at the client transport seam. The
-# backend intentionally translates that internal interrupt into a generic
-# HTTPException, while the Phase-7 ledger records the original transport fact.
+# backend must preserve the typed interrupt until the public security boundary,
+# while the Phase-7 ledger records the original transport fact.
+from jack_credential_guard import ProtectedCredentialInterrupt
 secret = kernel.CFG.api_key
 before_posts = len(fake.posts)
 
@@ -159,10 +160,15 @@ async def blocked_model_input():
                 "stream": False,
             }
         )
-    except kernel.HTTPException as exc:
-        assert secret not in str(exc.detail)
+    except ProtectedCredentialInterrupt as exc:
+        assert exc.match.boundary == "model_input_dispatch"
+        assert exc.match.direction == "model_bound"
+        assert secret not in str(exc)
+        status, code, notice = kernel.public_security_failure(exc)
+        assert status == 403 and code == "jack_credential_hard_interrupt"
+        assert secret not in notice
         return
-    raise AssertionError("expected backend translation of Phase-7 input interrupt")
+    raise AssertionError("expected typed Phase-7 input interrupt")
 
 asyncio.run(blocked_model_input())
 assert len(fake.posts) == before_posts
@@ -170,7 +176,6 @@ assert len(fake.posts) == before_posts
 # Private rejected tool proposals are screened before they can become model
 # recovery context or an executable call. Check raw values and JSON escapes,
 # including a duplicate key whose first value would otherwise be lost.
-from jack_credential_guard import ProtectedCredentialInterrupt
 escaped = "".join("\\u%04x" % ord(ch) for ch in secret)
 for raw in (json.dumps({"path": secret}),
             '{"path":"' + escaped + '","path":"ordinary.txt"}'):

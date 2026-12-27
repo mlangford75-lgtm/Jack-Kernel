@@ -89,7 +89,10 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert wire["chat_template_kwargs"]["enable_thinking"] is (selected != "flash")
                 assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
                 assert "Reasoning effort is set to" not in str(wire["messages"])
-                assert "thinking_budget" not in wire["chat_template_kwargs"]
+                if selected == "flash":
+                    assert wire["chat_template_kwargs"]["thinking_budget"] == 1
+                else:
+                    assert "thinking_budget" not in wire["chat_template_kwargs"]
                 if selected != "thorough":
                     assert wire["messages"][0]["content"].startswith(header + "\n\nYou are Architect")
                     assert k.CODER_PLANNER_THOROUGH_PREFIX not in str(wire["messages"])
@@ -192,7 +195,7 @@ def test_coder_force_preserve_thinking_with_global_setting_disabled(monkeypatch,
                 await backend._client.aclose()
     asyncio.run(run())
 
-def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_path):
+def test_one_token_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_path):
     from dataclasses import replace
 
     for chosen, selected_stages in (
@@ -207,14 +210,14 @@ def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_p
             profile = k.STAGES[key]
             backend._apply_qwen_controls(p, profile)
             if key in selected_stages:
-                assert "thinking_budget_tokens" not in p
-                assert "thinking_budget" not in p.get("chat_template_kwargs", {})
+                assert p["thinking_budget_tokens"] == 1
+                assert p["chat_template_kwargs"]["thinking_budget"] == 1
                 assert p["chat_template_kwargs"]["enable_thinking"] is False
             else:
                 assert "thinking_budget_tokens" not in p
                 assert "thinking_budget" not in p.get("chat_template_kwargs", {})
 
-    # A stage which enables thinking is never assigned a zero budget,
+    # A stage which enables thinking is never assigned a suppression budget,
     # even if its display name is a flash-stage name.
     k = load(monkeypatch, tmp_path, planner="flash")
     p = {"model": "gpt-oss-20b"}
@@ -222,6 +225,24 @@ def test_zero_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, tmp_p
         p, replace(k.STAGES["coder_planner"], thinking=True)
     )
     assert "thinking_budget" not in p["chat_template_kwargs"]
+
+
+def test_reasoning_suppression_does_not_leak_to_other_backends(monkeypatch, tmp_path):
+    from dataclasses import replace
+    k = load(monkeypatch, tmp_path, planner="balanced")
+    profile = k.STAGES["extended_reflection"]
+    for provider, shape in (("custom", "openai_standard"), ("ollama", "ollama_openai"),
+                            ("custom", "template_kwargs")):
+        backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile=provider,
+                                                    qwen_control_shape=shape))
+        try:
+            payload = {"model": "test-model", "max_tokens": 4096}
+            backend._apply_qwen_controls(payload, profile)
+            assert "thinking_budget_tokens" not in payload
+            assert "thinking_budget" not in payload.get("chat_template_kwargs", {})
+            assert payload["max_tokens"] == 4096
+        finally:
+            asyncio.run(backend.close())
 
 
 def test_planner_internal_rejections_cannot_compete_with_user(monkeypatch, tmp_path):
@@ -481,10 +502,10 @@ def test_coder_planner_cli_selection_and_child_environment(monkeypatch, tmp_path
     monkeypatch.setattr(k, "_cli_input", lambda _: next(answers))
     k._edit_reasoning(cfg)
     assert "  1) Flash (Default)" in output and "  2) Balanced" in output and "  3) Thorough" in output
-    assert "  6) Coder (Qwen 3.6-4.0)" in output
-    assert "  7) Inspector (Read-only)" in output
-    assert "  8) Debugger" in output
-    assert "  2) Medium" in output and "  3) High" in output
+    assert "  3) Coder (Qwen 3.6-4.0)" in output
+    assert "  4) Inspector (Read-only)" in output
+    assert "  5) Debugger" in output
+    assert "  1) Native Reasoning" in output and "  2) Agentic" in output
     assert not any("Low (Disabled)" in row or "9) Debugger" in row for row in output)
     assert not any("One-Shot Max" in row for row in output)
     assert "If Coder reaches its maximum output allowance, Extension starts one fresh" in output
@@ -519,12 +540,15 @@ def test_native_high_and_debugger_effort_menu(monkeypatch, tmp_path):
         choices = iter(answers)
         monkeypatch.setattr(k, "_cli_input", lambda _: next(choices))
         k._edit_reasoning(cfg)
-    for choice, expected in (("1", "off"), ("2", "medium"), ("3", "high"), ("4", "x-high"), ("high", "high")):
-        choose(choice)
+    for i, level in enumerate(k._NATIVE_REASONING_OPTIONS, 1):
+        choose("1", str(i))
+        expected = "x-high" if level == "xhigh" else level
         assert cfg["reasoning_level"] == expected
         assert k._config_to_env(cfg)["JACK_REASONING_LEVEL"] == expected
-    choose("low")
+    choose("high")
     assert cfg["reasoning_level"] == "high"
+    choose("low")
+    assert cfg["reasoning_level"] == "low"
     choose("8", "")
     assert cfg["reasoning_level"] == "code-debugging"
     choose("8", "2")

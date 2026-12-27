@@ -214,6 +214,7 @@ def _consequential_stream_frame(chunk: Any) -> bool:
         "event: response.completed\n", "event: response.failed\n",
         "event: response.incomplete\n",
         "event: response.output_item.done\n",
+        "event: response.output_text.done\n",
         "event: response.function_call_arguments.done\n",
     )):
         return True

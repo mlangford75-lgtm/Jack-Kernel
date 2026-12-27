@@ -294,3 +294,18 @@ def test_nonstream_safe_result_still_runs_evidence_sanitizer():
         "<jack_tool_evidence_receipt"
         not in returned.content.lower()
     )
+
+
+@pytest.mark.parametrize("as_key", [False, True])
+def test_escaped_tool_argument_canary_is_withheld(as_key):
+    secret = "SYNTHETIC-RELEASE-CANARY"
+    escaped = r"\u0053" + secret[1:]
+    args = ('{"' + escaped + '":1,"' + escaped + '":2}'
+            if as_key else '{"content":"' + escaped + '"}')
+    result = SimpleNamespace(content=None, tool_calls=[
+        {"function": {"name": "write", "arguments": args}}
+    ], finish_reason="tool_calls", usage={})
+    jk = make_jack(result)
+    guard.install(jk, canary_policy=make_policy(secret))
+    with pytest.raises(guard.StreamingIRQCanaryInterrupt):
+        asyncio.run(jk.KERNEL.run({}))

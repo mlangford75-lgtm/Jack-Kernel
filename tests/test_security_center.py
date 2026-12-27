@@ -12,9 +12,9 @@ def cfg(monkeypatch, tmp_path):
     monkeypatch.setattr(jk, "_legacy_config_dir", lambda: tmp_path / "legacy")
     return copy.deepcopy(jk.CLI_DEFAULTS)
 
-def test_default_and_persisted_workspace(cfg):
+def test_default_and_persisted_workspace(cfg, tmp_path):
     assert jk._security_center_policies(cfg)[0].workspace_root is None
-    cfg["security_path_policy"] = {"version": 1, "workspace_root": "D:/Jack/work", "never_paths": ["D:/Jack/private"]}
+    cfg["security_path_policy"] = {"version": 1, "workspace_root": str(tmp_path / "work"), "never_paths": [str(tmp_path / "private")]}
     jk._save_cli_config(cfg)
     loaded = jk._load_cli_config()
     assert json.loads(jk._config_to_env(loaded)["JACK_PATH_POLICY_JSON"]) == cfg["security_path_policy"]
@@ -85,9 +85,9 @@ def test_temp_respects_explicit_workspace_lock(factory_windows):
 
 
 
-def test_admin_environment_precedence(cfg, monkeypatch):
-    cfg["security_path_policy"] = {"version": 1, "workspace_root": "D:/Jack/saved", "never_paths": []}
-    raw = json.dumps({"version": 1, "workspace_root": "D:/Jack/admin", "never_paths": []})
+def test_admin_environment_precedence(cfg, monkeypatch, tmp_path):
+    cfg["security_path_policy"] = {"version": 1, "workspace_root": str(tmp_path / "saved"), "never_paths": []}
+    raw = json.dumps({"version": 1, "workspace_root": str(tmp_path / "admin"), "never_paths": []})
     monkeypatch.setenv("JACK_PATH_POLICY_JSON", raw)
     assert jk._config_to_env(cfg)["JACK_PATH_POLICY_JSON"] == raw
 

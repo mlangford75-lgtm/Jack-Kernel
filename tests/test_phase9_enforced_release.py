@@ -812,7 +812,11 @@ def test_consolidated_stream_detects_drift_at_terminal_before_periodic_sweep(tmp
     source.verify_for_scopes("orchestration", "authority")
 
 
-@pytest.mark.parametrize("chunk,expected", [(b"data: [DONE]\n\n", True)])
+@pytest.mark.parametrize("chunk,expected", [
+    (b"data: [DONE]\n\n", True),
+    (b"event: response.output_text.done\ndata: {}\n\n", True),
+    (b"event: response.output_text.delta\ndata: {}\n\n", False),
+])
 def test_consequence_frame_detection_does_not_qualify_model_output(chunk, expected):
     from jack_phase9b_enforcement import _consequential_stream_frame
     assert _consequential_stream_frame(chunk) is expected

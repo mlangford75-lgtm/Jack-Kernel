@@ -47,6 +47,7 @@ let configuredSource = "unknown";
 let virtualModel = "test-model";
 let legacyHealthRequests = 0;
 let managedMetadata = false;
+let holdIdentity = null;
 let managedRecall = false;
 const metadataRequests = [];
 const lifecycleReports = [];
@@ -71,6 +72,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (req.url === "/health" || req.url === "/jack/runtime-identity") {
+    if (req.url === "/jack/runtime-identity" && holdIdentity) await holdIdentity;
     if (req.url === "/health") legacyHealthRequests++;
     if (req.url === "/jack/runtime-identity" && identityStatus !== 200) {
       res.statusCode = identityStatus;
@@ -716,6 +718,21 @@ assert.equal(JSON.parse(result.content[0].text).size_bytes, 7699);
 assert.equal(metadataRequests.at(-1).body.params.name, "file_metadata");
 assert.equal(metadataRequests.at(-1).auth, "Bearer metadata-test-token");
 assert.equal(metadataRequests.filter(r => r.body.method === "tools/list").length, 1);
+// While identity is being revalidated, metadata admission and execution must
+// wait without restoring stale authority or issuing a premature read.
+let releaseIdentity;
+holdIdentity = new Promise(resolve => { releaseIdentity = resolve; });
+const refresh = Promise.all((managedHandlers.get("message_end") || []).map(fn =>
+  fn({message: {role: "assistant"}}, managedCtx)));
+const pendingHook = Promise.all((managedHandlers.get("tool_call") || []).map(fn =>
+  fn({toolName: metadataName, input: {path: "clock.html"}}, managedCtx)));
+const pendingRead = definition.execute("metadata-refresh-call", {path: "clock.html"}, undefined, undefined, managedCtx);
+releaseIdentity();
+holdIdentity = null;
+await refresh;
+assert(!(await pendingHook).some(outcome => outcome?.block));
+assert.equal((await pendingRead).content[0].type, "text");
+
 await assert.rejects(() => definition.execute("wrong-provider", {path: "clock.html"}, undefined, undefined, {...managedCtx, model: {provider: "other"}}));
 await assert.rejects(() => definition.execute("bad-args", {path: "clock.html", command: "write"}, undefined, undefined, managedCtx));
 managedMetadata = false;
