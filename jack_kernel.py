@@ -26939,17 +26939,19 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     """Select a stock harness and workspace for the next Kernel start."""
     from jack_agent_connections import discover_agents
 
-    installations = discover_agents()
+    installations = {item.name: item for item in discover_agents()}
+    # Omni v1.7 §22 defines the menu; discovery only determines availability.
+    harnesses = ("Pi", "Codex CLI", "OpenCode", "Jan.ai", "Odysseus")
+    implemented = {"Pi", "Codex CLI"}
     print("\nHarness Launcher")
     print("Stock harnesses remain independently installed.")
     print(f"Selected: {cfg.get('harness_name') or 'NONE (server only)'}")
     if cfg.get("harness_name"):
         print(f"Workspace: {cfg.get('harness_workspace') or 'NOT CONFIGURED'}")
-    for index, installation in enumerate(installations, 1):
-        availability = {"Pi": "portable Pi candidate",
-                        "Codex CLI": "experimental inference only"}.get(
-                            installation.name, "detected; adapter not implemented")
-        print(f"  {index}  {installation.name} [{availability}]")
+    for index, name in enumerate(harnesses, 1):
+        status = (" [coming soon]" if name not in implemented else
+                  " [not detected]" if name not in installations else "")
+        print(f"  {index}  {name}{status}")
     print("  N  None (server only)")
     print("  0  Back")
     choice = _cli_input("Harness: ").strip().lower()
@@ -26960,11 +26962,15 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     if not choice.isascii() or not choice.isdecimal() or len(choice) > 4:
         return
     selected = int(choice)
-    if not 1 <= selected <= len(installations):
+    if not 1 <= selected <= len(harnesses):
         return
-    installation = installations[selected - 1]
-    if installation.name not in {"Pi", "Codex CLI"}:
-        print("This harness is detected, but its connection adapter is not implemented.")
+    name = harnesses[selected - 1]
+    if name not in implemented:
+        print(f"{name} launcher integration is not implemented yet.")
+        return
+    installation = installations.get(name)
+    if installation is None:
+        print(f"{name} installation not detected. Install it independently or select server only.")
         return
     raw = _cli_input("Workspace directory (0 Back): ").strip()
     if not raw or raw == "0":
@@ -26979,7 +26985,7 @@ def _connect_agent_from_cli(cfg: Dict[str, Any]) -> None:
     if installation.name == "Codex CLI":
         print("Experimental inference only: native sandbox and approvals remain active.")
         print("Jack executor admission is NOT qualified for Codex native tools.")
-        print("Use a disposable workspace; the temporary Codex home does not inherit personal settings.")
+        print("Use a disposable workspace for qualification. Normal Codex settings and history are preserved.")
     cfg.update(harness_name=installation.name, harness_workspace=str(workspace))
     print(f"Configured {installation.name} / {workspace}")
     print("Select 1 Start Kernel to start Jack and connect this harness.")

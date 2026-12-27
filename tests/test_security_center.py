@@ -349,10 +349,10 @@ def test_global_irq_short_effective_match_requires_confirmation(cfg, monkeypatch
 
 
 
-def test_harness_launcher_configures_without_starting_server(monkeypatch, tmp_path):
+def test_harness_launcher_configures_without_starting_server(monkeypatch, tmp_path, capsys):
     import jack_agent_connections as connections
     prompts = []
-    answers = iter(["1", str(tmp_path)])
+    answers = iter(["2", str(tmp_path)])
 
     def ask(prompt):
         prompts.append(prompt)
@@ -368,6 +368,7 @@ def test_harness_launcher_configures_without_starting_server(monkeypatch, tmp_pa
     settings = {}
     jk._connect_agent_from_cli(settings)
     assert prompts == ["Harness: ", "Workspace directory (0 Back): "]
+    assert "Normal Codex settings and history are preserved." in capsys.readouterr().out
     assert settings == {"harness_name": "Codex CLI",
                         "harness_workspace": str(tmp_path.resolve())}
     monkeypatch.setattr(jk, "_cli_input", lambda prompt: "n")
@@ -384,6 +385,32 @@ def test_harness_launcher_back_preserves_selection(monkeypatch):
     settings = {"harness_name": "Codex CLI", "harness_workspace": "old"}
     jk._connect_agent_from_cli(settings)
     assert settings == {"harness_name": "Codex CLI", "harness_workspace": "old"}
+
+
+@pytest.mark.parametrize("choice", ["1", "3", "4", "5", "6", "0"])
+def test_harness_launcher_fixed_scope_and_unavailable_selection(monkeypatch, capsys, choice):
+    import jack_agent_connections as connections
+    monkeypatch.setattr(connections, "discover_agents", lambda: (
+        connections.AgentInstallation("OpenClaw", "openclaw"),
+        connections.AgentInstallation("OpenCode", "opencode"),
+        connections.AgentInstallation("OpenHands", "openhands"),
+        connections.AgentInstallation("Codex CLI", "codex"),
+    ))
+    prompts = iter([choice])
+    monkeypatch.setattr(jk, "_cli_input", lambda prompt: next(prompts))
+    settings = {"harness_name": "Codex CLI", "harness_workspace": "old"}
+    jk._connect_agent_from_cli(settings)
+    assert settings == {"harness_name": "Codex CLI", "harness_workspace": "old"}
+    output = capsys.readouterr().out
+    assert [line for line in output.splitlines() if line.startswith("  ")] == [
+        "  1  Pi [not detected]",
+        "  2  Codex CLI",
+        "  3  OpenCode [coming soon]",
+        "  4  Jan.ai [coming soon]",
+        "  5  Odysseus [coming soon]",
+        "  N  None (server only)",
+        "  0  Back",
+    ]
 
 
 def test_legacy_local_quarantine_ceiling_is_retired_without_changing_sensitivity(cfg, monkeypatch, capsys):
