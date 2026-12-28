@@ -1,4 +1,6 @@
-# Jack Kernel — Programmable Cognition, Deterministic Control
+<p align="center"><img src="assets/jack-logo.webp" alt="Jack logo" width="132"></p>
+<h1 align="center">Jack Kernel</h1>
+<p align="center"><strong>Programmable Cognition, Deterministic Control</strong></p>
 
 **An independent inference kernel providing shared deterministic services to AI applications and agent harnesses.**
 
