@@ -9,7 +9,7 @@ For screenshots only, install Playwright into the Python environment used by the
     python -m pip install playwright
     python -m playwright install chromium
 
-On Unix use python3 if needed. Jill invokes Python in isolated mode, so use an activated virtual environment or system installation, not a user-site-only install. Browser sandbox failures are reported; never disable the sandbox. Active browser content is not a read-only security boundary, even with a fresh context and HTTP routing restrictions. Run only on explicitly authorized local content under your existing execution policy.
+On Unix use python3 if needed. Jill invokes Python in isolated mode, so use an activated virtual environment or system installation, not a user-site-only install. Provider resolves Playwright Chromium, then PATH-installed Chromium/Chrome/Edge and standard Windows browser installation locations. It never recursively searches the filesystem or asks the model to locate an executable. Browser sandbox failures are reported; never disable the sandbox. Active browser content is not a read-only security boundary, even with a fresh context and HTTP routing restrictions. Run only on explicitly authorized local content under your existing execution policy.
 
 ## CLI surface (Jack or any authorized local executor)
 
@@ -33,4 +33,4 @@ Jack's provider is an independent executor-side implementation candidate; automa
 
 ## Qualification
 
-Python arithmetic and recovery unit tests pass locally; browser capture was attempted, but the installed Playwright package lacked Chromium, and no sandbox bypass was attempted. Jill Rust and live browser qualification are separate. 
+Python arithmetic and recovery unit tests pass locally; browser capture was attempted, but the installed Playwright package lacked bundled Chromium and the system Chromium launcher had a missing executable, and no sandbox bypass was attempted. Jill Rust and live browser qualification are separate. 

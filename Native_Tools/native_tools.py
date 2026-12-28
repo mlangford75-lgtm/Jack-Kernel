@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import time
 import uuid
@@ -111,7 +112,18 @@ def screenshot(source, workspace, output, width, height):
             raise ValueError("source must be an existing workspace file")
         url = path.as_uri()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(chromium_sandbox=True)
+        # Resolve once at the provider boundary, never ask the model to search.
+        bundled = Path(pw.chromium.executable_path)
+        executable = str(bundled) if bundled.is_file() else None
+        if not executable:
+            executable = next((p for name in ("chromium","chromium-browser","google-chrome","msedge") if (p:=shutil.which(name))), None)
+        if not executable and os.name=="nt":
+            candidates = [Path(base)/suffix for base in (os.environ.get("PROGRAMFILES"),os.environ.get("PROGRAMFILES(X86)"),os.environ.get("LOCALAPPDATA")) if base for suffix in ("Microsoft/Edge/Application/msedge.exe","Google/Chrome/Application/chrome.exe")]
+            executable = next((str(p) for p in candidates if p.is_file()),None)
+        # No retries with weakened security. If no browser is found, Playwright
+        # emits its standard actionable missing-install diagnostic.
+        options = {"executable_path":executable} if executable else {}
+        browser = pw.chromium.launch(chromium_sandbox=True, **options)
         try:
             context = browser.new_context(viewport={"width":width, "height":height}, service_workers="block")
             # Reduce accidental HTTP access; this is not OS-level containment.
@@ -137,7 +149,7 @@ def screenshot(source, workspace, output, width, height):
         f.flush()
         os.fsync(f.fileno())
     return {"path":str(output),"sha256":digest(data),"width":actual_width,"height":actual_height,
-            "provider":"playwright/chromium","readiness":"load and fonts.ready","format":"png"}
+            "provider":"playwright/chromium","browser":executable or "playwright default","readiness":"load and fonts.ready","format":"png"}
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
