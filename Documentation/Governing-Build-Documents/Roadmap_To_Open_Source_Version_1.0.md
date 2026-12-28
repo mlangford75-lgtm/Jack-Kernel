@@ -49,6 +49,10 @@ The future-upgrade proposals — Jack Library (Disposable Library), Jack Native 
 
 The project does not need another tool, compulsory inference stage, memory redesign, new agent or generalized orchestration service to earn Version 1.0.
 
+### 2.2 Jill — independent companion project
+
+Jill is planned as the native companion harness for Jack Kernel Version 1, with standalone operation and cooperative integration. It is independently developed and released, with no dependency in either direction. Jill's implementation or qualification is not a Jack Version 1 acceptance gate, and does not replace any of the existing mandatory stock-harness qualification targets. No present Jill capability or integration qualification is claimed.
+
 ## 3. The remaining build sequence
 
 Follow the existing Omni v1.7 Section 5 dependency order. These are completion packages, not a claim that all listed implementation is missing or that earlier established evidence must be repeated.
