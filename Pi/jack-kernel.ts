@@ -8,6 +8,95 @@ const PROVIDER_NAME = "jack-kernel";
 const MANAGED_LOCAL = process.env.JACK_PI_MANAGED_LOCAL === "1";
 const MANAGED_LANE = String(process.env.JACK_PI_EXPECTED_LANE_ID || "").trim();
 const DEFAULT_JACK_URL = "http://127.0.0.1:8001";
+// Optional operator-authorized shadow preservation at Pi's actual pre-tool
+// boundary. This is a byte snapshot, not a claim of shell containment or
+// mutation success. Never derive the storage location from model arguments.
+export async function preserveNativeFileBeforeMutation(recoveryRoot, cwd, target, invocation) {
+  if (!path.isAbsolute(recoveryRoot) || !cwd || typeof target !== "string" ||
+      !target || target.startsWith("~") || target.startsWith("@")) {
+    throw new Error("Recovery requires an absolute operator root and a literal native file path");
+  }
+  const f = fs.promises;
+  const within = (root, item) => {
+    const r = path.relative(root, item);
+    return r === "" || (!path.isAbsolute(r) && r !== ".." && !r.startsWith(".." + path.sep));
+  };
+  const workspace = await f.realpath(cwd);
+  const resolved = path.resolve(cwd, target);
+  if (!within(workspace, resolved) || resolved === workspace) {
+    throw new Error("Recovery covers files within the executor workspace only");
+  }
+  const root = await f.realpath(recoveryRoot);
+  if (path.relative(root, recoveryRoot) !== "" || within(workspace, root) || within(root, workspace)) {
+    throw new Error("Recovery root must be an existing independent, non-linked directory");
+  }
+  const rootStat = await f.lstat(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() ||
+      (process.platform !== "win32" && (rootStat.mode & 0o077) !== 0)) {
+    throw new Error("Recovery root must be operator-private");
+  }
+  const relative = path.relative(workspace, resolved);
+  let candidate = workspace;
+  for (const component of relative.split(path.sep)) {
+    candidate = path.join(candidate, component);
+    let st;
+    try { st = await f.lstat(candidate); }
+    catch (e) {
+      if (e?.code === "ENOENT") return {status:"no_original"};
+      throw e;
+    }
+    if (st.isSymbolicLink() || path.relative(candidate, await f.realpath(candidate)) !== "") {
+      throw new Error("Recovery does not cover linked paths");
+    }
+    if (candidate !== resolved && !st.isDirectory()) throw new Error("Invalid file ancestry");
+    if (candidate === resolved && !st.isFile()) throw new Error("Recovery covers regular files only");
+  }
+  const source = await f.open(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const before = await source.stat({bigint:true});
+    const named = await f.lstat(resolved, {bigint:true});
+    if (!before.isFile() || !named.isFile() || before.dev !== named.dev ||
+        before.ino !== named.ino || path.relative(resolved, await f.realpath(resolved)) !== "") {
+      throw new Error("File identity changed before capture");
+    }
+    const id = crypto.randomUUID();
+    const entry = path.join(root, id);
+    await f.mkdir(entry, {mode:0o700});
+    const payload = await f.open(path.join(entry,"payload"), "wx", 0o600);
+    const hash = crypto.createHash("sha256");
+    let size = 0;
+    try {
+      const buffer = Buffer.alloc(1024*1024);
+      for (;;) {
+        const {bytesRead} = await source.read(buffer, 0, buffer.length, null);
+        if (!bytesRead) break;
+        const chunk = buffer.subarray(0,bytesRead);
+        hash.update(chunk);
+        await payload.writeFile(chunk);
+        size += bytesRead;
+      }
+      await payload.sync();
+    } finally { await payload.close(); }
+    const after = await source.stat({bigint:true});
+    const finalName = await f.lstat(resolved, {bigint:true});
+    if (before.size !== BigInt(size) || before.size !== after.size ||
+        before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs ||
+        finalName.dev !== before.dev || finalName.ino !== before.ino ||
+        finalName.mtimeNs !== after.mtimeNs || finalName.ctimeNs !== after.ctimeNs ||
+        path.relative(resolved, await f.realpath(resolved)) !== "") {
+      throw new Error("File changed during capture; partial record retained as unresolved");
+    }
+    const record = {version:1,id,workspace,path:relative.split(path.sep).join("/"),
+      sha256:hash.digest("hex"),size,captured_unix:Math.floor(Date.now()/1000),
+      coverage:"structured-file-bytes",capture_state:"pre_execution_snapshot",
+      executor:"pi",call_id:invocation};
+    const metadata = await f.open(path.join(entry,"record.json"),"wx",0o600);
+    try { await metadata.writeFile(JSON.stringify(record)); await metadata.sync(); }
+    finally { await metadata.close(); }
+    return {status:"captured",id};
+  } finally { await source.close(); }
+}
+
 // Pi's documented default output allowance. LM Studio's model-list API
 // reports context capacity, not a separate generation-output ceiling.
 const PI_DEFAULT_MAX_TOKENS = 16384;
@@ -813,12 +902,12 @@ export default async function (pi) {
   // Native edit is available by default when selected by Pi. Retain the
   // previous operator switch as an explicit opt-out, not an authority grant.
   const nativeEditEnabled = () => process.env.JACK_PI_NATIVE_EDIT_EXPERIMENT !== "0";
-  function editToolOrigin() {
+  function nativeToolOrigin(name) {
     if (typeof pi.getAllTools !== "function") return "unknown";
     try {
       const registered = pi.getAllTools();
       if (!Array.isArray(registered)) return "unknown";
-      const matches = registered.filter((entry) => entry?.name === "edit");
+      const matches = registered.filter((entry) => entry?.name === name);
       if (matches.length === 0) return "absent";
       // Ambiguous registrations or unknown sources must NOT cause false
       // blocking of a custom/SDK edit override.
@@ -826,7 +915,7 @@ export default async function (pi) {
       const source = matches[0]?.sourceInfo?.source;
       const rawPath = matches[0]?.sourceInfo?.path;
       const sourcePath = String(rawPath || "").replace(/^<|>$/g, "");
-      return source === "builtin" && sourcePath === "builtin:edit"
+      return source === "builtin" && sourcePath === "builtin:" + name
         ? "builtin"
         : "other";
     } catch {
@@ -834,6 +923,8 @@ export default async function (pi) {
     }
     return "unknown";
   }
+
+  const editToolOrigin = () => nativeToolOrigin("edit");
 
   function syncNativeEditGuidance(event, ctx) {
     // Native-only: never impose this instruction on third-party/SDK editors.
@@ -1360,6 +1451,26 @@ export default async function (pi) {
           return { block: true, reason: "Jack executor admission binding changed before execution." };
         }
         if (operationalNotice) return { block: true, reason: operationalNotice };
+        // Explicit operator opt-in grants preservation of already-admitted
+        // workspace originals. Custom tools and arbitrary shell are not covered.
+        const recycleRoot = String(process.env.JACK_PI_RECYCLE_ROOT || "").trim();
+        if (recycleRoot && (toolName === "write" || toolName === "edit") &&
+            nativeToolOrigin(toolName) === "builtin") {
+          try {
+            const captured = await preserveNativeFileBeforeMutation(
+              recycleRoot, String(ctx?.cwd || ""), event?.input?.path, callId);
+            if (captured.status === "captured") {
+              // Operator/recovery record is a snapshot, never a tool success receipt.
+              if (ctx?.hasUI) ctx.ui.notify("Recycle Bin preserved original " + captured.id, "info");
+            }
+          } catch (error) {
+            console.error("[jack-kernel] Recycle Bin capture failed:", error);
+            return {block:true,reason:"Opt-in Recycle Bin could not preserve the original; native mutation not executed. Check operator recovery configuration or continue independent work."};
+          }
+          if (binding !== activeRuntimeBinding || nativeToolOrigin(toolName) !== "builtin") {
+            return {block:true,reason:"Executor binding changed during preservation; mutation not executed."};
+          }
+        }
         const session = String(ctx?.sessionManager?.getSessionId?.() || "");
         const id = callId;
         const target = event?.input?.path;

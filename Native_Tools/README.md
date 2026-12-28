@@ -29,8 +29,16 @@ Each UUID record contains payload and record.json with original workspace, relat
 
 Jill automatically retains original bytes for its native structured workspace write/edit when the content changes, continuing its existing pre-edit backup behavior. Jill's native recovery CLI works without Python, with the app closed: `jill --recycle-list` and `jill --recycle-restore ID NEW_PATH`. Add `--data-dir PATH` for a non-default runtime. Session scratch is separate from recovery, and is deleted with its session. Old session-local .bak files remain unchanged.
 
-Jack's provider is an independent executor-side implementation candidate; automatic pre-execution interception, reconciliation, UATE/ACG discovery/exposure, remote executor routing, and the Recycle Bin launcher toggle remain follow-on work. No changes to Jack cognitive stages, tool authority or main. Only invoke the CLI through an already-authorized execution route. This is not a claim of full Recycle Bin whitepaper coverage.
+Jack now has an opt-in pre-execution Pi adapter for positively identified built-in write/edit calls. Existing Jack path admission must return ALLOW before the adapter attempts preservation. Other harnesses, arbitrary shell effects, custom tools, reconciliation, UATE/ACG discovery/exposure, remote executor routing, and the launcher toggle remain follow-on work. No changes to Jack cognitive stages, tool authority or main. Only invoke the CLI through an already-authorized execution route. This is not a claim of full Recycle Bin whitepaper coverage.
 
 ## Qualification
 
 Python arithmetic and recovery unit tests pass locally; browser capture was attempted, but the installed Playwright package lacked bundled Chromium and the system Chromium launcher had a missing executable, and no sandbox bypass was attempted. Jill Rust and live browser qualification are separate. 
+
+## Opt-in Pi pre-execution preservation
+
+Choose an existing private directory outside the executor workspace and set JACK_PI_RECYCLE_ROOT in the environment before starting Pi through Jack. On Unix use mode 0700; on Windows restrict directory ACLs to the operator. This explicitly opts in to reading and retaining admitted workspace originals. Do not point it at a project directory or a credential store. Unset the variable to restore previous behavior. No other harness is affected.
+
+For admitted built-in write/edit, capture the existing regular-file bytes before release, record the digest, source path and call ID, and retain the snapshot even if the operation later fails. A new file has no original. If a covered capture fails, that invocation is not executed; independent work can continue. This is a pre-execution snapshot, not proof of a completed mutation, a consistent snapshot under malicious concurrent writers, or universal filesystem interception. Linked paths, external paths and arbitrary shell calls are not covered. No new model-facing tool, inference, stage instructions or recovery authority is introduced. Use the existing operator-only recycle-list and recycle-restore commands with the same root.
+
+Local qualification: Node syntax check and focused Node test of the real preservation helper (existing bytes larger than one copy chunk, SHA-256, absence, path escape, link refusal and non-mutation) passed. The full Pi admission/launch path and live model behavior remain unqualified. No release promotion.
