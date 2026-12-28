@@ -101,6 +101,32 @@ The loop is bounded by an operator-approved campaign objective, budget, executio
 
 A library entry must not hide an infrastructure defect that should be corrected at its source. A successful alternative method is not automatically proof that the original method was broken. Respect the Building Philosophy's evidence-driven friction correction and cognitive non-interference.
 
+### 3.2 Universal harness capability improvement — owner direction, December 28, 2026
+
+Jack must be able to improve the realized capabilities of any harness through its qualified universal interfaces, not merely improve the local model or its companion Jill. This is a permanent design objective of Evolution; it does not assert that arbitrary harnesses are currently compatible or that Jack controls unmediated effects. The harness retains its native workflow, interaction and execution. Jack improves the environment around those operations without requiring a harness fork, a particular model, provider, OS or protocol. Jill is a reference client, not an authority or dependency.
+
+Use existing mechanisms as one complementary architecture:
+
+| Mechanism | Contribution |
+| --- | --- |
+| ACG and report-only Debugger | Detect and diagnose evidenced operational friction and meaningful successes |
+| UATE and qualified native-tool adapters | Discover actual capabilities, names, schemas, effects and availability |
+| Environmental Cognitive Engineering (ICM) | Offer concise task-relevant maps and tested procedures on demand |
+| Disposable Library | Retrieve verified, applicable knowledge with bounded disposable lookup context |
+| Evolution | Investigate, test, admit, revise and revoke improvements outside the ordinary inference path |
+| Endless Context | Recover authorized historical evidence; never substitute historical claims for verified reusable knowledge |
+| Existing Jack cognitive modes | Apply the approved role and reasoning contracts; no new mandatory cognitive stage |
+
+Capture useful discoveries from any authorized harness, including successful work. Each candidate must distinguish a generalizable procedure, a model/endpoint-specific limitation, a harness/executor-specific integration, an environment/version-specific fact, and an unresolved observation. Scope against actual interface capability, version, execution location and applicable conditions, not name or branding. For example, a verified way to invoke a screenshot provider learned in one harness can be offered in another that actually exposes a compatible schema; a Pi-specific editor mismatch procedure must not be projected into an unrelated editor without testing. Reuse source and verification identity rather than copy full traces into every environment.
+
+When a capability is absent, first determine whether the harness or existing authorized provider already supplies an alternative. Repair proven adapter/provider defects at their responsible boundary; do not conceal a defect by adding a knowledge entry or hardcoding an instruction for a single model. Improvements can include concise ICM guidance, reusable tool procedures, discovery mappings, qualified adapters, and authorized configuration/code corrections. Tools and guidance are progressively discoverable and do not add mandatory prompt loading or model inference to successful ordinary work.
+
+Evolution is the governed self-improvement loop, not a production supervisor. Candidates remain isolated from live behavior until independently demonstrated and admitted under existing scope and policy. Low-risk knowledge admission may operate under an explicitly preauthorized curator policy; executable changes, authority/security policy, production deployment and release promotion retain their existing explicit owner approvals. Do not autonomously install tooling, export user data, broaden privileges, alter protected cognitive contracts or push code. A search miss or tool failure is not automatic permission to launch a campaign.
+
+**Qualification:** begin with one real recurring friction case and one qualified harness. Compare matched tasks before/after improvement using the same model/settings; test unseen variants, negative applicability and actual tool outcomes. Then verify transfer through a second genuinely compatible harness (or record the reason transfer is unsupported). Measure correctness, avoidable retries, context, inference/tool costs and regressions, including amortized improvement costs. Preserve unrelated capability and stock-harness behavior. A transferable artifact is not automatically transferable qualification.
+
+This direction supplements the existing EV milestones; no extra Version 1 gate, new mandatory agent or replacement of current Agentic Memory, K8, frozen A1, Coder role isolation, Inspector or task continuity contracts is authorized.
+
 ## 4. Jack Library and three distinct forms of memory
 
 [*The Disposable Library — Jack Library v1.0*](Jack_Library_Whitepaper_v1.0.md) is the dedicated public architecture for familiar offline search and fetch, deterministic lookup first, independent curation, reference snapshots and disposable lookup context. The owner-supplied Version 1 manuscript is its design source. This Evolution paper governs the improvement campaign; the Library paper governs the knowledge service and its retrieval/admission contract. Jack Library is a candidate realization of [Endless Context §15 and EC-7](Jack_Endless_Context_Whitepaper_v2.0.md#15-later-enhancement--selective-kernel-memory), not a competing memory stack.
