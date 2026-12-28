@@ -25723,7 +25723,9 @@ def _query_lmstudio_loaded_models_cli(cfg: Dict[str, Any], timeout: float = 1.5)
         (f"{root}/api/v0/models", _parse_lmstudio_v0_loaded_llms),
     ]
     last_error: Optional[Exception] = None
-    with httpx.Client(timeout=timeout) as client:
+    from urllib.parse import urlsplit
+    loopback = urlsplit(root).hostname in {"127.0.0.1", "localhost", "::1"}
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not loopback) as client:
         for url, parser in attempts:
             try:
                 r = client.get(url, headers=_backend_headers_from_cli(cfg))
@@ -26313,11 +26315,14 @@ def _edit_model_selection(cfg: Dict[str, Any]) -> None:
     _print_back_hint()
     print()
     print("Model Selection")
-    cfg["backend_rolling_confirmed"] = False
-    cfg["backend_rolling_model"] = ""
-    cfg["backend_rolling_context"] = 0
-    cfg["backend_rolling_endpoint"] = ""
-    cfg.pop("_rolling_probe", None)
+    discovered = _backend_selection_choices(cfg)
+    if discovered:
+        print("Detected inference servers and models:")
+        for index, (profile, url, models) in enumerate(discovered, 1):
+            print(f"  D{index}) {BACKEND_PRESETS[profile]['short_label']} at {url}")
+            for model in models:
+                print(f"       {ascii(model[:200])}")
+        print("Select D<number> below to use a detected server; ordinary numbers configure manually.")
     print()
     print("Inference backend")
     print()
@@ -26334,7 +26339,19 @@ def _edit_model_selection(cfg: Dict[str, Any]) -> None:
     print()
     current_key = _backend_profile_key(cfg)
     current_label = BACKEND_PRESETS[current_key]["label"]
-    choice = _cli_input(f"Select backend [1-17] [{current_label}]: ").strip().lower()
+    choice = _cli_input(f"Select backend [1-17 or D<number>] [{current_label}]: ").strip().lower()
+    if choice.startswith("d") and choice[1:].isdecimal() and len(choice) <= 5:
+        index = int(choice[1:])
+        if 1 <= index <= len(discovered):
+            _select_backend_candidate(cfg, discovered[index - 1])
+        else:
+            print("Invalid detected backend selection.")
+        return
+    cfg["backend_rolling_confirmed"] = False
+    cfg["backend_rolling_model"] = ""
+    cfg["backend_rolling_context"] = 0
+    cfg["backend_rolling_endpoint"] = ""
+    cfg.pop("_rolling_probe", None)
     mapping = {
         "1":"lmstudio", "lmstudio":"lmstudio", "lm studio":"lmstudio",
         "2":"ollama", "ollama":"ollama",
@@ -26603,40 +26620,190 @@ def _probe_backend_models(base: str, headers: Dict[str, str], *,
     return "available", models
 
 
+def _local_inference_listeners() -> List[Tuple[str, str]]:
+    """Discover listening ports owned by recognizable inference processes.
+
+    No network scan, process launch, or model load. Presets remain the fallback
+    when the OS cannot report listener ownership.
+    """
+    import re
+
+    def profile_for(name: str) -> str:
+        name = name.lower().removesuffix(".exe")
+        if name in {"lm studio", "lmstudio", "llmster", "lms"}:
+            return "lmstudio"
+        if name in {"ollama", "ollama app"}:
+            return "ollama"
+        if name in {"jan", "jan.ai"}:
+            return "jan"
+        if name.startswith("llama-server"):
+            return "llamacpp"
+        return ""
+
+    rows = []
+    try:
+        if sys.platform == "win32":
+            command = [
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "$p=@{}; Get-Process | ForEach-Object {$p[[int]$_.Id]=$_.ProcessName}; "
+                "Get-NetTCPConnection -State Listen -ErrorAction Stop | ForEach-Object "
+                "{ '{0}|{1}|{2}' -f $_.LocalAddress,$_.LocalPort,$p[[int]$_.OwningProcess] }",
+            ]
+            raw = subprocess.run(command, capture_output=True, text=True, timeout=5,
+                                 check=True, errors="replace").stdout
+            rows = [line.split("|", 2) for line in raw.splitlines() if line.count("|") == 2]
+        elif sys.platform.startswith("linux"):
+            raw = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True,
+                                 timeout=3, check=True, errors="replace").stdout
+            for line in raw.splitlines():
+                fields = line.split(None, 5)
+                if len(fields) != 6:
+                    continue
+                host, _, port = fields[3].rpartition(":")
+                for name in re.findall(r'\("([^"]+)"', fields[5]):
+                    rows.append((host.strip("[]"), port, name))
+        elif sys.platform == "darwin":
+            raw = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fcn"],
+                                 capture_output=True, text=True, timeout=3,
+                                 check=True, errors="replace").stdout
+            name = ""
+            for line in raw.splitlines():
+                if line.startswith("c"):
+                    name = line[1:]
+                elif line.startswith("n"):
+                    host, _, port = line[1:].strip().rpartition(":")
+                    rows.append((host.strip("[]"), port, name))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    result = set()
+    for host, port, name in rows:
+        profile = profile_for(name.strip())
+        if not profile or host not in {"127.0.0.1", "::1", "0.0.0.0", "::", "*"}:
+            continue
+        if not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535:
+            continue
+        address = "[::1]" if host in {"::1", "::"} else "127.0.0.1"
+        result.add((profile, f"http://{address}:{int(port)}/v1"))
+    return sorted(result)
+
+
+def _probe_ready_backend(cfg: Dict[str, Any], *, discovery: bool = False) -> Tuple[str, List[str]]:
+    """Distinguish HTTP reachability, catalog visibility and selectable models."""
+    base = str(cfg.get("backend_base_url") or "").strip().rstrip("/")
+    headers = {} if discovery else _backend_headers_from_cli(cfg)
+    status, models = _probe_backend_models(base, headers, local_discovery=discovery)
+    if status != "available":
+        return status, []
+    if _backend_profile_key(cfg) == "lmstudio":
+        try:
+            loaded = _query_lmstudio_loaded_models_cli(cfg)
+        except Exception:
+            return "LM Studio loaded-model state unavailable", []
+        models = list(dict.fromkeys(str(row.get("instance_id") or row.get("model_key"))
+                                    for row in loaded if row.get("instance_id") or row.get("model_key")))
+        if not models:
+            return "LM Studio has no loaded LLM", []
+        selected = str(cfg.get("backend_model") or "").strip()
+        if selected and len(_match_loaded_lmstudio_model(loaded, selected)) != 1:
+            return "configured LM Studio model unavailable or ambiguous", models
+        if not selected and len(loaded) != 1:
+            return "multiple loaded LM Studio models; select one", models
+    elif not models:
+        return "backend reports no models", []
+    elif cfg.get("backend_model") and cfg["backend_model"] not in models:
+        return "configured model is not advertised", models
+    return "available", models
+
+
 def _discover_local_backends(cfg: Dict[str, Any]) -> List[Tuple[str, str, List[str]]]:
-    """Probe only known loopback presets, never arbitrary hosts or ports."""
+    """Discover known loopback presets and actual local inference listeners."""
     from urllib.parse import urlsplit
+    from concurrent.futures import ThreadPoolExecutor
 
     configured = str(cfg.get("backend_base_url") or "").strip().rstrip("/")
-    candidates = [(key, preset["base_url"]) for key, preset in BACKEND_PRESETS.items()]
-    candidates.append(("jan", "http://127.0.0.1:6767/v1"))
-    found = []
-    for key, base in candidates:
-        # Preset ports are hints, not authenticated server identities.
-        # Avoid Jack's listener and never forward old backend credentials.
+    candidates = {preset["base_url"]: key for key, preset in BACKEND_PRESETS.items()}
+    candidates["http://127.0.0.1:6767/v1"] = "jan"
+    # Process identity is a better provider hint than default port assignment.
+    for key, base in _local_inference_listeners():
+        candidates[base] = key
+    def probe(item):
+        base, key = item
         if (base == configured or urlsplit(base).port == int(cfg["port"])
                 or _profile_env_api_key(key)):
-            continue
-        status, models = _probe_backend_models(base, {}, local_discovery=True)
-        if status == "available" and models:
-            found.append((key, base, models))
-    return found
+            return None
+        candidate = {"backend_profile": key, "backend_base_url": base, "backend_model": ""}
+        status, models = _probe_ready_backend(candidate, discovery=True)
+        if models and (status == "available" or status == "multiple loaded LM Studio models; select one"):
+            return key, base, models
+        return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [item for item in pool.map(probe, list(candidates.items())[:32]) if item is not None]
+
+
+def _backend_selection_choices(cfg: Dict[str, Any]) -> List[Tuple[str, str, List[str]]]:
+    status, models = _probe_ready_backend(cfg)
+    current = []
+    if models:
+        current.append((_backend_profile_key(cfg), str(cfg["backend_base_url"]).rstrip("/"), models))
+    return current + _discover_local_backends(cfg)
+
+
+def _select_backend_candidate(cfg: Dict[str, Any], choice: Tuple[str, str, List[str]]) -> bool:
+    profile, url, model_ids = choice
+    candidate = copy.deepcopy(cfg)
+    same_endpoint = (profile == _backend_profile_key(cfg)
+                     and url == str(cfg.get("backend_base_url") or "").strip().rstrip("/"))
+    if not same_endpoint:
+        _apply_backend_preset(candidate, profile)
+        candidate["backend_base_url"] = url
+    print("Select the intended model:")
+    for index, model_id in enumerate(model_ids, 1):
+        print(f"  {index}) {ascii(model_id[:200])}")
+    try:
+        selected_model = "1" if len(model_ids) == 1 else _cli_input("Model number [B to cancel]: ").strip()
+        if not selected_model.isdecimal() or len(selected_model) > 9 or not 1 <= int(selected_model) <= len(model_ids):
+            return False
+        model = model_ids[int(selected_model) - 1]
+        if not same_endpoint or model != cfg.get("backend_model"):
+            candidate["backend_context_length"] = 0
+            candidate.update(backend_rolling_confirmed=False, backend_rolling_model="",
+                             backend_rolling_context=0, backend_rolling_endpoint="")
+            candidate.pop("_rolling_probe", None)
+        candidate["backend_model"] = model
+        print(f"Selected {ascii(model[:200])} at {url}.")
+        if not same_endpoint:
+            print("Switching backend clears old backend credentials; Jack's agent endpoint stays unchanged.")
+        confirmed = _cli_input("Use this backend and model? [y/N]: ").strip().lower()
+    except (EOFError, _ReturnToMainMenu):
+        return False
+    if confirmed not in {"y", "yes"}:
+        return False
+    if not same_endpoint and _profile_env_api_key(profile):
+        print("Backend has an environment credential configured. Configure it explicitly.")
+        return False
+    status, confirmed_models = _probe_ready_backend(candidate, discovery=not same_endpoint)
+    if status != "available" or model not in confirmed_models:
+        print("Selected backend or model is no longer available. Retry discovery.")
+        return False
+    cfg.update(candidate)
+    return True
 
 
 def _prepare_backend_for_start(cfg: Dict[str, Any]) -> bool:
-    """Offer recovery only at launcher startup, before any serving child."""
-    base = str(cfg.get("backend_base_url") or "").strip().rstrip("/")
-    status, models = _probe_backend_models(base, _backend_headers_from_cli(cfg))
+    """Offer model/server recovery before any serving child is launched."""
+    status, models = _probe_ready_backend(cfg)
     if status == "available":
-        if not models:
-            print("Backend reachable but reports no models. Load the intended model before inference.")
         return True
     print(f"Configured backend preflight: {status}.")
-    print("Looking for compatible servers at known local backend ports...")
-    choices = _discover_local_backends(cfg)
+    print("Looking for available models and local inference servers...")
+    choices = []
+    if models:
+        choices.append((_backend_profile_key(cfg), str(cfg["backend_base_url"]).rstrip("/"), models))
+    choices.extend(_discover_local_backends(cfg))
     for index, (profile, url, model_ids) in enumerate(choices, 1):
-        print(f"  {index}) {BACKEND_PRESETS[profile]['short_label']} candidate at {url}"
-              f" ({len(model_ids)} advertised models)")
+        print(f"  {index}) {BACKEND_PRESETS[profile]['short_label']} at {url}")
+        for model in model_ids:
+            print(f"       {ascii(model[:200])}")
     if not choices:
         print("No compatible alternative discovered. Check Model Selection (2) or Test backend (7).")
     if status != _BACKEND_PROBE_SELF:
@@ -26645,58 +26812,15 @@ def _prepare_backend_for_start(cfg: Dict[str, Any]) -> bool:
     try:
         selection = _cli_input("Select backend explicitly [B]: ").strip().lower()
     except EOFError:
-        # Preserve deferred startup for scripts, but never knowingly route Jack
-        # to another Jack wrapper or infer authority to change the backend.
-        if status == _BACKEND_PROBE_SELF:
-            print("Select an inference server instead of a Jack endpoint.")
-            return False
-        print("No selection supplied; backend remains unverified and unchanged for this launch.")
-        return True
+        # Preserve scripted deferred startup, never route to another Jack.
+        return status != _BACKEND_PROBE_SELF
     except _ReturnToMainMenu:
         return False
     if selection == "0":
         return status != _BACKEND_PROBE_SELF
     if not selection.isdecimal() or len(selection) > 4 or not 1 <= int(selection) <= len(choices):
         return False
-    profile, url, model_ids = choices[int(selection) - 1]
-    candidate = copy.deepcopy(cfg)
-    _apply_backend_preset(candidate, profile)
-    candidate["backend_base_url"] = url
-    candidate["backend_context_length"] = 0
-    # Preserve LM Studio's existing loaded-instance resolver; its generic
-    # model list may include downloaded models and embedding models.
-    if profile != "lmstudio":
-        print("Select the intended model from this candidate:")
-        for index, model_id in enumerate(model_ids, 1):
-            print(f"  {index}) {ascii(model_id[:200])}")
-        try:
-            selected_model = _cli_input("Model number [B to cancel]: ").strip()
-        except (EOFError, _ReturnToMainMenu):
-            return False
-        if not selected_model.isdecimal() or len(selected_model) > 9 or not 1 <= int(selected_model) <= len(model_ids):
-            return False
-        candidate["backend_model"] = model_ids[int(selected_model) - 1]
-    else:
-        print("LM Studio will resolve only the currently loaded LLM; ambiguous selection requires Model Selection.")
-    print("Switching backend clears old backend credentials and context override; Jack's agent endpoint stays unchanged.")
-    try:
-        confirmed = _cli_input("Use this backend? [y/N]: ").strip().lower()
-    except (EOFError, _ReturnToMainMenu):
-        return False
-    if confirmed not in {"y", "yes"}:
-        return False
-    # Confirm the exact endpoint still responds without credentials. Never
-    # promote a stale discovery result or an implicitly authenticated candidate.
-    if _profile_env_api_key(profile):
-        print("Backend has an environment credential configured. Use Model Selection to configure it explicitly.")
-        return False
-    confirmed_status, confirmed_models = _probe_backend_models(url, {}, local_discovery=True)
-    if (confirmed_status != "available" or not confirmed_models
-            or (profile != "lmstudio" and candidate["backend_model"] not in confirmed_models)):
-        print("The selected backend or model is no longer available. Retry discovery or use Model Selection.")
-        return False
-    cfg.update(candidate)
-    return True
+    return _select_backend_candidate(cfg, choices[int(selection) - 1])
 
 
 def _test_backend(cfg: Dict[str, Any]) -> None:
