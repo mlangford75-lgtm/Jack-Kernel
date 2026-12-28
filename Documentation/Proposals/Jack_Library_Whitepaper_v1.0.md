@@ -115,6 +115,23 @@ Aliases generated during ingestion require review and negative tests. Conceptual
 
 Ranking never confers authority. A relevant current authoritative document may outrank a stale or inapplicable curated entry. A contradiction among supported applicable sources is a conflict to report, not something silently resolved by the highest numerical score.
 
+### 5.1 Cross-harness reuse and optional agent-orchestrated retrieval — December 28, 2026
+
+The Library should serve the universal harness-improvement objective in [Evolution §3.2](Jack_Evolution_Whitepaper_v1.0.md#32-universal-harness-capability-improvement--owner-direction-december-28-2026). Curated reusable facts/procedures carry explicit applicability: actual capability/schema or interface version, platform/runtime constraints where material, known exclusions, source revision, evidence of verification and freshness. Classify entries as transferable, scoped, or not yet verified for transfer. Harness identity alone neither establishes compatibility nor confers authority. A caller using Jill, Pi, Codex or another qualified integration may retrieve the same verified knowledge when applicable; no specific harness is required.
+
+Retain exact/lexical lookup and deterministic filtering as the initial, independently useful baseline. No always-running retrieval agent, extra inference per lookup, mandatory embeddings or database server. For genuinely conceptual queries or difficult reference corpora, an optional evaluated provider may use any combination of:
+- Ingest-time source-linked representations (reviewed summary, questions, entities/aliases, raw text); each view links to the same original passage/entry ID and version. Generated cards are retrieval aids, not independent evidence.
+- Query-time intent decomposition, metadata filters, exact/full-text and optional vector recall; merge and deduplicate by source identity. An optional bounded model can reformulate, rerank or search again if evidence is insufficient. Return explicit misses/conflicts rather than nearest-neighbor guesses.
+- Source fetch to verify actual claims, with scope and authority enforced before access and at projection. Preserve original source/version, applicable conditions, and receipt/provenance; do not treat ranking or model confidence as truth.
+
+An embedding provider performs similarity recall, not judgment or authorization. Any index is rebuildable from admitted authorized sources and derived views; record provider/index version, avoid mixing incompatible vectors, and support revocation and rebuild. Changes to cards or curated procedures follow maintenance/verification policy, not automatic writes from live queries. Optional semantic processing must justify incremental value and total cost on representative tasks. No universal corpus-size threshold, latency or guaranteed quality claim.
+
+### 5.2 Project databases versus Jack's operational library
+
+The Library remains a Jack-owned utility for reusable verified operational knowledge and intentionally admitted reference material. A user/project database (including a Jill Database specialist's structured records or document index) is a separate user-owned resource. It is not automatically a Library corpus, historical memory, shared credential store or self-improvement training source. Explicit scoped authorization, provenance, verification and admission are required for any material to cross that boundary. When connected, reuse an actual qualified search/fetch/provider contract if appropriate; negotiate location, authorization, result limits and one execution owner. Do not duplicate retrieval or silently transfer private records. An ordinary relational query is a different capability from Library search; neither must require the other.
+
+These clarifications retain the read-only live Library, durable admitted knowledge and disposable lookup context. They do not alter existing Agentic Memory or Endless Context contracts and impose no Version 1 release obligation.
+
 ## 6. The ordinary tool contract
 
 Provisional operation names (actual schemas must be registered and qualified):
