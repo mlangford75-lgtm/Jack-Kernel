@@ -13637,10 +13637,11 @@ class OpenAICompatibleBackend:
             ):
                 payload["reasoning_effort"] = intent
 
-        # LM Studio's OpenAI-compatible path needs an explicit top-level
-        # reasoning_effort value to override a reasoning model's default. The
-        # template booleans alone are not sufficient on every LM Studio build/model
-        # combination. For a thinking-OFF stage, send `none` explicitly.
+        # LM Studio's OpenAI-compatible path has a native request-level
+        # reasoning_tokens budget (0.4.8+), distinct from Jinja template kwargs.
+        # Every thinking-off request gets the numeric budget as a backstop:
+        # declared native OFF does not prove that the template honors it.
+        # Preserve native OFF where supported or previously attempted.
         if self.cfg.backend_profile == "lmstudio":
             if native_control is not None:
                 # The model-specific chat-template field owns effort selection.
@@ -13654,9 +13655,11 @@ class OpenAICompatibleBackend:
                         f"Unsupported LM Studio reasoning effort for stage {profile.name}: {effort}"
                     )
                 payload["reasoning_effort"] = effort
-            elif not profile.thinking and (
-                    not discovered or any(v in {"off", "none"} for v in caps[1])):
-                payload["reasoning_effort"] = "none"
+            elif not profile.thinking:
+                supports_off = discovered and any(v in {"off", "none"} for v in caps[1])
+                if not discovered or supports_off:
+                    payload["reasoning_effort"] = "none"
+                payload["reasoning_tokens"] = 1
 
     def _apply_tool_policy(
         self, payload: Dict[str, Any], tools: Optional[List[Dict[str, Any]]], tool_choice: Any
@@ -13728,7 +13731,7 @@ class OpenAICompatibleBackend:
                 name: payload.get(name) for name in (
                     "model", "tools", "tool_choice", "chat_template_kwargs",
                     "reasoning_effort", "reasoning_strength",
-                    "thinking_budget", "response_format",
+                    "thinking_budget", "reasoning_tokens", "response_format",
                 ) if name in payload
             }
             header = json.dumps(
@@ -14069,8 +14072,9 @@ class OpenAICompatibleBackend:
             payload["response_format"] = copy.deepcopy(output_contract)
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
-        if (cache_decision.alternate_endpoint and self._reasoning_capabilities
-                and self._reasoning_capabilities[0] == model):
+        if (cache_decision.alternate_endpoint and (
+                "reasoning_tokens" in payload or (self._reasoning_capabilities
+                and self._reasoning_capabilities[0] == model))):
             # A primary model's discovered capabilities do not qualify another
             # server. Keep this request on the known endpoint; ordinary slot
             # routing and unqualified legacy behavior are unaffected.

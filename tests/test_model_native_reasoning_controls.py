@@ -171,6 +171,7 @@ def test_off_stage_does_not_force_muse_max(monkeypatch, tmp_path):
     p = {"model": k.CFG.backend_model}
     backend._apply_qwen_controls(p, off)
     assert p.get("reasoning_effort") == "none"
+    assert p["reasoning_tokens"] == 1
     assert "reasoning_strength" not in p.get("chat_template_kwargs", {})
 
 
@@ -251,11 +252,19 @@ def test_inventory_observes_actual_dispatch_in_both_transports(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("source", ["llamacpp_props", "llamacpp_template_guard", "lmstudio_catalog"])
+@pytest.mark.parametrize("source", ["llamacpp_props", "llamacpp_template_guard", "lmstudio_catalog",
+                                    "lmstudio_on_only", "lmstudio_unknown", "lmstudio_positive_only"])
 def test_discovered_effort_applies_to_actual_agentic_requests(monkeypatch, tmp_path, stream, source):
     from dataclasses import replace
-    k = load(monkeypatch, tmp_path, model="model")
-    family = "lmstudio" if source == "lmstudio_catalog" else "llamacpp"
+    family = "lmstudio" if source.startswith("lmstudio_") else "llamacpp"
+    if family == "lmstudio":
+        from test_agentic_coder_planner_executor import load as load_mode
+        k = load_mode(monkeypatch, tmp_path, profile="balanced", reasoning_level="agentic")
+    else:
+        k = load(monkeypatch, tmp_path, model="model")
+    options = {"lmstudio_catalog": ["high", "low", "off"],
+               "lmstudio_on_only": ["on"],
+               "lmstudio_positive_only": ["low", "high"]}.get(source)
     seen = []
     requests = []
 
@@ -266,7 +275,7 @@ def test_discovered_effort_applies_to_actual_agentic_requests(monkeypatch, tmp_p
         if req.url.path == "/api/v1/models":
             return httpx.Response(200, json={"models": [{
                 "type": "llm", "key": "model", "loaded_instances": [{"id": "model"}],
-                "capabilities": {"reasoning": {"allowed_options": ["high", "low", "off"]}}
+                "capabilities": {"reasoning": {"allowed_options": options}} if options else {}
             }]})
         if req.url.path == "/props":
             props = {"model_alias": "model"}
@@ -284,31 +293,60 @@ def test_discovered_effort_applies_to_actual_agentic_requests(monkeypatch, tmp_p
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
 
     async def run():
-        backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile=family))
+        backend = k.OpenAICompatibleBackend(replace(k.CFG, backend_profile=family, backend_model="model"))
         await backend._client.aclose()
         backend._client = httpx.AsyncClient(transport=httpx.MockTransport(mock))
         try:
             stage = k.STAGES["extended_initial"]
-            for profile in (stage, replace(stage, thinking=False, reasoning_effort=None)):
-                kwargs = dict(messages=task_history(), secondary_system="", profile=profile,
+            off_stage = (k.STAGES["extended_reflection"] if family == "lmstudio" else
+                         replace(stage, thinking=False, reasoning_effort=None))
+            assert stage.thinking and not off_stage.thinking
+            for profile in (stage, off_stage):
+                history = task_history()
+                if profile.name == "Agentic native pass 2":
+                    history.append({"role": "assistant", "content": "Frozen answer",
+                                    "reasoning_content": "Working evidence",
+                                    "_jack_extended_candidate_response": True})
+                kwargs = dict(messages=history, secondary_system="", profile=profile,
                               tools=[], tool_choice="none")
                 if stream:
                     async for _ in backend.chat_stream(**kwargs):
                         pass
                 else:
                     await backend.chat(**kwargs)
-            assert backend._reasoning_capabilities[2] == source
+            if source == "lmstudio_unknown":
+                assert backend._reasoning_capabilities is None
+            else:
+                assert backend._reasoning_capabilities[2] == ("lmstudio_catalog" if family == "lmstudio" else source)
         finally:
             await backend.close()
     asyncio.run(run())
-    assert seen[0]["chat_template_kwargs"]["reasoning_effort"] == "high"
-    if source != "llamacpp_template_guard":
-        assert seen[0]["reasoning_effort"] == "high"
-    else:
+    if source == "lmstudio_on_only":
+        assert "reasoning_effort" not in seen[0]["chat_template_kwargs"]
         assert "reasoning_effort" not in seen[0]
+    else:
+        expected = "xhigh" if source == "lmstudio_unknown" else "high"
+        assert seen[0]["chat_template_kwargs"]["reasoning_effort"] == expected
+        if source != "llamacpp_template_guard":
+            assert seen[0]["reasoning_effort"] == expected
+        else:
+            assert "reasoning_effort" not in seen[0]
+    assert "reasoning_tokens" not in seen[0]
     assert seen[1]["chat_template_kwargs"]["enable_thinking"] is False
     assert seen[1]["chat_template_kwargs"]["thinking_budget"] == 1
+    if family == "lmstudio":
+        assert seen[1]["reasoning_tokens"] == 1
+        if source in {"lmstudio_on_only", "lmstudio_positive_only"}:
+            assert "reasoning_effort" not in seen[1]
+    else:
+        assert "reasoning_tokens" not in seen[1]
+    if source in {"lmstudio_catalog", "lmstudio_unknown"}:
+        assert seen[1]["reasoning_effort"] == "none"
     assert seen[1].get("max_tokens") != 1
+    if family == "lmstudio":
+        assert "tools" not in seen[1]
+        assert "Frozen answer" not in json.dumps(seen[1]["messages"])
+        assert seen[1].get("max_tokens") == k.STAGES["extended_reflection"].max_tokens
     assert sum(path == "/props" for _, path in requests) == (family == "llamacpp")
     assert sum(method == "POST" for method, _ in requests) == 2
 
@@ -412,6 +450,10 @@ def test_thinking_off_budget_survives_actual_dispatch(monkeypatch, tmp_path, pro
         k.STAGES["extended_initial"], thinking=False, reasoning_effort=None, max_tokens=4096))
     p = asyncio.run(payload(k, stream=stream))
     assert p["max_tokens"] == 4096
+    if provider == "lmstudio":
+        assert p["reasoning_tokens"] == 1
+    else:
+        assert "reasoning_tokens" not in p
     if provider == "llamacpp":
         assert p["thinking_budget_tokens"] == 1
     if shape in {"template_kwargs", "hybrid"} or provider == "lmstudio":
@@ -460,7 +502,10 @@ def test_all_engineered_off_stages_get_budget_without_downgrading_on_stages(
             assert flags["enable_thinking"] is profile.thinking
             if profile.thinking:
                 assert "thinking_budget" not in flags
+                assert "reasoning_tokens" not in p
             else:
                 assert flags["thinking_budget"] == 1
+                assert p["reasoning_tokens"] == 1
+                assert "reasoning_effort" not in p
     finally:
         asyncio.run(backend.close())
