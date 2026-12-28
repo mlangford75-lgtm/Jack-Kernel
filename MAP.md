@@ -21,6 +21,10 @@ For long-term research rather than current implementation, start with the [Futur
 
 Related deferred designs: [Organizer](Documentation/Jack_Kernel_Organizer_Whitepaper_v1.0.md) and [Environmental Cognitive Engineering v1.1](Documentation/Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md). The current [Orchestration Gateway v2](Documentation/Orchestration/ORCHESTRATION_GATEWAY_V2_TECHNICAL_SPEC.md) is a separate existing control-plane contract, not the proposed distributed architecture.
 
+## Shared native tools (experimental)
+
+- [Local executor map](Native_Tools/AGENTS.md) and [provider contract](Native_Tools/README.md): exact rational arithmetic, optional browser capture, PNG metadata, Temp and byte-preserving recovery records shared with Jill. This branch implements an independent CLI; no automatic Jack tool exposure or transparent shell recovery is claimed.
+
 ## Agentic Memory
 
 - **Primary implementation:**
