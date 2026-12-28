@@ -51,7 +51,7 @@ The project does not need another tool, compulsory inference stage, memory redes
 
 ### 2.2 Jill — independent companion project
 
-Jill is planned as the native companion harness for Jack Kernel Version 1, with standalone operation and cooperative integration. It is independently developed and released, with no dependency in either direction. Jill's implementation or qualification is not a Jack Version 1 acceptance gate, and does not replace any of the existing mandatory stock-harness qualification targets. No present Jill capability or integration qualification is claimed.
+Jill is planned as the native companion harness for Jack Kernel Version 1, with standalone operation and cooperative integration. The owner intends a nearly simultaneous launch: Jill first announces the forthcoming Jack release, followed shortly by Jack. Both remain independently operable and independently releasable, with no runtime dependency. [Omni §23](Jack_Kernel_Omni_Whitepaper_v1.7.md#23-universal-native-harness-cooperation--owner-directed-version-1-integration-december-28-2026) defines the bounded universal native cooperation requirements. Before the coordinated companion announcement, qualify the shared supported interface and a useful end-to-end cooperative task; record the actual supported capabilities and limitations. Jill's unrelated feature milestones are not Jack acceptance gates, and no stock-harness target is replaced or waived. No present Jill capability or integration qualification is claimed.
 
 ## 3. The remaining build sequence
 
