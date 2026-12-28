@@ -203,6 +203,40 @@ assert.equal(result?.block, true);
 assert.equal(admissionCalls.length, callsBeforePowerShell + 1);
 assert.equal(admissionCalls.at(-1).command_dialect, "powershell");
 
+// Opt-in recovery crosses the real extension pre-tool hook only after ALLOW.
+const actualHome = fs.realpathSync(tempHome);
+const recoveryWorkspace = path.join(actualHome, "workspace");
+const recoveryStorage = path.join(actualHome, "private-recovery");
+fs.mkdirSync(recoveryWorkspace);
+fs.mkdirSync(recoveryStorage, {mode:0o700});
+fs.writeFileSync(path.join(recoveryWorkspace,"original.txt"), "before");
+process.env.JACK_PI_RECYCLE_ROOT = recoveryStorage;
+let writeOrigin = {source:"builtin",path:"<builtin:write>"};
+pi.getAllTools = () => [{name:"write",sourceInfo:writeOrigin}];
+const recoveryCtx = {...ctx,cwd:recoveryWorkspace};
+const recoverCall = {toolCallId:"recover-denied",toolName:"write",input:{path:"original.txt",content:"after"}};
+outcome = "DENY_AND_CONTINUE";
+result = await toolCall(recoverCall,recoveryCtx);
+assert.equal(result?.block,true);
+assert.equal(fs.readdirSync(recoveryStorage).length,0);
+outcome = "ALLOW";
+result = await toolCall({...recoverCall,toolCallId:"recover-allowed"},recoveryCtx);
+assert.equal(result,undefined);
+const entryNames = fs.readdirSync(recoveryStorage);
+assert.equal(entryNames.length,1);
+assert.equal(fs.readFileSync(path.join(recoveryStorage,entryNames[0],"payload"),"utf8"),"before");
+assert.equal(fs.readFileSync(path.join(recoveryWorkspace,"original.txt"),"utf8"),"before");
+writeOrigin = {source:"extension",path:"custom"};
+result = await toolCall({...recoverCall,toolCallId:"recover-custom"},recoveryCtx);
+assert.equal(result,undefined);
+assert.equal(fs.readdirSync(recoveryStorage).length,1);
+delete process.env.JACK_PI_RECYCLE_ROOT;
+writeOrigin = {source:"builtin",path:"<builtin:write>"};
+result = await toolCall({...recoverCall,toolCallId:"recover-disabled"},recoveryCtx);
+assert.equal(result,undefined);
+assert.equal(fs.readdirSync(recoveryStorage).length,1);
+delete pi.getAllTools;
+
 // Deterministic executor-observation fixtures. No Windows Store process,
 // interpreter or arbitrary model command is executed by these tests.
 function reparseDump(family, entry, target, tag = "8000001b") {
