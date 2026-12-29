@@ -290,6 +290,10 @@ class KernelConfig:
         or BACKEND_PRESETS[_normalize_backend_profile(os.getenv("JACK_BACKEND_PROFILE", "lmstudio"))]["base_url"]
     ).strip().rstrip("/")
     backend_model: str = os.getenv("JACK_BACKEND_MODEL", "")
+    # Some engines exhaust the answer allowance at a zero native budget.
+    native_zero_budget: bool = os.getenv("JACK_NATIVE_ZERO_BUDGET", "1").strip().lower() not in {
+        "0", "false", "off", "no"
+    }
     # Optional exact-model overrides for nonstandard native max-reasoning
     # template variables. The defaults use documented model controls only.
     # Example: {"custom/model-id":{"field":"reasoning_strength","value":"xhigh"}}
@@ -13572,7 +13576,7 @@ class OpenAICompatibleBackend:
             # allowlist, defines where the separate budget is transmitted.
             native_budget = self.cfg.backend_profile in {"llamacpp", "lmstudio"}
             kwargs["thinking_budget"] = 0 if native_budget else 1
-            if native_budget:
+            if native_budget and self.cfg.native_zero_budget:
                 # Owner-run GPT-OSS and NemoChonk tests verified zero native
                 # reasoning tokens with complete answer generation.
                 payload["thinking_budget_tokens"] = 0

@@ -175,6 +175,12 @@ def test_off_stage_does_not_force_muse_max(monkeypatch, tmp_path):
     assert "reasoning_tokens" not in p
     assert "reasoning_strength" not in p.get("chat_template_kwargs", {})
 
+    # A backend may support template OFF but stall on the numeric wire field.
+    compatible = k.OpenAICompatibleBackend(replace(k.CFG, native_zero_budget=False))
+    alternate = {"model": k.CFG.backend_model}
+    compatible._apply_qwen_controls(alternate, off)
+    assert alternate == {key: value for key, value in p.items() if key != "thinking_budget_tokens"}
+
 
 def test_invalid_override_fails_closed_without_guess(monkeypatch, tmp_path):
     k = load(monkeypatch, tmp_path, model="special-custom-id",
