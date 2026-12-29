@@ -72,9 +72,35 @@ function scopeSharedSkillAdvertisement(event, pi, ctx) {
         !within(path.join(info.baseDir, "skills"), skill.filePath)) return true;
     return explicit(skill, info.baseDir);
   });
-  // The stock runner renders these options after the hook. Do not rebuild or
-  // edit the opaque system prompt; leave older/custom interfaces untouched.
-  if (next.length !== options.skills.length) options.skills = next;
+  // Pi has already rendered the turn's prompt before this hook. The options
+  // are a provenance inventory, not a live rendering binding. Project only
+  // the exact generated skill entries, never arbitrary prompt instructions.
+  if (next.length === options.skills.length) return;
+  const omitted = options.skills.filter(skill => !next.includes(skill));
+  options.skills = next;
+  if (typeof event.systemPrompt !== "string") return;
+  const escaped = value => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  const catalogs = [...event.systemPrompt.matchAll(/<available_skills>[\s\S]*?<\/available_skills>/g)];
+  // An opaque/custom or ambiguous catalog is not ours to rewrite.
+  if (catalogs.length !== 1) return;
+  const catalog = catalogs[0][0];
+  const entries = /<skill>\s*<name>([^<]*)<\/name>\s*<description>([^<]*)<\/description>\s*<location>([^<]*)<\/location>\s*<\/skill>/g;
+  const matches = [...catalog.matchAll(entries)];
+  const exact = (entry, skill) => entry[1] === escaped(skill.name) &&
+    entry[2] === escaped(skill.description) && entry[3] === escaped(skill.filePath);
+  // Require a one-to-one match to the structured visible inventory before
+  // editing the generated block. Preserve unknown/explicit resources.
+  const visible = [...next, ...omitted].filter(skill => !skill.disableModelInvocation);
+  if (matches.length !== visible.length ||
+      matches.some(entry => visible.filter(skill => exact(entry, skill)).length !== 1) ||
+      visible.some(skill => matches.filter(entry => exact(entry, skill)).length !== 1)) return;
+  const replacement = catalog.replace(entries, (entry, name, description, location) =>
+    omitted.some(skill => exact([entry, name, description, location], skill)) ? "" : entry);
+  if (replacement !== catalog) {
+    return event.systemPrompt.slice(0, catalogs[0].index) + replacement +
+      event.systemPrompt.slice(catalogs[0].index + catalog.length);
+  }
 }
 
 // Operational preflight is not a security decision. Only positively identified
@@ -1487,13 +1513,14 @@ export default async function (pi) {
 
   let refreshedThisTurn = false;
   pi.on("before_agent_start", async (event, ctx) => {
-    scopeSharedSkillAdvertisement(event, pi, ctx);
+    const scopedPrompt = scopeSharedSkillAdvertisement(event, pi, ctx);
     reconcileEditToolAvailability(ctx);
-    const nativeEditPrompt = syncNativeEditGuidance(event, ctx);
+    const nativeEditPrompt = syncNativeEditGuidance(
+      scopedPrompt === undefined ? event : {...event, systemPrompt: scopedPrompt}, ctx);
     refreshedThisTurn = false;
     await syncProvider();
     reconcileNativeInspectionTools(ctx);
-    return nativeEditPrompt;
+    return nativeEditPrompt ?? (scopedPrompt === undefined ? undefined : {systemPrompt: scopedPrompt});
   });
   pi.on("message_end", async (event) => {
     if (event?.message?.role === "assistant" && !refreshedThisTurn) {

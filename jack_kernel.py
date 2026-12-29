@@ -25056,9 +25056,9 @@ def _load_cli_config() -> Dict[str, Any]:
             _dynamic_reasoning_policy(cfg)
             if cfg.get("backend_rolling_confirmed") and not cfg.get("backend_rolling_endpoint"):
                 cfg["backend_rolling_endpoint"] = str(cfg.get("backend_base_url", "")).rstrip("/")
-            # Migrate the retired Exhaustive profile to Translated.
-            if str(cfg.get("agentic_profile", "")).lower() == "exhaustive":
-                cfg["agentic_profile"] = "translated"
+            # Migrate retired Agentic profiles to the supported default.
+            if str(cfg.get("agentic_profile", "")).lower() in {"exhaustive", "translated"}:
+                cfg["agentic_profile"] = "balanced"
             cfg["backend_profile"] = _normalize_backend_profile(str(cfg.get("backend_profile", "lmstudio")))
             legacy_reasoning = str(cfg.get("reasoning_level", "x-high")).strip().lower()
             migrated_reasoning = _REASONING_LEVEL_ALIASES.get(legacy_reasoning, legacy_reasoning)
@@ -25964,39 +25964,14 @@ def _edit_reasoning(cfg: Dict[str, Any]) -> None:
         print("  1) Flash      - single model stage, thinking OFF, no extensions")
         print("  2) Balanced   - Stage 1 ON,  Stage 2 OFF, no extensions (Default)")
         print("  3) Thorough   - Stage 1 ON,  Stage 2 ON, no extensions")
-        print("  4) Translated - Thorough + Stage 1 translation extension, Stage 2 ON")
         print()
-        agentic_choice = _cli_input("Select Agentic profile [1-4] [2]: ").strip().lower() or "2"
+        agentic_choice = _cli_input("Select Agentic profile [1-3] [2]: ").strip().lower() or "2"
         selected_profile = {"1": "flash", "flash": "flash",
                             "2": "balanced", "balanced": "balanced",
-                            "3": "thorough", "thorough": "thorough",
-                            "4": "translated", "translated": "translated"}.get(agentic_choice)
+                            "3": "thorough", "thorough": "thorough"}.get(agentic_choice)
         if selected_profile is None:
-            print("Invalid Agentic profile; keeping current reasoning level.")
+            print("Invalid selection; keeping current reasoning level.")
             return
-        if selected_profile == "translated":
-            print()
-            print("Translate the completed Stage 1 response into:")
-            for index, (code, name) in enumerate(TRANSLATOR_LANGUAGES.items(), 1):
-                print(f"  {index:2}) {name}")
-            default_code = _TRANSLATOR_LANGUAGE_ALIASES.get(
-                str(cfg.get("translated_language", "en")).lower(), "en"
-            )
-            default_index = list(TRANSLATOR_LANGUAGES).index(default_code) + 1
-            language_choice = _cli_input(
-                f"Select target language [1-{len(TRANSLATOR_LANGUAGES)}] [{default_index}]: "
-            ).strip().lower() or str(default_index)
-            language_codes = list(TRANSLATOR_LANGUAGES)
-            selected_language = (
-                language_codes[int(language_choice) - 1]
-                if language_choice.isdecimal() and 1 <= int(language_choice) <= len(language_codes)
-                else _TRANSLATOR_LANGUAGE_ALIASES.get(language_choice)
-            )
-            if selected_language is None:
-                print("Invalid language selection; keeping current Agentic profile.")
-                return
-            cfg["translated_language"] = selected_language
-            print(f"Translated target language: {TRANSLATOR_LANGUAGES[selected_language]}")
         cfg["agentic_profile"] = selected_profile
         print(f"Agentic profile set to {selected_profile.capitalize()}.")
     cfg["reasoning_level"] = selected
