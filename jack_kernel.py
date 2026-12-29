@@ -13510,8 +13510,9 @@ class OpenAICompatibleBackend:
         self, payload: Dict[str, Any], profile: StageProfile
     ) -> None:
         # One host-owned rule for every thinking-off stage, including Flash
-        # and memory passes: request native OFF and a separate one-token
-        # budget wherever the selected control adapter can express it.
+        # and memory passes: request native OFF and an independent budget.
+        # The native engine supports zero for true OFF; retain the existing
+        # one-token fallback for unqualified custom/template-only adapters.
         # Never use the total completion allowance to suppress reasoning.
 
         # Explicit standard-wire mode is not a promise that an arbitrary
@@ -13531,7 +13532,7 @@ class OpenAICompatibleBackend:
                 # Ollama's compatibility API has no established independent
                 # reasoning-token budget; do not guess a total-output cap.
                 if not self._warned_missing_reasoning_budget:
-                    LOG.warning("Ollama native OFF requested; independent one-token budget unavailable")
+                    LOG.warning("Ollama native OFF requested; independent zero-token budget unavailable")
                     self._warned_missing_reasoning_budget = True
             elif NATIVE_MODE and _reasoning_level == "on" and profile.name == "Native answer":
                 payload["reasoning_effort"] = "high"
@@ -13569,11 +13570,12 @@ class OpenAICompatibleBackend:
         if not profile.thinking:
             # The selected template control shape, not a model-name or agent
             # allowlist, defines where the separate budget is transmitted.
-            kwargs["thinking_budget"] = 1
-            if self.cfg.backend_profile in {"llamacpp", "lmstudio"}:
-                # LM Studio passed this native llama.cpp field through in the
-                # owner-run GPT-OSS test (one reasoning token, normal answer).
-                payload["thinking_budget_tokens"] = 1
+            native_budget = self.cfg.backend_profile in {"llamacpp", "lmstudio"}
+            kwargs["thinking_budget"] = 0 if native_budget else 1
+            if native_budget:
+                # Owner-run GPT-OSS and NemoChonk tests verified zero native
+                # reasoning tokens with complete answer generation.
+                payload["thinking_budget_tokens"] = 0
         if profile.force_preserve_thinking:
             LOG.debug(
                 "same-stage reasoning preservation forced for %s tool continuation",
@@ -13630,7 +13632,7 @@ class OpenAICompatibleBackend:
                 # The explicitly selected top-level control shape must not
                 # drop the budget just because no template kwargs are emitted.
                 if self.cfg.backend_profile == "lmstudio":
-                    payload.setdefault("chat_template_kwargs", {})["thinking_budget"] = 1
+                    payload.setdefault("chat_template_kwargs", {})["thinking_budget"] = 0
                 elif self.cfg.backend_profile != "llamacpp":
                     payload["thinking_budget"] = 1
             if (
@@ -13643,7 +13645,7 @@ class OpenAICompatibleBackend:
 
         # LM Studio passes thinking_budget_tokens to the native engine.
         # A direct GPT-OSS test measured 43 reasoning tokens with the REST
-        # reasoning_tokens field and exactly one with thinking_budget_tokens.
+        # reasoning_tokens field and exactly zero with thinking_budget_tokens=0.
         # Use only the proven numeric request field above; retain template
         # flags and categorical OFF only where discovery advertises it.
         if self.cfg.backend_profile == "lmstudio":

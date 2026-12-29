@@ -89,12 +89,12 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert wire["chat_template_kwargs"]["enable_thinking"] is (selected != "flash")
                 if selected == "flash":
                     assert "reasoning_effort" not in wire
-                    assert wire["thinking_budget_tokens"] == 1
+                    assert wire["thinking_budget_tokens"] == 0
                 else:
                     assert wire["reasoning_effort"] == "xhigh"
                 assert "Reasoning effort is set to" not in str(wire["messages"])
                 if selected == "flash":
-                    assert wire["chat_template_kwargs"]["thinking_budget"] == 1
+                    assert wire["chat_template_kwargs"]["thinking_budget"] == 0
                 else:
                     assert "thinking_budget" not in wire["chat_template_kwargs"]
                 if selected != "thorough":
@@ -214,8 +214,8 @@ def test_one_token_reasoning_budget_llamacpp_and_nonflash_profiles(monkeypatch, 
             profile = k.STAGES[key]
             backend._apply_qwen_controls(p, profile)
             if key in selected_stages:
-                assert p["thinking_budget_tokens"] == 1
-                assert p["chat_template_kwargs"]["thinking_budget"] == 1
+                assert p["thinking_budget_tokens"] == 0
+                assert p["chat_template_kwargs"]["thinking_budget"] == 0
                 assert p["chat_template_kwargs"]["enable_thinking"] is False
             else:
                 assert "thinking_budget_tokens" not in p
@@ -1467,7 +1467,7 @@ def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, 
             assert payload["reasoning_effort"] == "xhigh"
         else:
             assert "reasoning_effort" not in payload
-            assert payload["thinking_budget_tokens"] == 1
+            assert payload["thinking_budget_tokens"] == 0
 @pytest.mark.parametrize("stream", (False,))
 def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, stream):
     async def run():

@@ -45,8 +45,8 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
         assert payload["chat_template_kwargs"]["preserve_thinking"] is False
         if effort == "off":
             assert "reasoning_effort" not in payload
-            assert payload["thinking_budget_tokens"] == 1
-            assert payload["chat_template_kwargs"]["thinking_budget"] == 1
+            assert payload["thinking_budget_tokens"] == 0
+            assert payload["chat_template_kwargs"]["thinking_budget"] == 0
         else:
             assert payload["reasoning_effort"] == {"x-high": "xhigh"}.get(effort, effort)
             assert "thinking_budget" not in payload["chat_template_kwargs"]
