@@ -11751,6 +11751,8 @@ def compact_incoming_history(messages: List[Dict[str, Any]], *,
 AGENT_REQUEST_ALLOWLIST = frozenset({"messages", "tools", "tool_choice", "stream", "parallel_tool_calls", "response_format"})
 AGENT_COGNITION_CONTROL_FIELDS = frozenset({
     "reasoning_effort",
+    "reasoning_tokens",
+    "thinking_budget_tokens",
     "reasoning",
     "thinking",
     "thinking_level",
@@ -13568,7 +13570,9 @@ class OpenAICompatibleBackend:
             # The selected template control shape, not a model-name or agent
             # allowlist, defines where the separate budget is transmitted.
             kwargs["thinking_budget"] = 1
-            if self.cfg.backend_profile == "llamacpp":
+            if self.cfg.backend_profile in {"llamacpp", "lmstudio"}:
+                # LM Studio passed this native llama.cpp field through in the
+                # owner-run GPT-OSS test (one reasoning token, normal answer).
                 payload["thinking_budget_tokens"] = 1
         if profile.force_preserve_thinking:
             LOG.debug(
@@ -13637,14 +13641,11 @@ class OpenAICompatibleBackend:
             ):
                 payload["reasoning_effort"] = intent
 
-        # LM Studio's OpenAI-compatible path has a native request-level
-        # reasoning_tokens budget (0.4.8+), distinct from Jinja template kwargs.
-        # Every thinking-off request gets the numeric budget as a backstop:
-        # declared native OFF does not prove that the template honors it.
-        # Do not send a categorical none for an undeclared capability:
-        # LM Studio can attempt an unsupported template-field conversion
-        # instead of applying the independent numeric control. Keep the
-        # existing native template flags for compatible models.
+        # LM Studio passes thinking_budget_tokens to the native engine.
+        # A direct GPT-OSS test measured 43 reasoning tokens with the REST
+        # reasoning_tokens field and exactly one with thinking_budget_tokens.
+        # Use only the proven numeric request field above; retain template
+        # flags and categorical OFF only where discovery advertises it.
         if self.cfg.backend_profile == "lmstudio":
             if native_control is not None:
                 # The model-specific chat-template field owns effort selection.
@@ -13662,7 +13663,6 @@ class OpenAICompatibleBackend:
                 supports_off = discovered and any(v in {"off", "none"} for v in caps[1])
                 if supports_off:
                     payload["reasoning_effort"] = "none"
-                payload["reasoning_tokens"] = 1
 
     def _apply_tool_policy(
         self, payload: Dict[str, Any], tools: Optional[List[Dict[str, Any]]], tool_choice: Any
@@ -13734,7 +13734,7 @@ class OpenAICompatibleBackend:
                 name: payload.get(name) for name in (
                     "model", "tools", "tool_choice", "chat_template_kwargs",
                     "reasoning_effort", "reasoning_strength",
-                    "thinking_budget", "reasoning_tokens", "response_format",
+                    "thinking_budget", "thinking_budget_tokens", "reasoning_tokens", "response_format",
                 ) if name in payload
             }
             header = json.dumps(
@@ -14076,7 +14076,8 @@ class OpenAICompatibleBackend:
 
         cache_decision = self._cache_router.plan(profile.name, str(model), stage_messages)
         if (cache_decision.alternate_endpoint and (
-                "reasoning_tokens" in payload or (self._reasoning_capabilities
+                (self.cfg.backend_profile == "lmstudio" and "thinking_budget_tokens" in payload)
+                or (self._reasoning_capabilities
                 and self._reasoning_capabilities[0] == model))):
             # A primary model's discovered capabilities do not qualify another
             # server. Keep this request on the known endpoint; ordinary slot
