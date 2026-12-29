@@ -13641,7 +13641,10 @@ class OpenAICompatibleBackend:
         # reasoning_tokens budget (0.4.8+), distinct from Jinja template kwargs.
         # Every thinking-off request gets the numeric budget as a backstop:
         # declared native OFF does not prove that the template honors it.
-        # Preserve native OFF where supported or previously attempted.
+        # Do not send a categorical none for an undeclared capability:
+        # LM Studio can attempt an unsupported template-field conversion
+        # instead of applying the independent numeric control. Keep the
+        # existing native template flags for compatible models.
         if self.cfg.backend_profile == "lmstudio":
             if native_control is not None:
                 # The model-specific chat-template field owns effort selection.
@@ -13657,7 +13660,7 @@ class OpenAICompatibleBackend:
                 payload["reasoning_effort"] = effort
             elif not profile.thinking:
                 supports_off = discovered and any(v in {"off", "none"} for v in caps[1])
-                if not discovered or supports_off:
+                if supports_off:
                     payload["reasoning_effort"] = "none"
                 payload["reasoning_tokens"] = 1
 

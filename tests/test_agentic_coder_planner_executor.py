@@ -87,7 +87,11 @@ def test_coder_planner_actual_wire_prompt_and_memory_thinking(monkeypatch, tmp_p
                 assert "External Pi instructions" not in str(wire["messages"])
                 assert [t["function"]["name"] for t in wire["tools"]] == ["read"]
                 assert wire["chat_template_kwargs"]["enable_thinking"] is (selected != "flash")
-                assert wire["reasoning_effort"] == ("none" if selected == "flash" else "xhigh")
+                if selected == "flash":
+                    assert "reasoning_effort" not in wire
+                    assert wire["reasoning_tokens"] == 1
+                else:
+                    assert wire["reasoning_effort"] == "xhigh"
                 assert "Reasoning effort is set to" not in str(wire["messages"])
                 if selected == "flash":
                     assert wire["chat_template_kwargs"]["thinking_budget"] == 1
@@ -1459,7 +1463,11 @@ def test_coder_balanced_profile_preserves_existing_stage_contracts(monkeypatch, 
         payload = {"model": "test-model"}
         balanced.BACKEND._apply_qwen_controls(payload, balanced.STAGES[stage])
         assert payload["chat_template_kwargs"]["enable_thinking"] is expected
-        assert payload["reasoning_effort"] == ("xhigh" if expected else "none")
+        if expected:
+            assert payload["reasoning_effort"] == "xhigh"
+        else:
+            assert "reasoning_effort" not in payload
+            assert payload["reasoning_tokens"] == 1
 @pytest.mark.parametrize("stream", (False,))
 def test_authorized_architect_read_releases_and_resumes(monkeypatch, tmp_path, stream):
     async def run():

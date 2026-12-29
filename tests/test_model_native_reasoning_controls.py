@@ -170,7 +170,7 @@ def test_off_stage_does_not_force_muse_max(monkeypatch, tmp_path):
     backend = k.OpenAICompatibleBackend(k.CFG)
     p = {"model": k.CFG.backend_model}
     backend._apply_qwen_controls(p, off)
-    assert p.get("reasoning_effort") == "none"
+    assert "reasoning_effort" not in p
     assert p["reasoning_tokens"] == 1
     assert "reasoning_strength" not in p.get("chat_template_kwargs", {})
 
@@ -336,11 +336,11 @@ def test_discovered_effort_applies_to_actual_agentic_requests(monkeypatch, tmp_p
     assert seen[1]["chat_template_kwargs"]["thinking_budget"] == 1
     if family == "lmstudio":
         assert seen[1]["reasoning_tokens"] == 1
-        if source in {"lmstudio_on_only", "lmstudio_positive_only"}:
+        if source in {"lmstudio_on_only", "lmstudio_positive_only", "lmstudio_unknown"}:
             assert "reasoning_effort" not in seen[1]
     else:
         assert "reasoning_tokens" not in seen[1]
-    if source in {"lmstudio_catalog", "lmstudio_unknown"}:
+    if source == "lmstudio_catalog":
         assert seen[1]["reasoning_effort"] == "none"
     assert seen[1].get("max_tokens") != 1
     if family == "lmstudio":
