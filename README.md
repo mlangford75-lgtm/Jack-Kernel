@@ -110,6 +110,10 @@ Agentic's memory stage has no tool or answer authority. Flash uses a determinist
 
 [Agent profiles](Agents/README.md) · [Cognition and context](Documentation/COGNITION_AND_CONTEXT.md) · [Debugger demonstrations](Documentation/Historical-Build-Record/Demonstrations/Debugging/)
 
+## Jill — independent companion harness
+
+Jill is planned as Jack Kernel's native companion harness for Version 1. It is a separate project under private development: a local-first Rust browser harness with its own native ICM environment, intended to work independently or cooperate with Jack through a narrow, verified integration boundary. The releases are planned close together, Jill slightly ahead announcing Jack. Neither project depends on the other at runtime. The shared native interface will be qualified before the coordinated companion announcement; Jill does not replace existing stock-harness qualification or require Jack to wait for unrelated Jill features. No present release or integration qualification is claimed.
+
 ## Harness Launcher
 
 **4 — Harness Launcher** connects independently installed harnesses. Windows launches the harness in a separate PowerShell console. Select None for server-only operation.
