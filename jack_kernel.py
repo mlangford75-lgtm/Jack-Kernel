@@ -12220,6 +12220,9 @@ def _match_loaded_lmstudio_model(candidates: List[Dict[str, Any]], configured: s
 
 
 _LLAMA_STREAM_TELEMETRY_FIELDS = ("return_progress", "timings_per_token")
+# A terminal Chat finish is generation evidence; [DONE]/EOF is transport
+# framing. Allow trailing usage/errors without holding a completed stage open.
+_CHAT_STREAM_TERMINAL_GRACE_SECONDS = 2.0
 
 
 def _rejected_optional_backend_fields(body: str, payload: Dict[str, Any]) -> Tuple[str, ...]:
@@ -14452,8 +14455,27 @@ class OpenAICompatibleBackend:
         live_telemetry = any(field in current_payload for field in _LLAMA_STREAM_TELEMETRY_FIELDS)
         last_context_publish = None
         seen_progress = seen_timings = False
+        terminal_deadline = None
+        loop = asyncio.get_running_loop()
+        events = iter_backend_sse_payloads(response.aiter_lines())
         try:
-            async for event_name, payload_text in iter_backend_sse_payloads(response.aiter_lines()):
+            while True:
+                try:
+                    if terminal_deadline is None:
+                        event_name, payload_text = await events.__anext__()
+                    else:
+                        remaining = terminal_deadline - loop.time()
+                        if remaining <= 0:
+                            break
+                        # Bound only the post-finish drain, not active inference.
+                        event_name, payload_text = await asyncio.wait_for(
+                            events.__anext__(), timeout=remaining)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    if terminal_deadline is None:
+                        raise
+                    break
                 data_text = payload_text.strip()
                 if event_name == "error":
                     raise BackendStreamInterrupted("Backend reported an SSE error event.")
@@ -14474,6 +14496,8 @@ class OpenAICompatibleBackend:
                 choices = chunk.get("choices")
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     if choices[0].get("finish_reason") is not None:
+                        if not terminal_seen:
+                            terminal_deadline = loop.time() + _CHAT_STREAM_TERMINAL_GRACE_SECONDS
                         terminal_seen = True
                 if chunk.get("usage"):
                     rolling_usage = chunk["usage"]
@@ -14503,7 +14527,10 @@ class OpenAICompatibleBackend:
         finally:
             if AGENTIC_MODE and not cache_usage_reported:
                 LOG.info("Agentic backend cached_prompt_tokens: unavailable")
-            await response.aclose()
+            try:
+                await events.aclose()
+            finally:
+                await response.aclose()
 
 
 # ---------------------------------------------------------------------------
