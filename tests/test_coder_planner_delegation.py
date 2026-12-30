@@ -122,7 +122,7 @@ def test_backend_wire_preserves_original_request_without_changing_coder_and_has_
         assert first["chat_template_kwargs"]["preserve_thinking"] is (planner == "thorough")
         if planner == "flash":
             assert "reasoning_effort" not in first
-            assert first["thinking_budget_tokens"] == 0
+            assert first["thinking_budget_tokens"] == 1
         else:
             assert first["reasoning_effort"] == "xhigh"
         assert all("Caller system must not replace Planner" not in json.dumps(wire)

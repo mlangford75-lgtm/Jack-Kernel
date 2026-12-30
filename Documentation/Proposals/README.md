@@ -8,7 +8,7 @@ Jack is an independent inference kernel for local and frontier models, providing
 
 | Research area | Complementary future capabilities |
 | --- | --- |
-| Distributed intelligence and adaptive cognitive effort | Orchestration: external coordination of independently governed runtimes and model-independent cognitive resources. |
+| Distributed intelligence and adaptive cognitive effort | Orchestration: external coordination of independently governed runtimes and model-independent cognitive resources. Orchestrator: native Jack flagship agent that composes cognitive modes, tools and specialists as disposable logical child invocations across authorized connected endpoints. |
 | Persistent AI memory and virtual context | Endless Context: authorized historical retrieval into finite context. EC-0: governed fallback compaction to maintain long-running task continuity where full retrieval is unavailable. |
 | Offline knowledge retrieval and selective Kernel Memory | Jack Library (The Disposable Library): deterministic search/fetch of independently verified facts and procedures and curated or deliberately imported local sources; disposable lookup context, persistent admitted knowledge. |
 | Governed continuous and recursive self-improvement | Evolution: frontier-assisted local-model improvement, isolated experiments, independently governed knowledge/artifact promotion and protected evaluation. |
@@ -36,6 +36,7 @@ The shared foundation is scoped authority, authenticated evidence and task conti
 | [Jack Optimize Whitepaper Version 1](Jack_Optimize_Whitepaper_v1.md) | Proposed optional constraint solving and optimization; independently checked feasibility and truthful solver status |
 | [Jack Recycle Bin Whitepaper v1.3 — Transparent Pre-Execution Shadow Recovery](Jack_Recycle_Bin_Whitepaper_v1.3.md) | Owner-directed post-Version 1 future upgrade candidate; optional recovery of deleted and overwritten files, feasibility and implementation approval pending; no Omni release obligation |
 | [Jack Orchestration Whitepaper v1.1 — Distributed Cognition, Deterministic Governance](Jack_Orchestration_Whitepaper_v1.1.md) | Post-Version 1 proposal for external coordination of independently governed runtimes; builds on existing optional Gateway v2, with future qualified cross-instance handoffs and adaptive cognitive resource selection |
+| [Jack Orchestrator Whitepaper v1.0 — Composable Cognitive Architectures](Jack_Orchestrator_Whitepaper_v1.0.md) | Owner-directed future native flagship agent; independently contextualized logical child calls, kernel-directed endpoint coordination and result-only parent projection; not implemented and not a Version 1 gate |
 
 ## Related deferred architecture outside this directory
 

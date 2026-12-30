@@ -160,9 +160,9 @@ def test_balanced_memory_budget_preserves_source_and_output(monkeypatch, tmp_pat
     assert stage1["chat_template_kwargs"]["enable_thinking"] is True
     assert "thinking_budget" not in stage1["chat_template_kwargs"]
     assert stage2["chat_template_kwargs"]["enable_thinking"] is False
-    assert stage2["chat_template_kwargs"]["thinking_budget"] == 0
+    assert stage2["chat_template_kwargs"]["thinking_budget"] == 1
     assert "reasoning_effort" not in stage2
-    assert stage2["thinking_budget_tokens"] == 0
+    assert stage2["thinking_budget_tokens"] == 1
     assert stage2.get("max_tokens") == k.STAGES["extended_reflection"].max_tokens
     assert stage2.get("max_tokens") != 1
     assert "tools" not in stage2 and "tool_choice" not in stage2

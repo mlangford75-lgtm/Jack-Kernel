@@ -144,10 +144,10 @@ def test_planner_recovery_isolated_without_promoting_host_message_to_user():
     ]
 
 
-def test_flash_disables_thinking_with_native_zero_budget_and_independent_output_limit():
+def test_flash_disables_thinking_with_native_one_token_budget_and_independent_output_limit():
     source = SOURCE.read_text(encoding="utf-8")
-    assert 'kwargs["thinking_budget"] = 0 if native_budget else 1' in source
-    assert 'payload["thinking_budget_tokens"] = 0' in source
+    assert 'kwargs["thinking_budget"] = 1' in source
+    assert 'payload["thinking_budget_tokens"] = 1' in source
     assert 'payload["reasoning_effort"] = "none"' in source
     assert '"enable_thinking": profile.thinking' in source
     assert '"preserve_thinking": effective_preserve' in source
@@ -233,8 +233,8 @@ def test_flash_and_thorough_planner_profiles_keep_independent_output():
     assert flash.reasoning == 0 and thorough.reasoning == 63360
     assert flash.output == thorough.output == 48000
     assert 'dynamic_output_percent: int' in source
-    assert 'kwargs["thinking_budget"] = 0 if native_budget else 1' in source
-    assert 'payload["thinking_budget_tokens"] = 0' in source
+    assert 'kwargs["thinking_budget"] = 1' in source
+    assert 'payload["thinking_budget_tokens"] = 1' in source
 
 
 def test_empty_planner_recovery_hands_off_instead_of_terminal_failure():

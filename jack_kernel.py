@@ -290,10 +290,6 @@ class KernelConfig:
         or BACKEND_PRESETS[_normalize_backend_profile(os.getenv("JACK_BACKEND_PROFILE", "lmstudio"))]["base_url"]
     ).strip().rstrip("/")
     backend_model: str = os.getenv("JACK_BACKEND_MODEL", "")
-    # Some engines exhaust the answer allowance at a zero native budget.
-    native_zero_budget: bool = os.getenv("JACK_NATIVE_ZERO_BUDGET", "1").strip().lower() not in {
-        "0", "false", "off", "no"
-    }
     # Optional exact-model overrides for nonstandard native max-reasoning
     # template variables. The defaults use documented model controls only.
     # Example: {"custom/model-id":{"field":"reasoning_strength","value":"xhigh"}}
@@ -13515,8 +13511,8 @@ class OpenAICompatibleBackend:
     ) -> None:
         # One host-owned rule for every thinking-off stage, including Flash
         # and memory passes: request native OFF and an independent budget.
-        # The native engine supports zero for true OFF; retain the existing
-        # one-token fallback for unqualified custom/template-only adapters.
+        # Request one token: zero starved answer generation on an observed
+        # LM Studio backend. This is a request, not an enforcement claim.
         # Never use the total completion allowance to suppress reasoning.
 
         # Explicit standard-wire mode is not a promise that an arbitrary
@@ -13536,7 +13532,7 @@ class OpenAICompatibleBackend:
                 # Ollama's compatibility API has no established independent
                 # reasoning-token budget; do not guess a total-output cap.
                 if not self._warned_missing_reasoning_budget:
-                    LOG.warning("Ollama native OFF requested; independent zero-token budget unavailable")
+                    LOG.warning("Ollama native OFF requested; independent reasoning-token budget unavailable")
                     self._warned_missing_reasoning_budget = True
             elif NATIVE_MODE and _reasoning_level == "on" and profile.name == "Native answer":
                 payload["reasoning_effort"] = "high"
@@ -13575,11 +13571,9 @@ class OpenAICompatibleBackend:
             # The selected template control shape, not a model-name or agent
             # allowlist, defines where the separate budget is transmitted.
             native_budget = self.cfg.backend_profile in {"llamacpp", "lmstudio"}
-            kwargs["thinking_budget"] = 0 if native_budget else 1
-            if native_budget and self.cfg.native_zero_budget:
-                # Owner-run GPT-OSS and NemoChonk tests verified zero native
-                # reasoning tokens with complete answer generation.
-                payload["thinking_budget_tokens"] = 0
+            kwargs["thinking_budget"] = 1
+            if native_budget:
+                payload["thinking_budget_tokens"] = 1
         if profile.force_preserve_thinking:
             LOG.debug(
                 "same-stage reasoning preservation forced for %s tool continuation",
@@ -13636,7 +13630,7 @@ class OpenAICompatibleBackend:
                 # The explicitly selected top-level control shape must not
                 # drop the budget just because no template kwargs are emitted.
                 if self.cfg.backend_profile == "lmstudio":
-                    payload.setdefault("chat_template_kwargs", {})["thinking_budget"] = 0
+                    payload.setdefault("chat_template_kwargs", {})["thinking_budget"] = 1
                 elif self.cfg.backend_profile != "llamacpp":
                     payload["thinking_budget"] = 1
             if (
@@ -13647,11 +13641,9 @@ class OpenAICompatibleBackend:
             ):
                 payload["reasoning_effort"] = intent
 
-        # LM Studio passes thinking_budget_tokens to the native engine.
-        # A direct GPT-OSS test measured 43 reasoning tokens with the REST
-        # reasoning_tokens field and exactly zero with thinking_budget_tokens=0.
-        # Use only the proven numeric request field above; retain template
-        # flags and categorical OFF only where discovery advertises it.
+        # Use the independently tested thinking_budget_tokens request field;
+        # reasoning_tokens is not the budget field. Preserve template flags
+        # and categorical OFF only where discovery advertises it.
         if self.cfg.backend_profile == "lmstudio":
             if native_control is not None:
                 # The model-specific chat-template field owns effort selection.
