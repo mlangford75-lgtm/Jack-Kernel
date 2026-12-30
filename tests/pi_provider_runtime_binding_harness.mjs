@@ -706,6 +706,23 @@ assert.deepEqual(await startWithSkills(managedCtx), [nativeSkill, explicitSkill,
 assert.deepEqual(await startWithSkills({...managedCtx, model: {provider: "other"}}), originalSkills);
 assert.deepEqual(await startWithSkills(managedCtx, {forceSystemPrompt: "user supplied override"}), originalSkills);
 assert.equal(originalSkills.length, 7, "Pi's original catalog must not be mutated");
+const renderSkill = skill => "<skill>\n  <name>" + skill.name + "</name>\n  <description>" +
+  skill.description + "</description>\n  <location>" + skill.filePath + "</location>\n</skill>";
+const renderedPrompt = "Keep caller instructions exactly.\n<available_skills>\n" +
+  originalSkills.map(renderSkill).join("\n") + "\n</available_skills>\nKeep the footer.";
+const renderedEvent = {systemPrompt: renderedPrompt, systemPromptOptions: {skills: [...originalSkills]}};
+let replacement;
+for (const fn of managedHandlers.get("before_agent_start") || []) replacement = await fn(renderedEvent, managedCtx);
+assert.equal(replacement.systemPrompt, renderedPrompt.replace(renderSkill(sharedCanvas), "").replace(renderSkill(sharedProject), ""));
+for (const skill of [nativeSkill, explicitSkill, optInSkill, packageSkill, unknownSkill]) {
+  assert(replacement.systemPrompt.includes(renderSkill(skill)));
+}
+const ambiguousPrompt = renderedPrompt + "\n<available_skills></available_skills>";
+for (const prompt of [ambiguousPrompt, "Explicit caller text: " + sharedCanvas.filePath]) {
+  const e = {systemPrompt: prompt, systemPromptOptions: {skills: [...originalSkills]}};
+  for (const fn of managedHandlers.get("before_agent_start") || []) assert.equal(await fn(e, managedCtx), undefined);
+}
+
 piSettings = {};
 for (const fn of managedHandlers.get("before_agent_start") || []) await fn({}, managedCtx);
 assert(selectedTools.includes(metadataName));

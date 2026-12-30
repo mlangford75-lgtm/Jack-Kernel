@@ -3,6 +3,8 @@ import ast
 import copy
 import json
 import time
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -17,7 +19,8 @@ def discovery(monkeypatch):
     source = ast.parse((Path(__file__).resolve().parents[1] / "jack_kernel.py").read_text(encoding="utf-8"))
     wanted = {"_probe_backend_models", "_discover_local_backends", "_prepare_backend_for_start",
               "_clear_backend_credentials", "_apply_backend_preset", "_normalize_backend_profile",
-              "_match_loaded_lmstudio_model"}
+              "_match_loaded_lmstudio_model", "_backend_profile_key", "_probe_ready_backend",
+              "_backend_selection_choices", "_local_inference_listeners", "_select_backend_candidate"}
     assignments = {"BACKEND_PRESETS", "_BACKEND_PROFILE_ALIASES", "_BACKEND_PROBE_SELF"}
     nodes = []
     for node in source.body:
@@ -30,9 +33,12 @@ def discovery(monkeypatch):
     class Back(Exception):
         pass
     ns = dict(Any=Any, Dict=Dict, List=List, Tuple=Tuple, httpx=httpx, json=json,
-              copy=copy, time=time, _ReturnToMainMenu=Back,
+              copy=copy, time=time, sys=sys, subprocess=subprocess, _ReturnToMainMenu=Back,
               _profile_env_api_key=lambda _: "", _backend_headers_from_cli=lambda _: {"Authorization": "old-secret"})
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "<backend discovery>", "exec"), ns)
+    ns["_query_lmstudio_loaded_models_cli"] = lambda _: [{"instance_id": "model", "model_key": "model"}]
+    ns["_real_local_inference_listeners"] = ns["_local_inference_listeners"]
+    ns["_local_inference_listeners"] = lambda: []
     return ns
 
 
@@ -108,7 +114,7 @@ def test_decline_leaves_configuration_unchanged(discovery, answer):
     assert cfg == before
 
 
-@pytest.mark.parametrize("profile,port,answers,model", [("lmstudio", 1234, ["1", "yes"], "")])
+@pytest.mark.parametrize("profile,port,answers,model", [("lmstudio", 1234, ["1", "2", "yes"], "second")])
 def test_confirmed_switch_preserves_agent_and_clears_credentials(discovery, profile, port, answers, model):
     cfg = config()
     target = f"http://127.0.0.1:{port}/v1"
@@ -118,6 +124,9 @@ def test_confirmed_switch_preserves_agent_and_clears_credentials(discovery, prof
             return "available", ["first", "second"]
         return "unreachable", []
     discovery["_probe_backend_models"] = probe
+    discovery["_query_lmstudio_loaded_models_cli"] = lambda _: [
+        {"instance_id": "first", "model_key": "first"},
+        {"instance_id": "second", "model_key": "second"}]
     discovery["_discover_local_backends"] = lambda _: [(profile, target, ["first", "second"])]
     replies = iter(answers)
     discovery["_cli_input"] = lambda _: next(replies)
@@ -164,3 +173,72 @@ def test_lmstudio_loaded_instance_id_precedes_shared_family_key(discovery):
     # Duplicate exact identities are never resolved arbitrarily.
     duplicate = {**first, "context_length": 16384}
     assert match([first, second, duplicate], "ling") == [first, duplicate]
+
+
+def test_custom_listening_ports_and_unloaded_lmstudio(discovery):
+    cfg = config()
+    discovery["_local_inference_listeners"] = lambda: [
+        ("llamacpp", "http://127.0.0.1:18088/v1"),
+        ("lmstudio", "http://127.0.0.1:19000/v1"),
+        ("llamacpp", "http://127.0.0.1:8001/v1")]
+    discovery["_probe_backend_models"] = lambda *a, **kw: ("available", ["downloaded"])
+    discovery["_query_lmstudio_loaded_models_cli"] = lambda c: (
+        [] if ":19000/" in c["backend_base_url"] else [{"instance_id": "loaded"}])
+    choices = discovery["_discover_local_backends"](cfg)
+    assert ("llamacpp", "http://127.0.0.1:18088/v1", ["downloaded"]) in choices
+    assert ("lmstudio", "http://127.0.0.1:1234/v1", ["loaded"]) in choices
+    assert not any(":19000/" in x[1] or ":8001/" in x[1] for x in choices)
+
+
+def test_reachable_server_with_missing_model_offers_recovery(discovery):
+    cfg = config()
+    discovery["_probe_backend_models"] = lambda *a, **kw: ("available", ["new"])
+    discovery["_discover_local_backends"] = lambda _: []
+    replies = iter(["1", "yes"])
+    discovery["_cli_input"] = lambda _: next(replies)
+    assert discovery["_prepare_backend_for_start"](cfg)
+    assert cfg["backend_model"] == "new"
+    assert cfg["backend_api_key"] == "old-secret"
+    assert cfg["backend_context_length"] == 0
+
+
+def test_reachable_lmstudio_without_loaded_model_offers_backup(discovery):
+    cfg = config()
+    cfg.update(backend_profile="lmstudio", backend_base_url="http://127.0.0.1:1234/v1",
+               backend_model="")
+    discovery["_probe_backend_models"] = lambda *a, **kw: ("available", ["advertised"])
+    discovery["_query_lmstudio_loaded_models_cli"] = lambda _: []
+    discovery["_discover_local_backends"] = lambda _: [("llamacpp", "http://127.0.0.1:18088/v1", ["advertised"])]
+    replies = iter(["1", "yes"])
+    discovery["_cli_input"] = lambda _: next(replies)
+    assert discovery["_prepare_backend_for_start"](cfg)
+    assert cfg["backend_profile"] == "llamacpp"
+    assert cfg["backend_model"] == "advertised"
+
+
+def test_detected_model_selection_choices_include_configured_endpoint(discovery):
+    cfg = config()
+    discovery["_probe_backend_models"] = lambda *a, **kw: ("available", ["old", "new"])
+    discovery["_discover_local_backends"] = lambda _: [("llamacpp", "http://127.0.0.1:18088/v1", ["backup"])]
+    assert discovery["_backend_selection_choices"](cfg) == [
+        ("custom", cfg["backend_base_url"], ["old", "new"]),
+        ("llamacpp", "http://127.0.0.1:18088/v1", ["backup"])]
+
+def test_windows_listener_inventory_uses_only_loopback_inference_processes(discovery, monkeypatch):
+    from types import SimpleNamespace
+    discovery["sys"] = SimpleNamespace(platform="win32")
+    def run(argv, **kw):
+        assert argv[0] == "powershell.exe"
+        assert kw["timeout"] == 5
+        return SimpleNamespace(stdout=(
+            "0.0.0.0|18088|llama-server\n"
+            "127.0.0.1|19234|LM Studio\n"
+            "::1|11435|ollama\n"
+            "127.0.0.1|7777|python\n"
+            "192.168.1.10|12345|llama-server\n"
+            "127.0.0.1|99999|llama-server\n"))
+    discovery["subprocess"] = SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError)
+    assert discovery["_real_local_inference_listeners"]() == [
+        ("llamacpp", "http://127.0.0.1:18088/v1"),
+        ("lmstudio", "http://127.0.0.1:19234/v1"),
+        ("ollama", "http://[::1]:11435/v1")]

@@ -120,7 +120,11 @@ def test_backend_wire_preserves_original_request_without_changing_coder_and_has_
         assert first["messages"][1]["content"].startswith(k._CODER_ARCHITECT_TASK_SOURCE_HEADER)
         assert first["chat_template_kwargs"]["enable_thinking"] is (planner == "thorough")
         assert first["chat_template_kwargs"]["preserve_thinking"] is (planner == "thorough")
-        assert first["reasoning_effort"] == ("none" if planner == "flash" else "xhigh")
+        if planner == "flash":
+            assert "reasoning_effort" not in first
+            assert first["thinking_budget_tokens"] == 1
+        else:
+            assert first["reasoning_effort"] == "xhigh"
         assert all("Caller system must not replace Planner" not in json.dumps(wire)
                    for wire in requests)
         assert k.STAGES["extended_initial"].thinking is True

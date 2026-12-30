@@ -156,3 +156,104 @@ Jack is a model-independent cognitive operating environment combining discoverab
 **Programmable Cognition, Deterministic Control.**
 
 v1.1 expands the preserved v1.0 proposal with related research, knowledge-domain separation, progressive context architecture, portable cognitive applications and a comparative research plan. It does not authorize implementation, alter Omni priorities, introduce release gates or change Agentic Memory. The permanent Building Philosophy remains authoritative.
+
+
+## 16. December 28, 2026 — ICM-informed architectural opportunity for Jack
+
+**Owner-directed documentation of future opportunity; not implementation authorization or an additional Version 1 gate.** This addendum records the design insights obtained during the Jill ICM architecture review. It supplements, rather than replaces, the existing environmental proposal. All preceding sections and governing contracts remain intact.
+
+### 16.1 Native cognitive environments, not a new agent framework
+
+The consequential lesson from Interpretable Context Methodology (ICM) is that a human-readable organization of knowledge, role contracts, maps, references and working artifacts can perform much of the cognitive coordination otherwise expressed in application code. Jack's independent December 24 Environmental Cognitive Engineering design already anticipated this distinction. Its opportunity is to use environmental structure as a cognitive resource within its universal inference kernel, not to become a filesystem orchestrator, mandate an ICM user workspace or imitate a harness.
+
+A permanent instruction environment must be independent of a user-selected working directory. A short, appropriate entry map may orient the model; deeper contracts and references should be discovered only when needed. Do not make ordinary successful tasks read a hierarchy, duplicate the native tool catalog in Markdown, or rely on a model finding mandatory instructions by chance. Use qualified native discovery or a minimal host-supplied, source-identified orientation at appropriate stage boundaries. A contract's presence on disk is not proof that the model received or understood it.
+
+Separate:
+- **Deterministic kernel services:** actual task/stage selection, model/endpoint admission, inference and context projection, authority, evidence, accounting, recovery and valid transitions.
+- **Environmental cognitive resources:** reusable role guidance, capability maps, examples, skills and reference knowledge.
+- **Task-local working artifacts:** current objective, inputs, results, accepted progress and authorized outputs.
+- **Probabilistic cognition:** the model's interpretation, problem solving and use of actual available capabilities.
+
+Keep maps concise and links resolvable. Preserve native instructions independently of moving workspaces and preserve user-owned modifications. Neither environment text nor a role definition grants execution authority.
+
+### 16.2 Prevent context consumption before managing it
+
+Environmental discovery supplies an upstream complement to Jack's established context strategy:
+
+| Mechanism | Complementary responsibility |
+| --- | --- |
+| UATE (existing binding program) | Expose the small approved core tool set and discover actual additional authorized capabilities |
+| Environmental cognitive guidance (proposed) | Avoid loading detailed irrelevant role and capability instructions |
+| Agentic Memory (existing protected contract) | Preserve consequential current-turn native reasoning under the applicable role contract |
+| K8 and Protected Context Anchoring | Retire eligible redundant evidence at the approved boundary while protecting essential context |
+| Endless Context and EC-0 (separate proposed capabilities) | Selectively restore authorized historical information, with governed fallback where applicable |
+
+Do not confuse avoiding initial context load with retiring information already projected. A folder map does not itself reduce accumulated history, establish recoverability or authorize forgetting. Keep durable evidence and active context distinct. Reuse existing projection, cache, accounting and recovery mechanisms; avoid a competing memory subsystem. Admit only the needed instructions and references; measure whether added navigation/inference overhead outweighs savings. Preserve the current behavior when benefit is unestablished.
+
+A later environmental implementation should favor stable source identity and scope for selected guidance, reproducible provenance and verified availability, rather than repeated full prompt construction or mandatory file reads. Load necessary guidance deterministically where authorized; leave discretionary discovery to the task-performing model. Use version/hash information only where it supports actual integrity, staleness detection or cache correctness. A digest is not a claim of factual correctness or recoverable content.
+
+### 16.3 Portable cognitive applications and optional Jill cooperation
+
+A specialist can be described by a small, inspectable cognitive contract and only the references required for its job. A new role need not require a new compiled agent class, permanent process, unique model or kernel source change. A task-performing model can use a suitable scoped role in ordinary operation; independent inference, concurrency or a separate endpoint is appropriate only when the work genuinely benefits from it and the receiving boundary is qualified.
+
+Investigate portable specialty environments that can be created, previewed, edited, selected and reused in independently capable harnesses. Jill's owner-directed **Create an Agent** product feature is a natural authoring surface, not a Jack runtime prerequisite. Its output should be portable guidance, not implicitly executable code or a second authority model. A Jill-created auditor, researcher or visual specialist could be used through other compatible harnesses when the corresponding Jack interface is qualified. Jack should not depend on Jill's layout, UI, specific filenames, a particular model family or a particular operating system.
+
+Reuse existing task identity, capability admission, caller ownership, evidence transfer and accounting at actual supported handoff boundaries. The caller retains its objective and accepted progress. Confirm receiving context/model capability and intersect actual tool and workspace authority. Imported guidance cannot override Jack's protected roles, write scopes, approval rules or qualified executor boundaries. No new transport, package registry, scheduler or compulsory delegation engine is authorized merely by this opportunity.
+
+### 16.4 Jack Library and Jack Evolution
+
+The existing [Jack Library proposal](../Proposals/Jack_Library_Whitepaper_v1.0.md) and [Jack Evolution proposal](../Proposals/Jack_Evolution_Whitepaper_v1.0.md) are natural complements. An independently verified recurring discovery (for example, a reliable tool invocation procedure within an evidenced compatibility scope) may eventually become reusable, versioned environmental reference knowledge instead of a permanent prompt or hardcoded workaround.
+
+Use the existing proposed knowledge admission and independent evaluation process: distinguish a candidate discovery from verified reference knowledge, record applicability and provenance, validate against an actual independent task or source, and promote only under authorized governance. A failing result is not automatically a knowledge deficiency; a success is not automatically a generalizable rule. No automatic self-editing of kernel instructions, stage contracts, security rules, or active memory is implied. Preserve original evidence and actual scope. The disposable lookup context, persistent admitted knowledge and protected active task are different things.
+
+### 16.5 What must not change
+
+The December 24 folder-based Agentic Balanced exploration demonstrated that merely placing Stage 2 guidance in a folder is insufficient to ensure discovery or role isolation. Mandatory cognitive contracts must remain deterministically selected and protected by Jack. Do not add navigation obligations or tool authority to Agentic Memory, or substitute editable user Markdown for protected stage control.
+
+Preserve frozen A1, exact current-turn source-only Agentic Memory, Coder-Coder native reasoning isolation, thinking controls, authenticated receipts, K8 timing and Flash losslessness, task ownership, security, role-specific exclusions and existing model-independent continuation contracts. Do not inject outside specialist identities or reference documents into protected stages. Avoid additional supervisory inference and competing compaction or retirement. In Jack-connected Jill operation, apply the existing qualified universal harness contract, without a Jill-specific raw-backend bypass or a competing cognitive controller.
+
+### 16.6 Research disposition and evidence requirements
+
+This refinement identifies an opportunity to extend Jack's unique role as a programmable cognitive operating environment: expand cognitive capabilities without proportionately expanding kernel code. It does not supersede the original proposal, the permanent [Building Philosophy](../../JACK_BUILDING_PHILOSOPHY.md), the active [Omni program](Jack_Kernel_Omni_Whitepaper_v1.7.md), or Version 1 closure sequence. Complete already authorized UATE and universal compatibility obligations normally; defer environmental/portable specialist implementation until separately authorized. A useful proposal is not a new release requirement.
+
+When authorized, begin with a bounded reusable specialist or capability-documentation case, a working baseline and real observed model-facing discovery. Compare task completion, artifact quality, context/prefill efficiency, tool selection, navigation overhead, authority containment and handoff evidence; include weak local models, thinking-off/on settings, and more than one qualified harness as applicable. Test ordinary work needing no special guidance, unavailable resources and misleading guidance. Do not arbitrarily inflate regression campaigns or assume ICM's reported practitioner benefits transfer to Jack. Preserve useful established behavior and expand only on evidence.
+
+**Related design material:** the owner-reviewed [Understanding ICM for Jill](https://github.com/mlangford75-lgtm/Jill/blob/main/UNDERSTANDING_ICM_FOR_JILL.md), Van Clief and McDermott's *Interpretable Context Methodology: Folder Structure as Agent Architecture*, and [RinDig/icm-architect](https://github.com/RinDig/icm-architect). The external research is complementary architectural precedent, not the origin of Jack's independently documented Environmental Cognitive Engineering proposal, a dependency, or a performance qualification.
+
+**Design intent: models perform cognition; environmental structure supplies the relevant knowledge; Jack governs the execution and continuity. Prevent unnecessary context consumption before managing it. Build sophisticated cognitive capability without unnecessary infrastructure.**
+
+## 17. December 29, 2026 — Aku-informed environmental capability and cooperative boundaries
+
+**Owner-directed design clarification; no additional Version 1 gate.** Aku is an independently useful minimal Rust harness with a model-modifiable ICM environment. Its supplied implementation and operator-reported standalone demonstrations include Vision, Recycle Bin, web research, deterministic Layer 0 insertion, and a visual-verification script repaired by the model after discovering a Windows encoding issue. This is evidence of a promising environmental mechanism, not independent qualification of Jack, all Aku containment modes, or all cooperative combinations. The owner subsequently reported 9/9 Rust unit and 8/8 compiled-binary E2E tests for Aku's answer-preservation, skipped-vision and containment-documentation corrections. Do not transfer these test results to Jack or Jill.
+
+### 17.1 Deterministically provide the entry map, preserve the authorized projection
+
+The harness may supply a compact initial environmental map (for example, AGENTS.md) as source-identified caller guidance. Avoid relying on a model, especially a small model, to discover mandatory orientation through a first tool call. Establish the map's actual source, scope and content at a valid receiving boundary. Keep stable prefixes where practical; an active snapshot may remain stable throughout a task, with explicit or authorized refresh at a later valid boundary. Do not silently mix revised on-disk guidance with an already accepted projection or require hashing on every inference where an existing mechanism suffices.
+
+In cooperative operation Jack must distinguish applicable persistent guidance from ordinary tool results, derived memory, historical evidence and optional discovered documents. Use the existing caller-system selection, context projection, anchoring and K8 retirement mechanisms; verify the exact receiving payload after retirement, not merely a visible message or a file on disk. Preserve legitimate caller guidance in Native, Agentic Stage 1 and the executing Coder role as applicable. Never inject an outside map into protected Architect, Inspector, Debugger or source-only retrospective roles, including as quoted system context. Preserve frozen A1, current-turn-only Agentic Memory, K8 timing, Flash losslessness, and actual authority. No new memory pass, compulsory tool read, new anchor class or extra inference is presumed necessary. An absent or unqualified caller capability is not a license to fabricate guidance or claim retention.
+
+### 17.2 Portable environmental capabilities and independent discovery
+
+Aku's reported self-repair illustrates the distinction between ephemeral reasoning and reusable operational capability. A portable specialist may consist of a concise contract, optional deterministic scripts, selected reference knowledge, verified pitfalls and working artifacts. These files are data and guidance; executable components become available only through the executor's actual authorized capability and installation boundary. A documented tool is not an invoked or installed tool. Prefer existing UATE discovery and actual schemas over adding more upfront tool descriptions. Distinguish executed-and-passed checks, executed-and-failed checks, skipped checks, unavailable capabilities and inconclusive results; an invocation receipt is not proof of verification. Retain scope, evidence and limitations without inventing a new universal result schema or forcing more verification calls.
+
+Aku may evolve its own environment inside its independently enforced containment. Jack's protected environment is not thereby writable. Candidate procedures or scripts may be independently evaluated under [Jack Evolution](../Proposals/Jack_Evolution_Whitepaper_v1.0.md) and admitted to the [Jack Library](../Proposals/Jack_Library_Whitepaper_v1.0.md) where appropriate. Ordinary Jack use must not incur an improvement loop, frontier call or mandatory search.
+
+### 17.3 Three independent products, two narrow seams
+
+Jack, Jill and Aku remain independently deployable and may be combined in any of the seven nonempty configurations. Jack mediates cognition and continuity for compatible clients; Jill owns the ordinary user workspace and its native execution; Aku owns its isolated experimental environment. In a qualified Jack connection, Jack owns staged reasoning, memory and continuity; the harness owns actual tool execution and user/OS authority. Standalone harnesses retain their independent inference and context behavior.
+
+The proposed cooperation seams are (1) existing OpenAI-compatible HTTP with actual verified cooperative headers/contracts where supported, and (2) optional stdio NDJSON and separately reviewable Git workspace/environment patches from Aku to a caller, including Jill. Neither seam requires a shared runtime, shared database, circular dependency, suite installation, or new Jack-specific Aku protocol. Identity is not admission. Export is not application. A child may never enlarge its parent's actual authority or bypass the authorized inference route; the executor's real confinement is decisive. Network-disabled container operation, network-authorized container operation and unsafe-local execution are different qualification conditions. Never infer one from another.
+
+Retain the existing Version 1 completion order. The immediate shared engineering concern is truthful verification, answer preservation and actual compatibility; future environmental and Evolution research remains separately authorized. Qualify each claimed interface, relevant role and operating configuration with concrete work and affected negative cases, reusing equivalent prior evidence instead of reopening settled qualification. No claim that all seven configurations, Endless Context, automatic discovery or delegation are already qualified.
+
+## 18. December 30, 2026 — Portable ICM capability environments
+
+**Owner-directed future design clarification; no additional Version 1 gate.** Develop portability as a property of existing inspectable specialist environments, not as a compulsory package manager or new instruction language. A capability may be a folder containing a concise entry contract, scoped references, optional deterministic scripts, templates, verification instructions and demonstrated pitfalls. Keep the user's ordinary repository independent of the harness environment. Numbered stages may guide navigation; accepted artifacts and actual verification, not folder names, establish progress. Do not require a fixed workflow or a large up-front catalog for simple work.
+
+A versioned transferable capability may carry a small machine-readable identity/manifest where needed for installation: capability ID/version, content identity, origin and licensing/attribution, intended role and compatibility requirements, dependencies, requested resources or permissions, entry map, verification basis and known limitations. Use plain files and existing recipient extension/install boundaries; an optional descriptor does not grant authority or require every local agent to use packaging. Host-side observed availability and actual schemas determine calls. Guidance files are data with scoped relevance; executable scripts need separate actual authorization and verified execution conditions. Imported content must not overwrite protected maps, executable kernel code, credentials, the user's workspace, or independent evaluation artifacts. Do not treat a signature or digest as correctness.
+
+A recipient verifies scope, format, provenance, compatibility and actual dependencies before admission; stage imports/updates with reversible version lineage where useful. Distinguish editable drafts and proposed patches from installed/enabled capability. Bind the applicable entry map snapshot to the authorized run and deterministic initial projection where necessary, preserving role isolation and context retention. No package may install or execute itself, elevate privileges, expose private data, or automatically spawn an inference. Reuse existing discovery and actual execution mechanisms; an independent package can remain a useful set of documents without its scripts.
+
+Jill's Create an Agent, review/install and workspace authority make it a natural user-facing creation and management surface. Aku's model-modifiable environment and separate patch outputs make it a natural experimental author and consumer. Jack may admit and invoke an appropriate capability in an eligible role through a qualified executor, preserving all protected stage contracts. These are independent roles, not dependencies, not exclusive ownership of a file format, and not authorization to combine both native cognitive environments.
+
+For governed improvement, use [Evolution](../Proposals/Jack_Evolution_Whitepaper_v1.0.md) to evaluate independently proposed changes, and [Library](../Proposals/Jack_Library_Whitepaper_v1.0.md) for independently admitted reusable knowledge where appropriate. Prove portability in actual receiving environments, not by copying a folder name: load the minimal map, exercise the real authorized tools, verify artifacts, distinguish skipped/unavailable/inconclusive checks and compare useful work, prefill/active context, total inference and overhead. A package should preserve or improve capability without increasing the default baseline for unrelated tasks. No registry, suite installer, shared runtime, or mandatory promotion pipeline is needed.

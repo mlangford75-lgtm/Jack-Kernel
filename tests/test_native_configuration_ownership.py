@@ -43,13 +43,16 @@ def test_native_wire_ownership(monkeypatch, tmp_path, effort, streamed):
         assert all(payload[key] == value for key, value in expected.items())
         assert payload["chat_template_kwargs"]["enable_thinking"] is (effort != "off")
         assert payload["chat_template_kwargs"]["preserve_thinking"] is False
-        assert payload["reasoning_effort"] == {"off": "none", "x-high": "xhigh"}.get(effort, effort)
         if effort == "off":
+            assert "reasoning_effort" not in payload
+            assert payload["thinking_budget_tokens"] == 1
             assert payload["chat_template_kwargs"]["thinking_budget"] == 1
         else:
+            assert payload["reasoning_effort"] == {"x-high": "xhigh"}.get(effort, effort)
             assert "thinking_budget" not in payload["chat_template_kwargs"]
         assert payload.get("max_tokens") == k.STAGES["thesis"].max_tokens
-        assert "thinking_budget_tokens" not in payload
+        assert "reasoning_tokens" not in payload
+        assert ("thinking_budget_tokens" in payload) is (effort == "off")
 
     finally:
         k._NATIVE_STOP.reset(token)

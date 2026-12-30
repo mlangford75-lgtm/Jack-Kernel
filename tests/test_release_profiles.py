@@ -40,7 +40,8 @@ def main():
     assert off.STAGES["thesis"].thinking is False
     assert off.STAGES["thesis"].reasoning_effort is None
     p = qwen_payload(off, "thesis")
-    assert p["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in p
+    assert p["thinking_budget_tokens"] == 1
     assert p["chat_template_kwargs"]["enable_thinking"] is False
     assert p["chat_template_kwargs"]["preserve_thinking"] is False
 
