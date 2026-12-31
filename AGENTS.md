@@ -17,6 +17,8 @@ Historical documents under [Documentation/Historical-Build-Record/](Documentatio
 
 For an external research review of Jack's long-term direction, start with the [Future Architecture and Research Whitepapers](Documentation/Proposals/README.md), the related deferred design links in that index, and [Building Philosophy §6.2](JACK_BUILDING_PHILOSOPHY.md#62-kernel-responsibility-principle). Read the individual relevant papers, not only their titles or historical Omni revisions. For current implementation and qualification, use [FACTS.md](FACTS.md), [QUALIFICATION.md](QUALIFICATION.md) and the governing entry points above. These are separate questions; proposals do not authorize implementation or release changes.
 
+For ICM/environmental design, read [Environmental Cognitive Engineering](Documentation/Governing-Build-Documents/Jack_Kernel_Environmental_Cognitive_Engineering_Whitepaper_v1.1.md) (§§3, 12, 19.1). Use the Aku-demonstrated Sequence/Shelf/Catalog, deterministic tools, selected role contracts and durable artifact patterns, while retaining Jack's existing kernel authority, protected stages, active build program and qualified projections.
+
 When reviewing the current project, verify the current origin/main revision (for a clone, fetch and read origin/main without overwriting local changes), record its exact commit, and disclose if a cached snapshot or incomplete review is all that is available. Do not treat a missing file in an old checkout as proof of absence from the current repository.
 
 ## Permanent Engineering Rules

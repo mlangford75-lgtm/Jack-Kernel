@@ -6,7 +6,7 @@
 
 ## Abstract
 
-A model should be able to enter an organized cognitive environment, discover the capabilities relevant to its task and acquire detailed operating knowledge on demand. Jack supplies routing, deterministic control and actual authority; models perform cognition. A concise tool map and structured capability folders offer a possible model-facing interface to existing Universal Adaptive Tool Exposure (UATE), without requiring every detailed tool instruction to occupy every inference context.
+A model should be able to enter, navigate and, within authorized improvement work, engineer an inspectable cognitive environment. ICM expresses reusable cognition and operational capability through folder structure, concise contracts, executable tools, verified artifacts and progressive context delivery. Jack supplies deterministic control, actual authority, routing, protected role selection and continuity; models perform cognition. Environmental architecture complements UATE, ACG and Jack's existing memory and context contracts rather than replacing them. The practical reference is Aku's working, self-building ICM environment; it demonstrates mechanisms that can be adapted without requiring Aku, a particular directory layout, or a rewrite of Jack.
 
 ## 1. Motivation and experimental evidence
 
@@ -22,7 +22,7 @@ Separate environmental cognitive knowledge from deterministic execution control.
 
 The model's assigned cognitive environment is distinct from the user's task workspace. Routing must not silently relocate user artifacts, alter the user's working directory contract, or grant access to unrelated resources.
 
-## 3. Proposed folder convention
+## 3. Environmental architecture: three primitives and a reusable factory
 
 ```text
 Jack_Tools/
@@ -41,7 +41,13 @@ Jack_Tools/
     Standards/
 ```
 
-Names and layout are illustrative, not mandated protocol. Each capability directory may contain a concise purpose, when to use it, actual invocation interface, input/output expectations, limitations, examples and references. Avoid duplicating schemas or stale instructions. Specialty agents may have their own analogous environments. The map is the entry point, not a full prompt or an executable authority manifest.
+Names and layout are illustrative, not mandated protocol. The three structural primitives demonstrated in Aku and credited to [ICM Architect](https://github.com/RinDig/icm-architect) are:
+
+- **Sequence:** numbered stages with explicit input/output dependencies; artifacts from a verified stage become the next stage's inputs. Numbering is a navigation cue, not proof of completion or automatic authorization to advance.
+- **Shelf:** reusable peers, such as same-shaped specialist contracts, templates or domain references. Select the appropriate member; do not load the entire shelf.
+- **Catalog:** a short stable routing map (AGENTS.md, CONTEXT.md or a generated index), pointing to actual capabilities without embedding their content payload.
+
+A reusable factory supplies optional deterministic tools, templates and shared conventions/pitfalls. The model can author these as plain files in an authorized environment, then evaluate and admit a candidate revision through the appropriate owner. Stable references, executable tools, run-local artifacts and privileged kernel state are distinct. A one-file specialist is sufficient when one file solves the problem. Provide exact invocation and output expectations when useful; build larger environments only in response to real work. A simple task can skip the hierarchy. Prefer consistent descriptive headings and a deterministic index rebuild on actual changes, not a recursive document crawl or a new registry on each inference.
 
 Example map (illustrative capabilities, not a claim of availability):
 
@@ -117,7 +123,17 @@ Do not conflate a model's description of an operation with authenticated executi
 
 ## 12. Progressive context architecture
 
-A candidate environment may have five logical levels: orientation, routing catalog, capability contract, detailed reference knowledge, and run-specific inputs/outputs. A simple tool may need only a map entry and one instruction file. These levels are optional organizational concepts, not required folders, inference stages, or token budgets. Use a single maintained source for guidance and link to it rather than duplicate it. Reuse harness-native entry-file discovery where qualified; test minimal orientation otherwise. Separate the instruction root from the user workspace. Do not require a fixed 8,000-token limit or a new context subsystem.
+Give the five logical levels concrete jobs, as demonstrated in Aku's native ICM environment:
+
+| Level | Function | Projection rule |
+| --- | --- | --- |
+| L0 — Entry | Selected role identity and small catalog | Deterministically deliver mandatory trusted orientation at the eligible receiving boundary; no chance-dependent first Read. |
+| L1 — Routing | Relevant direct route to a capability or stage | Discover only when needed; accurately resolve actual capability and path. |
+| L2 — Contract | One responsibility, inputs, process, outputs, check | Selected scoped role/stage only; distinguish working inputs from reusable references and explicitly indicate irrelevant material. |
+| L3 — Factory | Deterministic scripts, templates, shared reference knowledge | Invoke known authorized tools directly; load only necessary reference material. |
+| L4 — Working | Current task artifacts, accepted outputs, plans, evidence | Preserve durable source identity and refer to the current accepted revision; do not replay everything into every child. |
+
+These are functions, not required folders, inference stages or hard token budgets. A map or role goal need not become an additional inference. Reuse existing authenticated projections and native discovery, separate instruction root from workspace, keep stable prefixes where practical and preserve mandatory guidance at valid continuation boundaries. In ordinary work, choose the shortest usable path. No fixed 8,000-token limit or new context subsystem.
 
 Jack's complementary context strategy is to prevent unnecessary context consumption, preserve consequential knowledge, and manage remaining context adaptively:
 
@@ -260,7 +276,7 @@ For governed improvement, use [Evolution](../Proposals/Jack_Evolution_Whitepaper
 
 ## 19. December 30, 2026 — Aku as a working reference for self-building cognitive capabilities
 
-Aku's current implementation changes the engineering starting point: ICM is not merely a proposed way to organize instructions. It can provision operational specialists, reusable tools and workflows, select isolated workers, consult another model and improve its own working environment. Its design is visible in the [pinned whitepaper](https://github.com/mlangford75-lgtm/Aku/blob/5f27507c0943dc621dd8ac333f8b9417a1f58fcd/aku-rs/WHITEPAPER.md), [environment construction](https://github.com/mlangford75-lgtm/Aku/blob/5f27507c0943dc621dd8ac333f8b9417a1f58fcd/aku-rs/src/env_icm.rs), [host loop](https://github.com/mlangford75-lgtm/Aku/blob/5f27507c0943dc621dd8ac333f8b9417a1f58fcd/aku-rs/src/loop_engine.rs) and [delegation implementation](https://github.com/mlangford75-lgtm/Aku/blob/5f27507c0943dc621dd8ac333f8b9417a1f58fcd/aku-rs/src/delegate.rs). The owner has demonstrated these capabilities; the receiving Jack and Jill implementations still require their own qualification.
+Aku's implementation changes the engineering starting point: ICM is not merely a proposed way to organize instructions. It can provision operational specialists, reusable tools and workflows, select isolated workers, consult another model and improve its own working environment. Updated December 31 against [Aku whitepaper](https://github.com/mlangford75-lgtm/Aku/blob/1abf23f90856b65f75d215ad428ee5ede738fda9/aku-rs/WHITEPAPER.md), [environment construction](https://github.com/mlangford75-lgtm/Aku/blob/1abf23f90856b65f75d215ad428ee5ede738fda9/aku-rs/src/env_icm.rs), [host loop](https://github.com/mlangford75-lgtm/Aku/blob/1abf23f90856b65f75d215ad428ee5ede738fda9/aku-rs/src/loop_engine.rs) and [delegation](https://github.com/mlangford75-lgtm/Aku/blob/1abf23f90856b65f75d215ad428ee5ede738fda9/aku-rs/src/delegate.rs) at commit `1abf23f90856b65f75d215ad428ee5ede738fda9`. Its release gauntlet reports 19/19 unit tests, seven Docker qualification categories, a local/cloud consultation and implementation task, three-worker fan-out (73/73 pytest, reported 1.8× speedup) and two context handoffs (16/16 pytest). These are reported scoped Aku results, not a fresh independent rerun, proof of zero information loss, or qualification of Jack/Jill receiving routes.
 
 Use this as the reference architecture for future Jack subagents and tool discovery:
 
@@ -270,3 +286,13 @@ Use this as the reference architecture for future Jack subagents and tool discov
 - **Reusable evolution:** on explicit improvement work, distill a demonstrated operational obstacle into a candidate script, concise pitfall or workflow correction, rebuild the map and test the candidate. Keep environment changes separate from task workspace changes. Admit an immutable qualified revision through the receiving project's authority; retain a rollback route. No automatic installation, indiscriminate accumulation of instructions, or model authority over kernel policy.
 
 This is a common engineering pattern, not a required directory format, runtime or dependency. Jack may implement its own host mediation and may optionally invoke Aku for suitable work. Jill can independently implement or consume the same environmental capabilities. Follow [Orchestrator](../Proposals/Jack_Orchestrator_Whitepaper_v1.0.md#11-aku-derived-implementation-foundation), [Native Tools](../Proposals/Jack_Native_Tools_Whitepaper_v1.0.md#11-environment-first-native-capability-implementation) and [Evolution](../Proposals/Jack_Evolution_Whitepaper_v1.0.md#operational-improvement-through-icm--december-30-2026). Keep approved Jack modes, cognitive separation, authenticated evidence and stage transitions deterministic. No current Version 1 gate is added.
+
+### 19.1 Authoring, qualification and continuation discipline — December 31, 2026
+
+The important advance is **harness inversion**: let an authorized model build the environment that supports its work rather than accumulating one-off kernel features. An environmental contract specifies a single job, working versus stable inputs, material not to load, a short process, explicit outputs and a concrete check. If five steps are deterministic, make them one reusable tool; do not turn the five steps into a mandatory prompt. Give the model the tool's actual invocation, not a requirement to read its source every time. Use the same principles for vision, research, Atomic Chat and specialist execution. A short orientation (Aku's authoring guide suggests roughly 50 lines for a catalog and roughly 30 for roles) is a practical heuristic, not a hard limit, required scaffold or permission to truncate material constraints. See [Authoring Rails](https://github.com/mlangford75-lgtm/Aku/blob/1abf23f90856b65f75d215ad428ee5ede738fda9/docs/AUTHORING_RAILS.md).
+
+**Prevent before managing context:** an immutable host-held original objective, accepted artifact identities, verified facts with sources, ruled-out approaches, optional ordered plan and a fresh frontier are distinct from the chat log. At a valid stage or context boundary, a new task-performing context can load the selected role and only the accepted state it needs. A stale, empty or insufficient frontier is not authorization to clear useful context; preserve or recover it under Jack's approved admission and continuity contracts. Aku's safety-net handoff pauses without a fresh frontier or legacy handoff; its explicit stage-boundary path can synthesize a fallback from Git state. Neither proves semantic continuity by itself. Jack must preserve its existing K8, Endless Context, frozen A1, Agentic Memory and protected-role contracts, not imitate periodic lossy resets or add a new authoritative Markdown ledger. Use the artifact pattern for new authorized staged jobs and specialist outputs, with actual receiving evidence.
+
+**Checks are evidence, not incantations.** A scoped check can return a concise pass/fail/blocked artifact, but a model-written verdict or checklist is self-attestation unless verified. For independent reviews, give a fresh role the original acceptance criteria and complete relevant evidence, not the builder's reasoning. Aku now pauses when its automatic critic cannot read the diff or would pass a truncated one; apply this principle at the receiving review boundary. Preserve partial work, state what was actually checked and distinguish host-observed checks, model review, skipped and inconclusive results. No compulsory critic for unrelated tasks or additional review after a protected Jack answer is frozen.
+
+**Front-run, distill, reuse, prune:** use a stronger model or human to build a useful candidate from representative work; distill recurring friction into tools, contracts and reference facts, qualify on the intended local model under matched settings, and separately review environment and task changes. Refresh indexes deterministically; remove obsolete workarounds from the admitted environment with recoverable history rather than accumulating prompt rules. Intersect actual parent/child rights and configured routes. Aku's current host mediation validates bounded regular request files, selects the configured vision model rather than trusting sandbox model IDs, and clears inherited extra headers/body on cross-endpoint consultation. For Jack, use equivalent existing execution/identity/credential controls, consumption and settlement semantics; an environment cannot confer access, duplicate an effect, or authorize cross-endpoint disclosure. Preserve its stock harness compatibility. No new mandatory tool, dependency or current release gate follows.
