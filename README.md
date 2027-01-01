@@ -20,6 +20,14 @@ Probabilistic cognition may propose, but deterministic software must dispose.
 
 [Current Architecture and Technical Facts](FACTS.md) · [AI discovery index](llms.txt) · [Getting Started](GETTING_STARTED.md) · [Documentation](Documentation/README.md) · [Agents](Agents/README.md) · [Harness Launcher](Harness_Launcher/README.md) · [Compatibility](Documentation/COMPATIBILITY.md) · [Release Status](Documentation/RELEASE_STATUS.md) · [Building Philosophy](JACK_BUILDING_PHILOSOPHY.md) · [Governing Build Documents](Documentation/Governing-Build-Documents/README.md)
 
+## Intelligence Ownership and Operational Independence
+
+Jack's model-independent cognitive infrastructure is intended to preserve useful local intelligence across model and provider changes, without requiring a particular harness.
+
+The Jack Project's long-term vision spans consumer workstations and laboratories that retain a qualified local model and infrastructure for years. Jack, Jill, Aku and the planned FauxNet knowledge service remain independent while supporting optional shared local inference and knowledge resources. Frontier APIs are optional extensions. Complete disconnected operation and shared deployment remain qualification objectives, not blanket implementation claims.
+
+[Shared architectural declaration](INTELLIGENCE_OWNERSHIP.md)
+
 ## Future architecture and research whitepapers
 
 **Jack's long-term research direction is a model-independent inference kernel for local and frontier AI:** adaptable cognitive effort, persistent task continuity, distributed intelligence, governed specialized resources, and deterministic operational resilience. These complementary proposals extend the [Kernel Responsibility Principle](JACK_BUILDING_PHILOSOPHY.md#62-kernel-responsibility-principle): models provide cognition; reliable software maintains the infrastructure that makes cognition useful.
