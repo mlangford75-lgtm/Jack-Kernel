@@ -12,6 +12,16 @@ Jack provides cognitive infrastructure; Jill provides accessible interaction; Ak
 
 A model's weights may remain unchanged while its surrounding environment accumulates knowledge, tools, workflows and verified capabilities. Progress should not require continual model replacement.
 
+## Operational independence is the baseline, not a ceiling
+
+Intelligence must remain independently replaceable and upgradeable without unnecessarily sacrificing accumulated knowledge, capabilities, task continuity or existing infrastructure. Long-term ownership is a minimum requirement, not a commitment to static model weights.
+
+An owner may retain a qualified model indefinitely or acquire a stronger compatible model by downloading it (or importing it from offline media), validating it and selecting it for use. Preserve the previous working configuration and rollback path. Model upgrades remain subject to actual hardware capacity, inference-runtime compatibility, licensing and qualification; they must not require rebuilding unrelated infrastructure or transferring authority to a provider.
+
+Three independent avenues of improvement are supported by this vision: stronger model weights, better cognitive and execution infrastructure, and accumulated source-grounded knowledge and verified environmental capabilities. New models should be able to reuse authorized existing tools, workflows, knowledge and durable task evidence through compatible interfaces. Active task transitions must respect valid inference boundaries and existing product-specific continuity and authority contracts; model-specific caches and representations need not be portable.
+
+The owner controls when to upgrade. Neither continued access to a qualified local model nor access to previously accumulated work should depend on accepting a new model release.
+
 ## Engineering commitments
 
 - **Offline independence:** supported local operations should require no remote authentication, telemetry, subscription verification, external inference or hidden network fallback.
