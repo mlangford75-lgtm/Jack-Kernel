@@ -8,6 +8,8 @@
 
 **Companion fallback:** [Jack Endless Context Backup v1.1 (EC-0) — Governed Compaction Fallback](Jack_Endless_Context_Backup_Whitepaper_v1.1.md) defines a future degraded continuity path where full Virtual Context is unavailable. It preserves existing qualified rolling-context and Coder continuation contracts and creates no Version 1 release obligation.
 
+**Companion engineering guidance:** [Aku-informed Endless Context engineering guidance (January 2, 2027)](Jack_Endless_Context_Aku_Engineering_Guidance.md) records reported multi-window qualification lessons, transferable engineering practices and evidence requirements. It does not modify this proposal's governing contracts or create release obligations.
+
 ## Abstract
 
 The useful lifetime of a conversation should not be determined by the physical context capacity of the model participating in it. Jack Endless Context proposes a persistent, authenticated memory environment that preserves consequential cognition and original authorized conversational evidence, makes those records discoverable, and selectively restores useful information into a finite active context. This capability is called Virtual Context internally.
