@@ -8,6 +8,8 @@
 
 **Revision 1.1:** Incorporates the owner's December 25 clarification of Coder rolling-context continuation, native-reasoning pruning, approved session-history compaction and model-independent thinking-off compaction. Clarifies the capability, admission, accounting, privacy and recovery conditions of the original v1.0 backup proposal.
 
+**Companion engineering guidance:** [Aku-informed Endless Context engineering guidance (January 2, 2027)](Jack_Endless_Context_Aku_Engineering_Guidance.md) records reported multi-window qualification lessons, transferable engineering practices and evidence requirements. It does not modify this proposal's governing contracts or create release obligations.
+
 ## Abstract
 
 [Jack Endless Context v2.0](Jack_Endless_Context_Whitepaper_v2.0.md) preserves original authorized artifacts, indexes them deterministically, and selectively restores information into a finite active context. Its complete architecture requires authenticated historical identity and retention, recoverable artifacts, a qualified model-facing historical access surface and control of the receiving inference projection. Not every harness/backend combination exposes these capabilities.
